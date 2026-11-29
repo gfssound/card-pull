@@ -1,0 +1,91 @@
+# CardPull
+
+A Mac app and command-line tool that converts recordings on Zaxcom **Deva / Nova / Maxx-style** recorder media
+(`ZFILES/ZDIR.ZZZ` + `ZBLK####.ZAX`) into Broadcast WAV files, with the same layout and metadata that ZaxConvert produces.
+It's an independent reimplementation: it contains no code, artwork, or names from the original app.
+
+## Build
+
+Requires macOS 13+ and Xcode or the Xcode Command Line Tools (`xcode-select --install`).
+
+Easiest: double-click **Build CardPull.command** in Finder. It installs Apple's Command Line Tools if needed
+(run it again afterwards), builds the app, and opens the `build` folder. If the build fails, the output is saved in
+`build-log.txt`.
+
+Or from Terminal:
+
+```sh
+./build_app.sh              # → build/CardPull.app and build/cardpull
+./build_app.sh universal    # Apple silicon + Intel
+make                        # command-line tool only (plain C, also builds on Linux)
+```
+
+The first time you open the app, macOS may ask to allow access to removable volumes. Because the app is ad-hoc signed,
+right-click → **Open** the first time if Gatekeeper blocks it.
+
+## The app
+
+1. **Add Card…** (pick the card root, its `ZFILES` folder, or `ZDIR.ZZZ`), or **Find Cards** to scan `/Volumes`.
+2. Pick a folder in the sidebar (the first one is shown by default, or choose **All Takes**) and select takes
+   (click, ⌘-click / shift-click, **Select All**, or filter by scene/note/track name). Each folder keeps its own
+   selection; the sidebar shows how many takes are selected in each, and right-clicking a folder selects or
+   deselects all of its takes.
+3. Pick options and an **Output Folder**, then **Convert** (⌘↩). Files go to `<output>/<folder>/`.
+
+Options: BWF Poly / BWF Mono / RF64 Poly; 16-bit, 24-bit, or 32-bit float; sample-rate conversion (32, 44.1, 48 or
+48.048 kHz); maximum file size (4 GB / 2 GB / 1 GB / 660 MB); a timecode range (From/To); track selection (1–24);
+scene/take file-name prefix; TC pull-up / pull-down and a timecode offset (applied to the BWF time reference);
+"stamp 47.952/48.048 kHz as 48 kHz"; skip existing files; per-folder sound report CSV. Settings are remembered.
+
+* **Timecode range** converts only the part of each take between From and To (HH:MM:SS:FF, read at each take's frame
+  rate). Takes entirely outside the range are skipped; trimmed files get the time reference of their new start.
+* **Max file size** splits long takes into parts named `…_p2.WAV`, `…_p3.WAV`; each part has its own time reference, so
+  they line up on a timeline. Plain WAV output always splits at 4 GB (WAV can't hold more); RF64 has no limit unless set.
+* **Sample-rate conversion** uses a Kaiser-windowed sinc resampler (64 zero crossings) with exact output positions, so
+  long takes don't drift. Measured: flat to ±0.0001 dB, 108–125 dB SNR on test tones, aliasing below −105 dB, and on
+  real recordings within −111 to −134 dBFS of SoX's high-quality resampler. Samples that overshoot full scale after
+  resampling are clipped.
+
+## Command line
+
+```sh
+cardpull list /Volumes/PRIMARY128G
+cardpull convert /Volumes/PRIMARY128G -o ~/Desktop/Out                       # everything, poly 24-bit
+cardpull convert /Volumes/PRIMARY128G -o ~/Desktop/Out --folder 083126 --take 2 --mono --bits 16
+cardpull convert /Volumes/PRIMARY128G -o ~/Desktop/Out --tracks 1,4 --scene-names
+cardpull convert /Volumes/PRIMARY128G -o ~/Desktop/Out --rate 44100 --bits 16 --max-size 2G
+cardpull convert /Volumes/PRIMARY128G -o ~/Desktop/Out --from 10:45:40:00 --to 10:46:00:00
+```
+Run `cardpull` with no arguments for all options.
+
+## Output format
+
+Each WAV has a fixed 6144-byte header: `bext` (description lines `dUBITS`, `dSCENE`, `dTAKE`, `dNOTE`, `dTAPE`, `dFRAMERATE`,
+`dTRKn`; originator; origination date/time; time reference = start timecode in samples since midnight; coding history),
+`fmt `, a 512-byte `zfil` chunk, and a space-padded `iXML` chunk (scene, take, tape, note, speed, track list with channel
+index/interleave index/name/default mix, file set, BEXT block), followed by `data`. Poly files are named `<folder><take###>.WAV`;
+mono files add `_<track>`; with the scene/take option, names are `<scene>_T<take>_<folder><###>`.
+
+## Verification
+
+The converter was checked against the original ZaxConvert 6.73 conversion engine on real card data: 12 takes chosen to cover
+2–10 track layouts, 24/23.976/29.97DF frame rates, tracks above 10 (alternate name layout), default-mix flags, notes,
+and a take spanning two ZBLK files; each in poly/mono × 16/24/32-float, plus track subsets, scene/take naming, pull-up,
+pull-down, timecode offset and RF64. All 88 runs produced byte-identical WAV files and sound reports
+(`--compat-zaxconvert` mode). Split parts were checked to concatenate to exactly the unsplit audio, and trimmed ranges to
+be exact sample slices with correct time references.
+
+## Differences from ZaxConvert
+
+* **Correct recording dates.** ZaxConvert decodes the user-bits date incorrectly (each two-digit BCD value is masked to
+  4 bits), so a take recorded on 2026-08-31 is stamped 2010-08-15. CardPull writes the real date.
+  `--compat-zaxconvert` reproduces the original behaviour exactly (also sets the originator to ZaxConvert's).
+* BWF originator / coding history say `CardPull`.
+* Sample-rate conversion, max file size and timecode range work on Deva/Nova-style cards. ZaxConvert 6.73 shows these
+  options but applies them only to TRX transmitter cards; for Deva-style media it ignores them (verified by running its
+  conversion engine with each setting changed: output was identical).
+
+## Not supported (yet)
+
+* TRX / ZFR wireless-transmitter SD cards (a different directory format with compressed audio) and Emergency Recover.
+* MP3 output (needs an MP3 encoder library, e.g. LAME).

@@ -1,0 +1,140 @@
+/* CardPull command-line tool.
+ *   cardpull list    <card>
+ *   cardpull convert <card> -o <outdir> [options]
+ */
+#include "cardpull.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <strings.h>
+
+#define CARDPULL_VERSION "CardPull V1.0"
+
+static void usage(void) {
+    fprintf(stderr,
+        "usage:\n"
+        "  cardpull list <card>\n"
+        "  cardpull convert <card> -o <outdir> [options]\n"
+        "\n<card> is the card root, its ZFILES folder, or ZDIR.ZZZ.\n\n"
+        "options:\n"
+        "  --mono              one file per track (default: poly)\n"
+        "  --bits 16|24|32     output bit depth (32 = float), default 24\n"
+        "  --tracks 1,3,4      only these track numbers\n"
+        "  --folder NAME       only takes in this folder (repeatable)\n"
+        "  --take N            only take number N (use with --folder)\n"
+        "  --scene-names       name files <scene>_T<take>_<folder><###>\n"
+        "  --rf64              RF64 container (required for files over 4 GB)\n"
+        "  --skip-existing     don't overwrite existing files\n"
+        "  --pullup | --pulldown   adjust the BWF time reference\n"
+        "  --tc-offset MS      add an offset (milliseconds) to the BWF time reference\n"
+        "  --force48k          stamp 47.952/48.048 kHz files as 48 kHz\n"
+        "  --rate HZ           sample-rate convert to 32000, 44100, 48000 or 48048\n"
+        "  --from TC --to TC   only convert this timecode range (HH:MM:SS:FF)\n"
+        "  --max-size S        split files: 4G, 2G, 1G, 660M (or a byte count)\n"
+        "  --no-report         don't write SoundReport_<folder>.csv\n"
+        "  --compat-zaxconvert reproduce ZaxConvert's metadata exactly (testing)\n");
+}
+
+static int show_progress(void *ctx, uint64_t done, uint64_t total, const char *what) {
+    int *last = ctx, pct = total ? (int)(done * 100 / total) : 100;
+    if (pct / 10 != *last / 10) { fprintf(stderr, "\r  %s %3d%%", what, pct); *last = pct; }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) { usage(); return 2; }
+    const char *cmd = argv[1], *card_path = argv[2];
+    char err[512] = "";
+    cp_card *c = cp_card_open(card_path, err, sizeof err);
+    if (!c) { fprintf(stderr, "error: %s\n", err); return 1; }
+    int n = cp_card_take_count(c);
+
+    if (!strcmp(cmd, "list")) {
+        printf("Card %s, %.1f GB, %d takes\n", cp_card_label(c), cp_card_capacity_bytes(c) / 1e9, n);
+        printf("%-8s %4s  %-16s %-6s %-8s %-11s %5s %6s %8s  %s\n", "Folder", "Take", "Scene", "Take", "Rate", "Timecode", "Trks", "FPS", "Length", "Tracks");
+        for (int i = 0; i < n; i++) {
+            const cp_take *t = cp_card_take(c, i);
+            char tc[16]; cp_timecode_string(tc, t->tc_samples, t->sample_rate, t->fps_index, ':');
+            double secs = t->sample_rate ? (double)t->samples / t->sample_rate : 0;
+            printf("%-8s %4d  %-16s %-6s %-8u %-11s %5d %6s %5d:%02d  ", t->folder_name, t->slot, t->scene, t->take,
+                   t->sample_rate, tc, t->ntracks, cp_fps_label(t->fps_index), (int)secs / 60, (int)secs % 60);
+            int first = 1;
+            for (int k = 0; k < CP_MAX_TRACKS; k++) if ((t->track_mask >> k) & 1) {
+                printf("%s%d:%s", first ? "" : " ", k + 1, t->track_names[k][0] ? t->track_names[k] : "-"); first = 0; }
+            printf("\n");
+        }
+        cp_card_close(c);
+        return 0;
+    }
+    if (strcmp(cmd, "convert")) { usage(); return 2; }
+
+    cp_options o; cp_options_default(&o);
+    const char *folders[64]; int nfolders = 0; int take_no = -1, report = 1;
+    for (int i = 3; i < argc; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "-o") && i + 1 < argc) o.out_dir = argv[++i];
+        else if (!strcmp(a, "--mono")) o.layout = CP_MONO;
+        else if (!strcmp(a, "--bits") && i + 1 < argc) o.bits = atoi(argv[++i]);
+        else if (!strcmp(a, "--tracks") && i + 1 < argc) {
+            char *s = argv[++i]; o.track_select = 0;
+            for (char *p = strtok(s, ","); p; p = strtok(NULL, ",")) { int k = atoi(p); if (k >= 1 && k <= 24) o.track_select |= 1u << (k - 1); }
+        }
+        else if (!strcmp(a, "--folder") && i + 1 < argc && nfolders < 64) folders[nfolders++] = argv[++i];
+        else if (!strcmp(a, "--take") && i + 1 < argc) take_no = atoi(argv[++i]);
+        else if (!strcmp(a, "--scene-names")) o.scene_take_names = 1;
+        else if (!strcmp(a, "--rf64")) o.rf64 = 1;
+        else if (!strcmp(a, "--skip-existing")) o.skip_existing = 1;
+        else if (!strcmp(a, "--pullup")) o.pullup = 1;
+        else if (!strcmp(a, "--pulldown")) o.pulldown = 1;
+        else if (!strcmp(a, "--tc-offset") && i + 1 < argc) o.tc_offset_ms = atoi(argv[++i]);
+        else if (!strcmp(a, "--force48k")) o.force48k = 1;
+        else if (!strcmp(a, "--rate") && i + 1 < argc) o.out_rate = (uint32_t)atoi(argv[++i]);
+        else if (!strcmp(a, "--from") && i + 1 < argc) o.tc_start = argv[++i];
+        else if (!strcmp(a, "--to") && i + 1 < argc) o.tc_end = argv[++i];
+        else if (!strcmp(a, "--max-size") && i + 1 < argc) {
+            const char *v = argv[++i];
+            if (!strcasecmp(v, "4G")) o.max_file_bytes = CP_SIZE_4GB;
+            else if (!strcasecmp(v, "2G")) o.max_file_bytes = CP_SIZE_2GB;
+            else if (!strcasecmp(v, "1G")) o.max_file_bytes = CP_SIZE_1GB;
+            else if (!strcasecmp(v, "660M")) o.max_file_bytes = CP_SIZE_660MB;
+            else o.max_file_bytes = strtoull(v, NULL, 10);
+        }
+        else if (!strcmp(a, "--no-report")) report = 0;
+        else if (!strcmp(a, "--compat-zaxconvert")) { o.originator = "Zaxcom ZaxConvert"; o.history_tag = "ZaxConvert"; o.compat_ub_date_bug = 1; }
+        else { fprintf(stderr, "unknown option %s\n", a); usage(); return 2; }
+    }
+    if (o.out_rate && o.out_rate != 32000 && o.out_rate != 44100 && o.out_rate != 48000 && o.out_rate != 48048 &&
+        o.out_rate != 88200 && o.out_rate != 96000) { fprintf(stderr, "unsupported --rate %u\n", o.out_rate); return 2; }
+
+    int *picked = malloc(sizeof(int) * (size_t)(n ? n : 1)); int np = 0;
+    for (int i = 0; i < n; i++) {
+        const cp_take *t = cp_card_take(c, i);
+        if (nfolders) { int ok = 0; for (int k = 0; k < nfolders; k++) if (!strcmp(folders[k], t->folder_name)) ok = 1; if (!ok) continue; }
+        if (take_no >= 0 && t->slot != take_no) continue;
+        picked[np++] = i;
+    }
+    int failures = 0, files = 0;
+    for (int k = 0; k < np; k++) {
+        const cp_take *t = cp_card_take(c, picked[k]);
+        int last = -10;
+        int r = cp_convert_take(c, t, &o, isatty(2) ? show_progress : NULL, &last, err, sizeof err);
+        if (r < 0) { fprintf(stderr, "\r  %s/%03d: error: %s\n", t->folder_name, t->slot, err); failures++; }
+        else if (r == 0) { fprintf(stderr, "%s  %s/%03d: skipped\n", isatty(2) ? "\r" : "", t->folder_name, t->slot); }
+        else { files += r; fprintf(stderr, "%s  %s/%03d: %d file(s)\n", isatty(2) ? "\r" : "", t->folder_name, t->slot, r); }
+    }
+    if (report) {   /* one report per folder, listing the converted takes */
+        for (int k = 0; k < np; k++) {
+            const cp_take *t = cp_card_take(c, picked[k]);
+            int seen = 0; for (int j = 0; j < k; j++) if (cp_card_take(c, picked[j])->folder == t->folder) seen = 1;
+            if (seen) continue;
+            int idx[1024], m = 0;
+            for (int j = k; j < np && m < 1024; j++) if (cp_card_take(c, picked[j])->folder == t->folder) idx[m++] = picked[j];
+            cp_write_sound_report(c, t->folder, idx, m, &o, o.compat_ub_date_bug ? "Zaxconvert V6.73" : CARDPULL_VERSION);
+        }
+    }
+    fprintf(stderr, "%d take(s), %d file(s) written, %d failed\n", np, files, failures);
+    free(picked);
+    cp_card_close(c);
+    return failures ? 1 : 0;
+}

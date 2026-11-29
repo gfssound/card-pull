@@ -1,0 +1,7 @@
+.build/
+build/
+/cardpull
+build-log.txt
+.DS_Store
+*.xcodeproj/xcuserdata/
+.swiftpm/

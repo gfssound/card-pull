@@ -1,0 +1,124 @@
+/*
+ * CardPull core — reads Zaxcom Deva/Nova/Maxx-style recorder media
+ * (ZFILES/ZDIR.ZZZ + ZBLK####.ZAX) and converts takes to Broadcast WAV.
+ *
+ * Clean-room-style reimplementation written for interoperability; no code
+ * from the original application is included.
+ */
+#ifndef CARDPULL_H
+#define CARDPULL_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CP_MAX_TRACKS   24
+#define CP_MAX_FOLDERS  125
+
+typedef struct {
+    int      folder;              /* folder index on the card (1..124)            */
+    int      slot;                /* take number inside the folder (1..)          */
+    char     folder_name[33];     /* "TAPE" / folder name, e.g. "083126"          */
+    char     scene[17];
+    char     take[9];
+    char     note[33];
+    uint32_t sample_rate;
+    uint8_t  bits;                /* stored bits per sample (24)                  */
+    uint8_t  file_type;           /* recorder file type byte                      */
+    uint8_t  ntracks;             /* number of recorded tracks                    */
+    uint8_t  fps_index;           /* 0=23.976 1=24 2=25 3=29.97 4=29.97DF 5=30 6=30DF */
+    uint32_t track_mask;          /* bit i set = track i+1 recorded               */
+    char     track_names[CP_MAX_TRACKS][33]; /* indexed by track slot (0-based)   */
+    uint64_t tc_samples;          /* start timecode, samples since midnight       */
+    uint32_t userbits;
+    uint64_t start_lba;           /* first audio sector (card-absolute)           */
+    uint64_t size_lba;            /* length in sectors                            */
+    uint64_t samples;             /* sample frames per track                      */
+    uint32_t date_raw, time_raw;  /* recorder clock (packed)                      */
+    uint32_t uid3;                /* extra id used in iXML FAMILY_UID             */
+    uint32_t mix_mask;            /* tracks flagged for default mix               */
+    uint8_t  mix_level;
+    uint16_t chunks_per_cluster;
+} cp_take;
+
+typedef struct cp_card cp_card;
+
+typedef enum { CP_POLY = 0, CP_MONO = 1 } cp_layout;
+
+typedef struct {
+    cp_layout   layout;           /* poly (one interleaved file) or mono (file per track) */
+    int         bits;             /* 16, 24, or 32 (32 = IEEE float)              */
+    uint32_t    track_select;     /* bitmask of track slots to export (0 = all)   */
+    const char *out_dir;          /* folder files are written under (out_dir/<folder>/) */
+    int         scene_take_names; /* name files <scene>_T<take>_<folder><###>     */
+    int         skip_existing;    /* don't overwrite existing files               */
+    int         rf64;             /* write RF64 container (needed above 4 GB)     */
+    int         pullup, pulldown; /* timecode pull-up / pull-down adjustment of BWF time ref */
+    int         tc_offset_ms;     /* timecode offset applied to BWF time reference */
+    int         force48k;         /* stamp 47.952/48.048 kHz files as 48 kHz      */
+    uint32_t    out_rate;         /* sample-rate conversion target (0 = keep)     */
+    const char *tc_start;         /* only convert from this timecode "HH:MM:SS:FF" (NULL/"" = take start) */
+    const char *tc_end;           /* ... up to this timecode (NULL/"" = take end) */
+    uint64_t    max_file_bytes;   /* split files above this size (0 = 4 GB for WAV, unlimited for RF64) */
+    /* Metadata branding. Defaults: originator "CardPull", history tag "CardPull". */
+    const char *originator;       /* full BWF originator string                   */
+    const char *history_tag;      /* T= field in coding history                   */
+    /* Reproduce ZaxConvert's user-bits date decoding bug (byte-exact testing only). */
+    int         compat_ub_date_bug;
+} cp_options;
+
+typedef int (*cp_progress_fn)(void *ctx, uint64_t done, uint64_t total, const char *what);
+
+void        cp_options_default(cp_options *o);
+
+/* Open a card. `path` may be the card root, its ZFILES folder, or ZDIR.ZZZ. */
+cp_card    *cp_card_open(const char *path, char *err, size_t errlen);
+void        cp_card_close(cp_card *c);
+
+int             cp_card_take_count(const cp_card *c);
+const cp_take  *cp_card_take(const cp_card *c, int index);
+const char     *cp_card_label(const cp_card *c);     /* recorder serial / card id */
+uint64_t        cp_card_capacity_bytes(const cp_card *c);
+
+/* Convert one take. Returns number of files written, <0 on error (err filled). */
+int cp_convert_take(cp_card *c, const cp_take *t, const cp_options *o,
+                    cp_progress_fn progress, void *ctx, char *err, size_t errlen);
+
+/* Build the output file name (no directory) for a take; track = -1 for poly.
+   part = 1 for the first (or only) file, 2.. for continuation files ("_p2"). */
+void cp_make_filename(char *dst, size_t n, const cp_take *t, const cp_options *o, int track);
+void cp_make_filename_part(char *dst, size_t n, const cp_take *t, const cp_options *o, int track, int part);
+
+/* Max-file-size presets (same limits ZaxConvert uses): */
+#define CP_SIZE_4GB   0xFF000000ull
+#define CP_SIZE_2GB   0x7F000000ull
+#define CP_SIZE_1GB   0x3F000000ull
+#define CP_SIZE_660MB 600000000ull
+
+/* Parse "HH:MM:SS:FF" (':' ';' '.' separators) into samples since midnight for a
+   take's rate and frame rate. Returns 0 on success. */
+int cp_parse_timecode(const char *s, uint32_t rate, int fps_index, uint64_t *samples);
+
+/* Sound report CSV for a folder (written to out_dir/<folder>/SoundReport_<folder>.csv). */
+int cp_write_sound_report(const cp_card *c, int folder, const int *take_indices, int ntakes,
+                          const cp_options *o, const char *app_version);
+
+/* Helpers exposed for UI. */
+const char *cp_fps_label(int fps_index);                   /* "23.98", "29.97DF" ... */
+void        cp_timecode_string(char *dst, uint64_t samples, uint32_t rate, int fps_index, char sep);
+int         cp_tracks_selected(const cp_take *t, uint32_t select);
+
+/* Accessors (convenient from Swift, where fixed C char arrays import as tuples). */
+const char *cp_take_folder_name(const cp_take *t);
+const char *cp_take_scene(const cp_take *t);
+const char *cp_take_take(const cp_take *t);
+const char *cp_take_note(const cp_take *t);
+const char *cp_take_track_name(const cp_take *t, int slot);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
