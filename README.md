@@ -9,8 +9,19 @@ It's an independent reimplementation: it contains no code, artwork, or names fro
 Requires macOS 13+ and Xcode or the Xcode Command Line Tools (`xcode-select --install`).
 
 Easiest: double-click **Build CardPull.command** in Finder. It installs Apple's Command Line Tools if needed
-(run it again afterwards), builds the app, and opens the `build` folder. If the build fails, the output is saved in
-`build-log.txt`.
+(run it again afterwards), builds the app, installs it in `/Applications` (or `~/Applications` if that isn't
+writable) and opens it. If the build fails, the output is saved in `build-log.txt`.
+
+## Updating
+
+Choose **CardPull → Check for Updates…**, or double-click **Update CardPull.command**. It downloads the latest code
+from GitHub, shows what's new, rebuilds, replaces the installed app and reopens it. If you're already up to date it
+just says so.
+
+The first time, it links your CardPull folder to GitHub and asks you to sign in to GitHub once in your browser (the
+repository is private). It uses GitHub's official command-line tool for that; if it isn't installed, a copy is
+downloaded to `~/Library/Application Support/CardPull`. After that, updates don't ask again. If you move the
+CardPull folder, use the updater in its new location once; the app then remembers the new place.
 
 Or from Terminal:
 
