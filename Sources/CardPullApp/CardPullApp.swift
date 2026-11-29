@@ -11,6 +11,10 @@ struct CardPullApp: App {
             ContentView().environmentObject(model)
         }
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About CardPull") { Updater.showAbout() }
+                Button("Check for Updates…") { Updater.checkForUpdates() }
+            }
             CommandGroup(replacing: .newItem) {
                 Button("Find Cards") { model.findCards() }.keyboardShortcut("f", modifiers: [.command, .shift])
             }
@@ -25,4 +29,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+/// Updates are done by "Update CardPull.command" in the source folder the app
+/// was built from (recorded in Info.plist by build_app.sh).
+enum Updater {
+    static var commit: String { Bundle.main.object(forInfoDictionaryKey: "CardPullCommit") as? String ?? "unknown" }
+    static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?" }
+    static var sourceDir: String? { Bundle.main.object(forInfoDictionaryKey: "CardPullSourceDir") as? String }
+
+    static func showAbout() {
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationVersion: "1.0",
+            .version: "build \(build) (\(commit))",
+            .credits: NSAttributedString(string: "Converts Zaxcom Deva/Nova-style recorder cards to Broadcast WAV."),
+        ])
+    }
+
+    static func checkForUpdates() {
+        guard let dir = sourceDir else {
+            alert("This copy of CardPull doesn't know where its source folder is.",
+                  "Double-click “Update CardPull.command” in your CardPull folder instead.")
+            return
+        }
+        let script = URL(fileURLWithPath: dir).appendingPathComponent("Update CardPull.command")
+        guard FileManager.default.fileExists(atPath: script.path) else {
+            alert("Couldn't find the updater.",
+                  "Expected “Update CardPull.command” in \(dir). If you moved the CardPull folder, double-click the updater there instead.")
+            return
+        }
+        // Opens Terminal and runs the updater; it quits and relaunches CardPull when done.
+        NSWorkspace.shared.open(script)
+    }
+
+    private static func alert(_ title: String, _ text: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.runModal()
+    }
 }

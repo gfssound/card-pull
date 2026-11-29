@@ -1,5 +1,5 @@
 #!/bin/bash
-# Double-click in Finder to build CardPull.app.
+# Double-click in Finder to build CardPull and install it in Applications.
 cd "$(dirname "$0")" || exit 1
 set -o pipefail
 clear
@@ -12,7 +12,7 @@ finish() {
   exit "$1"
 }
 
-# Apple's Command Line Tools provide the Swift compiler.
+# Apple's Command Line Tools provide the Swift compiler and git.
 if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find swift >/dev/null 2>&1; then
   echo "Apple's Command Line Tools aren't installed yet."
   echo "A window will appear: click Install and wait for it to finish (a few minutes)."
@@ -22,12 +22,14 @@ if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find swift >/dev/null 2>&1; th
 fi
 
 LOG="build-log.txt"
-if ./build_app.sh 2>&1 | tee "$LOG"; then
+if ./build_app.sh --install 2>&1 | tee "$LOG"; then
+  APP="$(cat build/installed-path.txt)"
   echo
-  echo "Done! CardPull.app is in the 'build' folder, which is now open in Finder."
-  echo "Drag it to your Applications folder if you like."
-  echo "First launch: right-click CardPull.app and choose Open (it isn't signed by Apple)."
-  open -R "build/CardPull.app"
+  echo "Done! CardPull is installed at $APP and is opening now."
+  echo "First launch: if macOS says it can't be opened, right-click CardPull in"
+  echo "Applications and choose Open (it isn't signed by Apple)."
+  echo "Later updates: CardPull menu > Check for Updates…, or double-click 'Update CardPull.command'."
+  open "$APP"
   finish 0
 else
   echo

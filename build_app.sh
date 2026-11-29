@@ -1,13 +1,21 @@
 #!/bin/bash
 # Builds build/CardPull.app and build/cardpull (command-line tool).
 # Requires Xcode or the Xcode Command Line Tools (Swift 5.7+), macOS 13+.
-#   ./build_app.sh            native architecture
-#   ./build_app.sh universal  Apple silicon + Intel
+#   ./build_app.sh                    native architecture
+#   ./build_app.sh universal          Apple silicon + Intel
+#   ./build_app.sh --install          also install to /Applications (or ~/Applications)
 set -euo pipefail
 cd "$(dirname "$0")"
 
 ARCHS=()
-if [[ "${1:-}" == "universal" ]]; then ARCHS=(--arch arm64 --arch x86_64); fi
+INSTALL=0
+for arg in "$@"; do
+  case "$arg" in
+    universal) ARCHS=(--arch arm64 --arch x86_64) ;;
+    --install) INSTALL=1 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
 
 swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --product CardPullApp
 swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --product cardpull
@@ -19,6 +27,15 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/AppIcon.iconset
 cp "$BIN/CardPullApp" "$APP/Contents/MacOS/CardPull"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 
+# Stamp the build: commit, build number, and where the source lives (used by
+# the app's "Check for Updates…" menu item).
+PLIST="$APP/Contents/Info.plist"
+COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo local)"
+COUNT="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $COUNT" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CardPullCommit string $COMMIT" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CardPullSourceDir string $(pwd)" "$PLIST"
+
 for s in 16 32 128 256 512; do
   sips -z $s $s Resources/AppIcon-1024.png --out "build/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
   d=$((s * 2))
@@ -29,5 +46,18 @@ iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 cp "$BIN/cardpull" build/cardpull
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 
-echo "Built $(pwd)/$APP"
+echo "Built $(pwd)/$APP (build $COUNT, $COMMIT)"
 echo "Built $(pwd)/build/cardpull"
+
+if [[ $INSTALL == 1 ]]; then
+  DEST=/Applications
+  if [[ ! -w "$DEST" ]]; then DEST="$HOME/Applications"; mkdir -p "$DEST"; fi
+  if pgrep -xq CardPull; then
+    osascript -e 'quit app "CardPull"' >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -xq CardPull || break; sleep 0.5; done
+  fi
+  rm -rf "$DEST/CardPull.app"
+  ditto "$APP" "$DEST/CardPull.app"
+  echo "$DEST/CardPull.app" > build/installed-path.txt
+  echo "Installed $DEST/CardPull.app"
+fi
