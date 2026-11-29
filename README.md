@@ -37,7 +37,8 @@ right-click → **Open** the first time if Gatekeeper blocks it.
 ## The app
 
 1. **Add Card…** (pick the card root, its `ZFILES` folder, or `ZDIR.ZZZ`), or **Find Cards** to scan `/Volumes`.
-2. Pick a folder in the sidebar (the first one is shown by default, or choose **All Takes**) and select takes
+2. Pick a card or a folder in the sidebar. Each loaded card is a collapsible group: click the card to see all of its
+   takes, or one of its folders (the first folder is shown by default; **All Takes** shows every card). Select takes
    (click, ⌘-click / shift-click, **Select All**, or filter by scene/note/track name). Each folder keeps its own
    selection; the sidebar shows how many takes are selected in each, and right-clicking a folder selects or
    deselects all of its takes.

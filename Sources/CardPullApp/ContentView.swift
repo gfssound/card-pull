@@ -7,11 +7,20 @@ struct ContentView: View {
     @State private var filter = ""
     @State private var showTracks = false
     @State private var selectedFolder: String? = nil
+    @State private var collapsedCards = Set<UUID>()
     private static let allKey = "__all__"
+    private static let cardPrefix = "card|"
 
     private var visibleTakes: [TakeRow] {
         var rows = model.takes
-        if let key = selectedFolder, key != Self.allKey { rows = rows.filter { $0.folderKey == key } }
+        if let key = selectedFolder, key != Self.allKey {
+            if key.hasPrefix(Self.cardPrefix) {
+                let id = String(key.dropFirst(Self.cardPrefix.count))
+                rows = rows.filter { $0.cardID.uuidString == id }
+            } else {
+                rows = rows.filter { $0.folderKey == key }
+            }
+        }
         guard !filter.isEmpty else { return rows }
         let f = filter.lowercased()
         return rows.filter {
@@ -41,7 +50,9 @@ struct ContentView: View {
         .frame(minWidth: 1020, minHeight: 740)
         .onChange(of: model.folders.map(\.id)) { ids in
             // Default to the first folder; keep the current choice while it still exists.
-            if let cur = selectedFolder, cur == Self.allKey || ids.contains(cur) { return }
+            if let cur = selectedFolder,
+               cur == Self.allKey || ids.contains(cur) ||
+               (cur.hasPrefix(Self.cardPrefix) && model.cards.contains { Self.cardPrefix + $0.id.uuidString == cur }) { return }
             selectedFolder = ids.first
         }
         .sheet(isPresented: $showTracks) { TrackSelectView().environmentObject(model) }
@@ -75,14 +86,29 @@ struct ContentView: View {
                 folderRow(name: "All Takes", icon: "tray.full", ids: model.takes.map(\.id))
                     .tag(Self.allKey)
             }
-            ForEach(model.cards) { card in
-                Section(model.cards.count > 1 ? card.displayName : "Folders") {
-                    ForEach(model.folders.filter { $0.cardID == card.id }) { f in
-                        folderRow(name: f.name, icon: "folder", ids: f.takeIDs)
-                            .tag(f.id)
+            Section("Cards") {
+                ForEach(model.cards) { card in
+                    DisclosureGroup(isExpanded: Binding(
+                        get: { !collapsedCards.contains(card.id) },
+                        set: { open in if open { collapsedCards.remove(card.id) } else { collapsedCards.insert(card.id) } })
+                    ) {
+                        ForEach(model.folders.filter { $0.cardID == card.id }) { f in
+                            folderRow(name: f.name, icon: "folder", ids: f.takeIDs)
+                                .tag(f.id)
+                                .contextMenu {
+                                    Button("Select All Takes in \(f.name)") { model.select(f.takeIDs) }
+                                    Button("Deselect Takes in \(f.name)") { model.deselect(f.takeIDs) }
+                                }
+                        }
+                    } label: {
+                        let ids = model.takes.filter { $0.cardID == card.id }.map(\.id)
+                        folderRow(name: card.displayName, icon: "sdcard.fill", ids: ids)
+                            .fontWeight(.semibold)
+                            .tag(Self.cardPrefix + card.id.uuidString)
+                            .help(card.url.path)
                             .contextMenu {
-                                Button("Select All Takes in \(f.name)") { model.select(f.takeIDs) }
-                                Button("Deselect Takes in \(f.name)") { model.deselect(f.takeIDs) }
+                                Button("Select All Takes on This Card") { model.select(ids) }
+                                Button("Deselect Takes on This Card") { model.deselect(ids) }
                             }
                     }
                 }
