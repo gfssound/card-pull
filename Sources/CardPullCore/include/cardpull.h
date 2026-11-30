@@ -163,6 +163,33 @@ int  cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *
                 cp_progress_fn progress, void *ctx, char *err, size_t errlen);
 int  cp_card_is_transmitter(const cp_card *c);
 
+/* ---------------------------------------------------------------- sync view
+   Excerpts for comparing a recorder file with a transmitter take, before and after conform.
+   All audio is one channel at the recorder's rate, scaled to ±1. rec[i] and conf[i] are
+   frame (onset_sec*rate - n/2 + i) of the recorder file; tx[i + tx_margin] is the
+   transmitter take at its stamped timecode for the same frame. */
+typedef struct {
+    uint32_t rate;
+    double   length_sec;      /* recorder file */
+    double   onset_sec;       /* centre of the excerpts */
+    float    overview[400];   /* peak level of the recorder track across the file, 0..1 */
+    int      n;               /* frames in rec and conf */
+    float   *rec;             /* recorder track */
+    float   *conf;            /* transmitter track in the conformed file, or NULL */
+    float   *tx;              /* n + 2*tx_margin frames, or NULL (card not loaded / no overlap) */
+    int      tx_margin;
+    int      ncc;             /* cross-correlation, lags -(ncc/2) .. +(ncc/2) frames */
+    float   *cc;              /* normalised to ±1, or NULL */
+    double   peak_ms;         /* lag of the highest correlation; positive = transmitter early */
+} cp_sync_view;
+
+/* rec_track / conf_track: track name or 1-based number. center_sec < 0 picks the loudest
+   onset the transmitter take covers. half_sec: excerpt half-length (e.g. 2). */
+int  cp_sync_load(const char *rec_path, const char *rec_track, const char *conf_path, const char *conf_track,
+                  cp_card *tx_card, int tx_slot, double center_sec, double half_sec,
+                  cp_sync_view *v, char *err, size_t errlen);
+void cp_sync_free(cp_sync_view *v);
+
 /* Helpers exposed for UI. */
 const char *cp_fps_label(int fps_index);                   /* "23.98", "29.97DF" ... */
 void        cp_timecode_string(char *dst, uint64_t samples, uint32_t rate, int fps_index, char sep);

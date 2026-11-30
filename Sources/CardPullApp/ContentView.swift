@@ -194,6 +194,7 @@ struct ContentView: View {
     @State private var anchorID: TakeRow.ID? = nil
     @AppStorage("groupBy") private var groupBy = "date"
     @AppStorage("inspectorTab") private var inspectorTab = "convert"
+    @AppStorage("mainView") private var mainView = "files"
     private static let allKey = "__all__"
     private static let cardPrefix = "card|"
     private static let datePrefix = "date|"
@@ -214,15 +215,19 @@ struct ContentView: View {
         VStack(spacing: 0) {
             topBar(t)
             Rectangle().fill(t.barLine).frame(height: 1)
-            HStack(spacing: 0) {
-                sidebar(t).frame(width: 240)
-                Rectangle().fill(t.barLine).frame(width: 1)
-                mainArea(t).frame(minWidth: 560, maxWidth: .infinity)
-                Rectangle().fill(t.barLine).frame(width: 1)
-                InspectorView(tab: $inspectorTab, showTracks: $showTracks, selectedDayCode: selectedDayCode,
-                              coverageNote: coverageNote)
-                    .frame(width: 290)
-                    .background(t.panel)
+            if mainView == "sync" {
+                SyncView()
+            } else {
+                HStack(spacing: 0) {
+                    sidebar(t).frame(width: 240)
+                    Rectangle().fill(t.barLine).frame(width: 1)
+                    mainArea(t).frame(minWidth: 560, maxWidth: .infinity)
+                    Rectangle().fill(t.barLine).frame(width: 1)
+                    InspectorView(tab: $inspectorTab, showTracks: $showTracks, selectedDayCode: selectedDayCode,
+                                  coverageNote: coverageNote)
+                        .frame(width: 290)
+                        .background(t.panel)
+                }
             }
             Rectangle().fill(t.barLine).frame(height: 1)
             statusBar(t)
@@ -325,6 +330,7 @@ struct ContentView: View {
         HStack(spacing: 16) {
             Color.clear.frame(width: 62)          // traffic lights
             Text("CardPull").font(.system(size: 14, weight: .semibold))
+            SegControl(items: [("files", "Files"), ("sync", "Sync")], selection: $mainView).frame(width: 150)
             Spacer()
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundColor(t.sub)
@@ -417,8 +423,8 @@ struct ContentView: View {
             Text(RecDate.short(d.key))
             Spacer()
             if sel > 0 { Text("\(sel) sel").foregroundColor(on ? .white : t.accent) }
-            if d.rec > 0 { Text("\(d.rec) rec").foregroundColor(on ? .white : t.sub) }
-            if d.tx > 0 { Text("\(d.tx) TX").foregroundColor(on ? .white : t.sub) }
+            Text([d.rec > 0 ? "\(d.rec) REC" : "", d.tx > 0 ? "\(d.tx) TX" : ""].filter { !$0.isEmpty }.joined(separator: " / "))
+                .foregroundColor(on ? .white : t.sub)
         }
         .monospacedDigit()
         .contextMenu {

@@ -236,6 +236,8 @@ final class CardModel: ObservableObject {
     @Published var conformReport: URL? = nil
     /// Folder of recorder BWF files (e.g. the recorder's mirror card) to conform as they are.
     @Published var conformRecorderFolder: URL? = nil
+    /// Conformed files listed in the Sync tab, from this session's conform runs or opened reports.
+    @Published var syncRows: [SyncRow] = []
     @Published var conformResults: [String] = []
     @Published var conformMeasured: [MeasuredRow] = []
     @Published var isConforming = false
@@ -604,6 +606,10 @@ final class CardModel: ObservableObject {
                     }
                 }
                 let msg = r < 0 ? "Conform failed: \(String(cString: err))" : "\(r) file(s) written to \(job.out)"
+                if r > 0 && mode != .merge {
+                    let report = URL(fileURLWithPath: job.out).appendingPathComponent("ConformReport.csv")
+                    await MainActor.run { self.addSyncReport(report) }
+                }
                 if r < 0 { failedRuns += 1 } else { written += Int(r) }
                 await MainActor.run { self.append(msg) }
             }
@@ -622,6 +628,14 @@ final class CardModel: ObservableObject {
         guard parts.count == 4 else { return false }
         let v = parts.compactMap { Int($0) }
         return v.count == 4 && v[0] < 24 && v[1] < 60 && v[2] < 60 && v[3] < 31
+    }
+
+    /// Add (or refresh) the conformed files of a ConformReport.csv in the Sync tab.
+    func addSyncReport(_ url: URL) {
+        let rows = ConformReportReader.read(url)
+        syncRows.removeAll { $0.report == url.path }
+        syncRows.append(contentsOf: rows)
+        if rows.isEmpty { append("No conformed recorder files to compare in \(url.path)") }
     }
 
     func append(_ s: String) {

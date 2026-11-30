@@ -56,6 +56,13 @@ it is, a few folders deep; nothing is written to it), or an existing **sound rep
 `<output>/<folder>_Conformed/` with a `ConformReport.csv`; **Merge transmitters** writes to `<output>/Merged_<MMDDYY>/`
 for the selected day. Files without user bits take their date from a `MMDDYY` folder in their path.
 
+**Sync tab:** switch **Files / Sync** at the top. It lists the files conformed this session (or open any
+`ConformReport.csv`) with their latency. For each one it shows the recorder track against the transmitter take, at
+the loudest onset or wherever you click on the whole-file overview: **Before conform** (the transmitter card at
+its stamped timecode, with a slider to shift it and **Snap to Measured**) or **After conform** (the transmitter
+track in the conformed file), overlaid or stacked, ±10/25/75 ms, plus the cross-correlation. **▶ Both** plays the
+recorder in the left ear and the transmitter in the right. Load the transmitter card to see it before conform.
+
 Formats: **WAV** (Broadcast WAV, the default), **MP3** (bundled LAME encoder) or **AAC** (.m4a, macOS's encoder),
 at 128–320 kbps. MP3 and AAC files are mono or stereo, so a poly take with more than two selected tracks becomes one
 file per track; files at rates other than 32/44.1/48 kHz are converted (47.952/48.048 kHz are stamped as 48 kHz).
