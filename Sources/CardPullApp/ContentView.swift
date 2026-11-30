@@ -22,7 +22,7 @@ struct Theme {
         rowLine: Color(hex: 0x2C2C2E), accent: Color(hex: 0xD93A33), sel: Color(hex: 0x3D1D1F), txRow: Color(hex: 0x1C1C1E),
         chipOn: Color(hex: 0x3A3A3D), field: Color(hex: 0x2C2C2E), segBg: Color(hex: 0x1C1C1E), segOn: Color(hex: 0x48484C),
         button: Color(hex: 0x3A3A3D), buttonLine: Color(hex: 0x48484C), orange: Color(hex: 0xFFB340),
-        recFg: Color(hex: 0x64B5FF), recBg: Color(hex: 0x10304F), txFg: Color(hex: 0x4CD07D), txBg: Color(hex: 0x133322),
+        recFg: Color(hex: 0x64B5FF), recBg: Color(hex: 0x10304F), txFg: Color(hex: 0xE5E5EA), txBg: Color(hex: 0x444447),
         ok: Color(hex: 0x30D158))
 
     static let light = Theme(
@@ -31,7 +31,7 @@ struct Theme {
         rowLine: Color(hex: 0xECECF0), accent: Color(hex: 0xC8241B), sel: Color(hex: 0xFDECEC), txRow: Color(hex: 0xFFFFFF),
         chipOn: Color(hex: 0xE8E8ED), field: Color(hex: 0xFFFFFF), segBg: Color(hex: 0xE8E8ED), segOn: Color(hex: 0xFFFFFF),
         button: Color(hex: 0xFFFFFF), buttonLine: Color(hex: 0xD9D9DF), orange: Color(hex: 0xB45309),
-        recFg: Color(hex: 0x0A64D8), recBg: Color(hex: 0xE6F0FD), txFg: Color(hex: 0x1E7A3E), txBg: Color(hex: 0xE3F5EA),
+        recFg: Color(hex: 0x0A64D8), recBg: Color(hex: 0xE6F0FD), txFg: Color(hex: 0x48484C), txBg: Color(hex: 0xE9E9EA),
         ok: Color(hex: 0x28C840))
 }
 
