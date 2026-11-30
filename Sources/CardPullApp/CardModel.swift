@@ -335,6 +335,7 @@ final class CardModel: ObservableObject {
         let fm = FileManager.default
         let vols = (try? fm.contentsOfDirectory(atPath: "/Volumes")) ?? []
         var found = 0
+        var mirrors: [URL] = []
         for v in vols {
             let root = URL(fileURLWithPath: "/Volumes").appendingPathComponent(v)
             if fm.fileExists(atPath: root.appendingPathComponent("ZFILES/ZDIR.ZZZ").path)
@@ -344,12 +345,59 @@ final class CardModel: ObservableObject {
             }
             // Transmitter cards keep ZDIR.ZZZ in a folder named after the unit (e.g. BOOM01).
             let subs = (try? fm.contentsOfDirectory(atPath: root.path)) ?? []
+            var here = 0
             for sub in subs.sorted() where !sub.hasPrefix(".") {
                 let d = root.appendingPathComponent(sub)
-                if fm.fileExists(atPath: d.appendingPathComponent("ZDIR.ZZZ").path) { addCard(d); found += 1 }
+                if fm.fileExists(atPath: d.appendingPathComponent("ZDIR.ZZZ").path) { addCard(d); found += 1; here += 1 }
+            }
+            // A recorder's mirror card holds Broadcast WAV files instead.
+            if here == 0 && (try? fm.destinationOfSymbolicLink(atPath: root.path)) == nil && Self.isMirrorCard(root) {
+                mirrors.append(root)
+            }
+        }
+        if let m = mirrors.first {
+            found += 1
+            if conformRecorderFolder == nil || conformRecorderFolder == m {
+                conformRecorderFolder = m; conformReport = nil
+                append("Mirror card \(m.lastPathComponent): set as the recorder files for Conform")
+            } else {
+                append("Mirror card found: \(m.lastPathComponent) (choose it under Conform ▸ Recorder files)")
+            }
+            for other in mirrors.dropFirst() {
+                append("Also a mirror card: \(other.lastPathComponent) (choose it under Conform ▸ Recorder files)")
             }
         }
         if found == 0 { append("No Zaxcom cards found in /Volumes") }
+    }
+
+    /// True if the folder holds Broadcast WAV files written by a Zaxcom recorder (its mirror
+    /// card), a couple of folders deep. Looks at no more than 20 WAV headers.
+    nonisolated static func isMirrorCard(_ root: URL) -> Bool {
+        let fm = FileManager.default
+        var checked = 0
+        func looksZaxcom(_ u: URL) -> Bool {
+            guard let h = try? FileHandle(forReadingFrom: u) else { return false }
+            defer { try? h.close() }
+            let d = h.readData(ofLength: 65536)
+            return d.range(of: Data("dUBITS=".utf8)) != nil || d.range(of: Data("Zaxcom".utf8)) != nil
+        }
+        func scan(_ dir: URL, depth: Int) -> Bool {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return false }
+            for n in names.sorted() where !n.hasPrefix(".") {
+                if checked >= 20 { return false }
+                let u = dir.appendingPathComponent(n)
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: u.path, isDirectory: &isDir) else { continue }
+                if isDir.boolValue {
+                    if depth < 2 && !n.hasSuffix("_Conformed") && scan(u, depth: depth + 1) { return true }
+                } else if n.lowercased().hasSuffix(".wav") {
+                    checked += 1
+                    if looksZaxcom(u) { return true }
+                }
+            }
+            return false
+        }
+        return scan(root, depth: 0)
     }
 
     private func rebuildTakes() {

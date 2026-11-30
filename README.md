@@ -54,7 +54,8 @@ right-click → **Open** the first time if Gatekeeper blocks it.
 takes (converted first as poly WAVs with a sound report), a **mirror card or BWF folder** (every WAV in it is used as
 it is, a few folders deep; nothing is written to it), or an existing **sound report**. Results go to
 `<output>/<folder>_Conformed/` with a `ConformReport.csv`; **Merge transmitters** writes to `<output>/Merged_<MMDDYY>/`
-for the selected day. Files without user bits take their date from a `MMDDYY` folder in their path.
+for the selected day. Files without user bits take their date from a `MMDDYY` folder in their path. **Find Cards** also spots a
+recorder's mirror card (a volume of Zaxcom Broadcast WAV files) and sets it as the recorder files for Conform.
 
 **Sync tab:** switch **Files / Sync** at the top. It lists the files conformed this session (or open any
 `ConformReport.csv`) with their latency. For each one it shows the recorder track against the transmitter take, at
