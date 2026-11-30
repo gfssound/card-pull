@@ -137,7 +137,9 @@ Select takes, check the **Convert** tab, and click **Convert N Takes**. The defa
 
 **More Options** adds a TC Offset in milliseconds, **Stamp 47.952/48.048 kHz as 48 kHz**, and **Tracks…** for converting only some tracks.
 
-While a job runs, the status bar shows the stage, how far along it is, and the time left (for example **Converting: 36%, 9 s left**). Click **Stop** to cancel; files already written stay.
+Card Pull converts several takes at once (one per processor core, up to 8), starting with the longest, so the takes in the log finish out of order. The files are the same as converting one at a time.
+
+While a job runs, the status bar shows the stage, how far along it is, the time left and how many takes are done (for example **Converting: 36%, 9 s left, 11 of 89 takes**). Click **Stop** to cancel; files already written stay.
 
 ![The status bar during a conversion](images/13-status.png)
 

@@ -188,6 +188,7 @@ cardpull convert /Volumes/PRIMARY128G -o ~/Desktop/Out --tracks 1,4 --scene-name
 cardpull convert /Volumes/PRIMARY128G -o ~/Desktop/Out --rate 44100 --bits 16 --max-size 2G
 cardpull convert /Volumes/PRIMARY128G -o ~/Desktop/Out --from 10:45:40:00 --to 10:46:00:00
 cardpull convert /Volumes/ZAXCOMSD -o ~/Desktop/Out                          # transmitter card → 48 kHz BWF
+cardpull convert /Volumes/ZAXCOMSD -o ~/Desktop/Out --threads 4              # 4 takes at once (default: 1 per core, up to 8)
 ```
 Run `cardpull` with no arguments for all options.
 
@@ -218,6 +219,11 @@ ZaxConvert's arithmetic exactly, including the fused multiply-adds of its Apple-
 * **Correct recording dates.** ZaxConvert decodes the user-bits date incorrectly (each two-digit BCD value is masked to
   4 bits), so a take recorded on 2026-08-31 is stamped 2010-08-15. Card Pull writes the real date.
   `--compat-zaxconvert` reproduces the original behaviour exactly (also sets the originator to ZaxConvert's).
+* **Faster.** Card Pull converts several takes at once (one per CPU core, up to 8, longest first) and reads cards in
+  1 MB pieces. On an Apple-silicon Mac with two transmitter cards (89 segments, 43.8 GB of 48 kHz output) it took 80 s
+  where ZaxConvert took 8–10 minutes; a recorder card day (87 takes, 1.9 GB) took 2 s against ZaxConvert's 17 s or
+  less (both with the card data already cached; Card Pull's first read of that card took 19 s). Files are identical
+  to converting one take at a time. `cardpull convert --threads N` sets the number of takes at once.
 * BWF originator / coding history say `Card Pull`.
 * Sample-rate conversion, max file size and timecode range work on Deva/Nova-style cards. ZaxConvert 6.73 shows these
   options but applies them only to TRX transmitter cards; for Deva-style media it ignores them (verified by running its
