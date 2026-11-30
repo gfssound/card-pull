@@ -27,20 +27,21 @@ No GitHub account is needed to download or update.
 
 ## Updating
 
-**Check for Updates** asks GitHub whether there's a newer build and lists what's new. If you're up to date it just
-says so.
+Card Pull checks GitHub for a newer build **each time it opens**. If there is one, a pop-up shows the release notes
+(what's changed since your build) with **Update Now** and **Later**; if you're up to date, or offline, it says
+nothing. **Check for Updates** (Card Pull menu on the Mac, status bar on Windows/Linux) checks on demand.
 
-* **Mac, built from source** (Build Card Pull.command): **Card Pull → Check for Updates…** → **Update** runs
-  **Update Card Pull.command**, which downloads the latest code, rebuilds, replaces the installed app and reopens it.
-  You can also double-click **Update Card Pull.command** yourself. If you move the CardPull folder, use the updater in
-  its new location once; the app then remembers the new place.
-* **Mac, downloaded zip:** **Card Pull → Check for Updates…** → **Download** gets the new zip; drag the new app over
-  the old one.
-* **Windows and Linux:** **Check for Updates** in the status bar. Card Pull also checks quietly a few seconds after it
-  opens and changes the link to **Update Available** when there's a newer build. **Download** opens the new zip
-  (Windows) or AppImage (Linux) in your browser; replace your copy with it.
+**Update Now** downloads the new version, swaps it in and reopens Card Pull, all inside the app: no Terminal, no
+Xcode, no browser. Settings are kept. If the download or swap fails, your current copy is left as it was.
 
-Settings are kept across updates.
+* **Mac:** downloads the latest Mac build and replaces the app where it is (Applications, ~/Applications or
+  elsewhere). If macOS is running it from a temporary place (opened straight from Downloads), or you can't write to
+  its folder, Card Pull tells you and downloads it in the browser instead.
+* **Windows:** a hidden helper downloads the new zip, replaces the files once Card Pull has closed and starts it
+  again; the window reconnects by itself.
+* **Linux (AppImage):** the same, with `curl` or `wget`. The `.tar.gz` version opens the download in your browser.
+
+Building from source on a Mac? **Update Card Pull.command** still pulls the latest code and rebuilds.
 
 ## Build from source (Mac)
 
@@ -109,8 +110,9 @@ for the selected day. Files without user bits take their date from a `MMDDYY` fo
 recorder's mirror card (a volume of Zaxcom Broadcast WAV files) and sets it as the recorder files for Conform.
 
 **Playback tab:** plays the takes shown in Files (card takes are turned into a temporary WAV first) or any WAV you
-open, with a strip per track: **S** solo, **M** mute (instant, while playing; several tracks can be soloed), a level
-meter, and links to any dropouts. Space plays and pauses.
+open, with a strip per track: its waveform across the whole file (click to play from there; dropouts marked in red;
+a playhead across every track), **S** solo, **M** mute (instant, while playing; several tracks can be soloed), a
+level meter, and links to any dropouts. Space plays and pauses.
 
 **RF dropout check:** each imported WAV is scanned per track for places where the audio stops dead (the same sample
 value, usually digital silence, for 3 ms or more) in the middle of sound; clipping, file edges and mostly-silent tracks

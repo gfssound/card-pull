@@ -96,7 +96,10 @@ details > div { display: flex; flex-direction: column; gap: 10px; padding-top: 1
 .status { display: flex; align-items: center; gap: 12px; padding: 0 16px; height: 32px; flex: none; border-top: 1px solid var(--barLine); background: var(--bar); font-size: 12px; color: var(--sub); }
 .status .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--ok); flex: none; }
 .status .dot.busy { background: var(--busy); }
-.ptrack { display: grid; grid-template-columns: 28px minmax(80px, 180px) 1fr 34px 34px; align-items: center; gap: 10px; padding: 7px 10px; border-top: 1px solid var(--rowLine); font-size: 13px; }
+.ptrack { display: grid; grid-template-columns: 28px minmax(80px, 170px) minmax(0, 1fr) 56px 34px 34px; align-items: center; gap: 10px; padding: 7px 10px; border-top: 1px solid var(--rowLine); font-size: 13px; }
+.ptrack .lane { position: relative; height: 40px; border-radius: 6px; background: var(--field); overflow: hidden; cursor: pointer; box-shadow: inset 0 0 0 1px var(--line); }
+.ptrack .lane canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ptrack .lane .ph { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.35); pointer-events: none; }
 .ptrack .meter { height: 8px; border-radius: 4px; background: var(--field); overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); }
 .ptrack .meter i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .05s linear; }
 .ptrack.off .meter i { background: var(--sub); }
@@ -945,9 +948,10 @@ async function playLoad(key) {
       }
     }
     if (gen !== P.gen) return;
-    P.status = '';
+    P.status = ''; P.peaks = null;
   } catch (e) { if (gen === P.gen) { P.status = e.message; P.info = null; } }
   renderPlay();
+  if (P.info) loadPeaks();
 }
 
 function buildGraph() {
@@ -1031,8 +1035,54 @@ function tick() {
   });
   P.raf = requestAnimationFrame(tick);
 }
+/* The waveform lanes: one per track, each track's loudest moments across the whole file.
+   Dropouts are marked in red; the white line is where playback is. */
+function drawWaves() {
+  const i = P.info; if (!i) return;
+  const t = P.take, n = Math.min(i.channels, 32);
+  const txt = getComputedStyle(document.body).getPropertyValue('--text').trim() || '#ddd';
+  const sub = getComputedStyle(document.body).getPropertyValue('--sub').trim() || '#888';
+  for (let c = 0; c < n; c++) {
+    const cv = document.getElementById('pw' + c); if (!cv) continue;
+    const w = cv.clientWidth, h = cv.clientHeight, dpr = window.devicePixelRatio || 1;
+    cv.width = Math.max(1, Math.round(w * dpr)); cv.height = Math.max(1, Math.round(h * dpr));
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+    const pk = P.peaks && P.peaks[c];
+    if (!pk) { g.fillStyle = sub; g.globalAlpha = .5; g.fillRect(0, h / 2 - .5, w, 1); g.globalAlpha = 1; }
+    else {
+      g.fillStyle = audible(c) ? txt : sub; g.globalAlpha = audible(c) ? .75 : .35;
+      const nb = pk.length;
+      for (let x = 0; x < w; x++) {
+        const a = Math.floor(x / w * nb), b = Math.max(a + 1, Math.floor((x + 1) / w * nb));
+        let m = 0; for (let k = a; k < b && k < nb; k++) m = Math.max(m, pk[k]);
+        const v = m / 255, y = Math.max(.5, v * (h / 2 - 2));
+        g.fillRect(x, h / 2 - y, 1, y * 2);
+      }
+      g.globalAlpha = 1;
+    }
+    const d = t && t.drops ? t.drops.find((x) => x.track === c + 1) : null;
+    if (d) { g.fillStyle = '#ff4d4d'; for (const [sec] of d.at) g.fillRect(Math.round(sec * i.rate / i.frames * w) - 1, 0, 3, h); }
+  }
+}
+function placePlayhead(f) {
+  const i = P.info; if (!i) return;
+  const pct = Math.max(0, Math.min(100, f / i.frames * 100)) + '%';
+  for (let c = 0; c < Math.min(i.channels, 32); c++) { const ph = document.getElementById('ph' + c); if (ph) ph.style.left = pct; }
+}
+async function loadPeaks() {
+  const i = P.info; if (!i) return;
+  for (let k = 0; k < 600 && P.info === i; k++) {
+    let r; try { r = await api('play/peaks', { path: i.path, bins: 1200 }); } catch (e) { return; }
+    if (r.state === 'ready') { if (P.info === i) { P.peaks = r.tracks; drawWaves(); } return; }
+    if (r.state === 'failed') return;
+    await new Promise((ok) => setTimeout(ok, 400));
+  }
+}
+window.addEventListener('resize', () => { if (S.set.view === 'play') drawWaves(); });
+
 function updatePlayPos(f) {
   const i = P.info; if (!i) return;
+  placePlayhead(f);
   const el = $('ppos'); if (el && document.activeElement !== el) el.value = f / i.rate;
   const t = $('ptime'); if (t) t.textContent = fmtTime(f / i.rate) + ' / ' + fmtTime(i.frames / i.rate);
   const tc = $('ptc'); if (tc) tc.textContent = tcAt(f);
@@ -1075,11 +1125,16 @@ function renderPlayTracks() {
     const d = t && t.drops ? t.drops.find((x) => x.track === c + 1) : null;
     const dropHtml = d ? `<div class="drop">⚠ ${d.count} dropout${d.count === 1 ? '' : 's'}: ${d.at.slice(0, 6).map(([sec]) => `<button class="droplink" data-act="pseek" data-v="${Math.max(0, sec - 1)}">${fmtTime(sec)}</button>`).join(' ')}${d.count > 6 ? ' …' : ''}</div>` : '';
     h += `<div class="ptrack${audible(c) ? '' : ' off'}"><span class="small mono">${c + 1}</span><div style="min-width:0"><div class="nm" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(playName(c))}</div>${dropHtml}</div>` +
+      `<div class="lane" data-lane="${c}" title="Click to play from here"><canvas id="pw${c}"></canvas><div class="ph" id="ph${c}"></div></div>` +
       `<div class="meter"><i id="pm${c}"></i></div>` +
       `<button class="sm solo${P.solo.has(c) ? ' on' : ''}" data-act="solo" data-v="${c}" title="Solo">S</button><button class="sm mute${P.mute.has(c) ? ' on' : ''}" data-act="mute" data-v="${c}" title="Mute">M</button></div>`;
   }
   if (P.info.channels > 32) h += '<div class="small" style="padding:8px 10px">Only the first 32 tracks can be played.</div>';
   el.innerHTML = h;
+  el.querySelectorAll('.lane').forEach((ln) => {
+    ln.onclick = (e) => { const r = ln.getBoundingClientRect(); playSeek((e.clientX - r.left) / r.width * P.info.frames / P.info.rate); };
+  });
+  drawWaves(); placePlayhead(P.playing ? curFrame() : P.pos);
 }
 document.addEventListener('keydown', (e) => {
   if (S.set.view !== 'play' || e.code !== 'Space' || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.type !== 'range') return;
@@ -1133,6 +1188,7 @@ async function checkUpdates(manual) {
   catch (e) { if (manual) msgBox('Couldn’t check for updates', `<p>Card Pull couldn’t reach GitHub. Check your internet connection and try again.</p>`, [{ label: 'OK', v: '' }]); return; }
   const latest = String(rel.target_commitish || '');
   const mine = S.commit || 'local';
+  if (!manual && mine === 'local') return;     // a copy built by hand can't be compared
   if (mine !== 'local' && latest.startsWith(mine)) {
     S.update = null; $('upd').textContent = 'Check for Updates'; $('upd').style.color = 'var(--sub)';
     if (manual) msgBox('Card Pull is up to date', `<p>You have the latest build (${esc(mine)}).</p>`, [{ label: 'OK', v: '' }]);
@@ -1142,14 +1198,55 @@ async function checkUpdates(manual) {
   if (mine !== 'local') { try { const c = await gh(`compare/${mine}...${latest}`); news = (c.commits || []).map((k) => k.commit.message.split('\n')[0]).reverse(); } catch (e) { /* older build GitHub can't compare */ } }
   S.update = { latest, news };
   $('upd').textContent = 'Update Available'; $('upd').style.color = 'var(--accent)';
-  if (!manual) return;
-  const list = news.length ? `<p style="margin:8px 0 4px">What’s new:</p><ul style="margin:0;padding-left:20px">${news.slice(0, 12).map((n) => `<li>${esc(n)}</li>`).join('')}${news.length > 12 ? `<li>…and ${news.length - 12} more</li>` : ''}</ul>` : '';
+  if (!manual && S.updateShown) return;      // the pop-up at launch comes once
+  S.updateShown = true;
+  const list = news.length ? `<p style="margin:8px 0 4px">What’s new:</p><ul style="margin:0;padding-left:20px;max-height:200px;overflow:auto">${news.slice(0, 12).map((n) => `<li>${esc(n)}</li>`).join('')}${news.length > 12 ? `<li>…and ${news.length - 12} more</li>` : ''}</ul>` : '';
   const how = S.platform === 'windows' ? 'Unzip it and replace your Card Pull folder with the new one.'
             : S.appimage ? 'Replace your Card Pull AppImage with the new one, then make it executable (chmod +x).'
             : 'Replace your copy with the new one.';
-  const v = await msgBox('A newer Card Pull is available', `<p>This copy was built from ${esc(mine)}; the latest is ${esc(latest.slice(0, 7))}.</p>${list}<p style="margin-top:10px">${how} Your settings are kept.</p>`,
-    [{ label: 'Later', v: '' }, { label: 'Download', v: 'dl' }]);
-  if (v === 'dl') { await api('update/download', {}); log('Opened the download for the latest Card Pull in your browser'); }
+  const v = await msgBox('A new version of Card Pull is available', `<p>You have build ${esc(mine)}; the new one is ${esc(latest.slice(0, 7))}.</p>${list}<p style="margin-top:10px">Update Now downloads it in your browser. ${how} Your settings are kept.</p>`,
+    [{ label: 'Later', v: '' }, { label: 'Update Now', v: 'dl' }]);
+  if (v === 'dl') await installUpdate(how);
+}
+
+/* Update Now: the app downloads the new version with a hidden helper, then restarts into
+   it; this window reconnects to the new copy by itself. A copy that can't replace itself
+   (the Linux .tar.gz, or a folder you can't write to) gets the download in the browser. */
+async function installUpdate(how) {
+  if (S.job.running) { msgBox('Card Pull is busy', '<p>Updating restarts Card Pull. Let the current job finish, then choose Check for Updates.</p>', [{ label: 'OK', v: '' }]); return; }
+  let r;
+  try { r = await api('update/start', {}); }
+  catch (e) { msgBox('The update didn’t start', `<p>${esc(e.message)}</p>`, [{ label: 'OK', v: '' }]); return; }
+  if (r.manual) {
+    await api('update/download', {});
+    log('Opened the download for the latest Card Pull in your browser');
+    msgBox('Download the update', `<p>This copy of Card Pull can’t replace itself, so the new version is downloading in your browser. ${how} Your settings are kept.</p>`, [{ label: 'OK', v: '' }]);
+    return;
+  }
+  if (r.error) { msgBox('The update didn’t start', `<p>${esc(r.error)}</p>`, [{ label: 'OK', v: '' }]); return; }
+  $('modal').innerHTML = `<div class="modal-bg"><div class="modal" style="width:440px" role="dialog" aria-label="Updating Card Pull"><header>Updating Card Pull</header>` +
+    `<div style="padding:6px 16px 18px;display:flex;flex-direction:column;gap:10px"><span id="updtxt">Downloading the latest Card Pull…</span>` +
+    `<div class="progress" style="height:8px;border-radius:4px;background:var(--field);overflow:hidden"><i id="updbar" style="display:block;height:100%;width:0;background:var(--accent);transition:width .2s"></i></div></div></div></div>`;
+  const say = (t, pct) => { $('updtxt').textContent = t; if (pct !== undefined) $('updbar').style.width = pct + '%'; };
+  const old = S.commit, t0 = Date.now();
+  for (;;) {
+    await new Promise((ok) => setTimeout(ok, 300));
+    let st;
+    try { st = await api('update/status', {}); } catch (e) { continue; }
+    if (st.state === 'downloading') say(`Downloading the latest Card Pull… ${st.percent}%`, st.percent);
+    else if (st.state === 'unpacking') say('Unpacking…', 100);
+    else if (st.state === 'failed') { $('modal').innerHTML = ''; msgBox('The update didn’t finish', `<p>${esc(st.error)}</p><p>This copy of Card Pull hasn’t changed.</p>`, [{ label: 'OK', v: '' }]); return; }
+    else if (st.state === 'ready') break;
+    if (Date.now() - t0 > 10 * 60 * 1000) { $('modal').innerHTML = ''; msgBox('The update didn’t finish', '<p>The download took too long. This copy of Card Pull hasn’t changed.</p>', [{ label: 'OK', v: '' }]); return; }
+  }
+  say('Restarting Card Pull…', 100);
+  try { await api('update/finish', {}); } catch (e) { /* already going */ }
+  const t1 = Date.now();
+  while (Date.now() - t1 < 90000) {           // the new copy answers on the same address
+    await new Promise((ok) => setTimeout(ok, 700));
+    try { const st = await api('state'); if (st.commit !== old) { location.reload(); return; } } catch (e) { /* not up yet */ }
+  }
+  say('Card Pull has been updated. If this window doesn’t come back, close it and open Card Pull again.');
 }
 
 /* ---------------------------------------------------------------- start */

@@ -979,3 +979,140 @@ const char *cp_take_scene(const cp_take *t) { return t ? t->scene : ""; }
 const char *cp_take_take(const cp_take *t) { return t ? t->take : ""; }
 const char *cp_take_note(const cp_take *t) { return t ? t->note : ""; }
 const char *cp_take_track_name(const cp_take *t, int i) { return (t && i >= 0 && i < CP_MAX_TRACKS) ? t->track_names[i] : ""; }
+
+/* ------------------------------------------------------------- threads */
+
+#ifdef _WIN32
+typedef struct { void *(*fn)(void *); void *arg; } cp__tstart;
+static DWORD WINAPI cp__thread_tramp(LPVOID p) { cp__tstart s = *(cp__tstart *)p; free(p); s.fn(s.arg); return 0; }
+int cp__thread_start(cp_thread *t, void *(*fn)(void *), void *arg) {
+    cp__tstart *s = malloc(sizeof *s); if (!s) return -1;
+    s->fn = fn; s->arg = arg;
+    *t = CreateThread(NULL, 0, cp__thread_tramp, s, 0, NULL);
+    if (!*t) { free(s); return -1; }
+    return 0;
+}
+void cp__thread_join(cp_thread t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
+#else
+int cp__thread_start(cp_thread *t, void *(*fn)(void *), void *arg) { return pthread_create(t, NULL, fn, arg) ? -1 : 0; }
+void cp__thread_join(cp_thread t) { pthread_join(t, NULL); }
+#endif
+
+/* ------------------------------------------------------------- batch conversion */
+
+cp_card *cp_card_dup(const cp_card *c) {
+    if (!c) return NULL;
+    cp_card *d = malloc(sizeof *d);
+    if (!d) return NULL;
+    *d = *c;
+    d->af = NULL; d->af_num = -1;
+    d->takes = malloc(sizeof(cp_take) * (size_t)(c->ntakes > 0 ? c->ntakes : 1));
+    if (!d->takes) { free(d); return NULL; }
+    if (c->ntakes > 0) memcpy(d->takes, c->takes, sizeof(cp_take) * (size_t)c->ntakes);
+    d->cap = c->ntakes;
+    char p[1100];
+    snprintf(p, sizeof p, "%s/ZDIR.ZZZ", c->zdir);
+    d->dirf = fopen(p, "rb");
+    if (!d->dirf) { free(d->takes); free(d); return NULL; }
+    return d;
+}
+
+typedef struct {
+    const cp_batch_item *items; int n;
+    const cp_options *o;
+    cp_progress_fn progress; cp_item_done_fn item_done; void *ctx;
+    cp_mutex lock;
+    int next, cancel;
+    double *weight, *frac, wsum;
+} batch_t;
+
+typedef struct { batch_t *b; int item; } batch_wctx;
+
+static int batch_report(batch_t *b, const char *what) {     /* call with the lock held */
+    if (!b->progress || b->wsum <= 0) return b->cancel;
+    double done = 0;
+    for (int i = 0; i < b->n; i++) done += b->weight[i] * b->frac[i];
+    uint64_t total = 1000000;
+    uint64_t d = (uint64_t)(done / b->wsum * (double)total);
+    if (d > total) d = total;
+    if (b->progress(b->ctx, d, total, what)) b->cancel = 1;
+    return b->cancel;
+}
+
+static int batch_item_progress(void *ctx, uint64_t done, uint64_t total, const char *what) {
+    batch_wctx *w = ctx; batch_t *b = w->b;
+    cp_mutex_lock(&b->lock);
+    b->frac[w->item] = total ? (double)done / (double)total : 1;
+    if (b->frac[w->item] > 1) b->frac[w->item] = 1;
+    int stop = batch_report(b, what);
+    cp_mutex_unlock(&b->lock);
+    return stop;
+}
+
+typedef struct { const cp_card *orig; cp_card *dup; } dupslot;
+
+static void *batch_worker(void *arg) {
+    batch_t *b = arg;
+    dupslot dups[16]; int ndup = 0;
+    for (;;) {
+        cp_mutex_lock(&b->lock);
+        int i = b->cancel ? b->n : b->next++;
+        cp_mutex_unlock(&b->lock);
+        if (i >= b->n) break;
+        const cp_batch_item *it = &b->items[i];
+        cp_card *c = NULL;
+        for (int k = 0; k < ndup; k++) if (dups[k].orig == it->card) { c = dups[k].dup; break; }
+        if (!c) {
+            c = cp_card_dup(it->card);
+            if (c && ndup < 16) { dups[ndup].orig = it->card; dups[ndup].dup = c; ndup++; }
+        }
+        char err[512] = "";
+        int rc;
+        const cp_take *t = c ? cp_card_take(c, it->index) : NULL;
+        if (!t) { rc = -1; snprintf(err, sizeof err, "%s", c ? "no such take" : "couldn't open the card again"); }
+        else {
+            batch_wctx w = { b, i };
+            rc = cp_convert_take(c, t, b->o, batch_item_progress, &w, err, sizeof err);
+        }
+        if (c && (ndup == 0 || dups[ndup - 1].dup != c)) {      /* not cached (more than 16 cards) */
+            int cached = 0; for (int k = 0; k < ndup; k++) if (dups[k].dup == c) cached = 1;
+            if (!cached) cp_card_close(c);
+        }
+        cp_mutex_lock(&b->lock);
+        b->frac[i] = 1;
+        if (b->item_done) b->item_done(b->ctx, i, rc, rc < 0 ? err : "");
+        batch_report(b, t ? t->folder_name : "");
+        cp_mutex_unlock(&b->lock);
+    }
+    for (int k = 0; k < ndup; k++) cp_card_close(dups[k].dup);
+    return NULL;
+}
+
+int cp_convert_batch(const cp_batch_item *items, int n, const cp_options *o, int threads,
+                     cp_progress_fn progress, cp_item_done_fn item_done, void *ctx) {
+    if (n <= 0) return 0;
+    if (threads <= 0) { threads = cp_ncpu(); if (threads > 8) threads = 8; }
+    if (threads > n) threads = n;
+    if (threads < 1) threads = 1;
+    batch_t b;
+    memset(&b, 0, sizeof b);
+    b.items = items; b.n = n; b.o = o; b.progress = progress; b.item_done = item_done; b.ctx = ctx;
+    b.weight = calloc((size_t)n, sizeof(double)); b.frac = calloc((size_t)n, sizeof(double));
+    if (!b.weight || !b.frac) { free(b.weight); free(b.frac); return -1; }
+    for (int i = 0; i < n; i++) {
+        const cp_take *t = cp_card_take(items[i].card, items[i].index);
+        b.weight[i] = t ? (double)(t->samples ? t->samples * (uint64_t)(t->ntracks > 0 ? t->ntracks : 1) : t->size_lba) + 1 : 1;
+        b.wsum += b.weight[i];
+    }
+    cp_mutex_init(&b.lock);
+    cp_thread *th = calloc((size_t)threads, sizeof(cp_thread));
+    int started = 0;
+    if (th) for (int k = 0; k < threads; k++) { if (cp__thread_start(&th[k], batch_worker, &b) == 0) started++; else break; }
+    if (started == 0) batch_worker(&b);                            /* no threads: do it here */
+    for (int k = 0; k < started; k++) cp__thread_join(th[k]);
+    free(th);
+    cp_mutex_destroy(&b.lock);
+    int stopped = b.cancel;
+    free(b.weight); free(b.frac);
+    return stopped ? 1 : 0;
+}

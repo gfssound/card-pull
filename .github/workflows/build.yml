@@ -103,11 +103,28 @@ jobs:
       - name: Zip
         shell: pwsh
         run: Compress-Archive -Path "dist/Card Pull" -DestinationPath "dist/Card-Pull-Windows-x64.zip"
+      - name: Test the in-place update
+        shell: pwsh
+        run: |
+          # Run the app's own update helper against this zip: an "old" copy should be replaced.
+          $t = Join-Path $env:RUNNER_TEMP 'updtest'
+          $dest = Join-Path $t 'Card Pull'; $work = Join-Path $t 'work'
+          New-Item -ItemType Directory -Force -Path $dest, $work | Out-Null
+          Set-Content -LiteralPath (Join-Path $dest 'CardPull.exe') -Value 'old copy'
+          & "dist/Card Pull/CardPull.exe" --write-update-script (Join-Path $t 'update.ps1')
+          powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $t 'update.ps1') -ProcId 999999 -Exe (Join-Path $dest 'CardPull.exe') -Work $work -Token x -Port 1 -ZipPath dist/Card-Pull-Windows-x64.zip -NoLaunch
+          $status = Get-Content -LiteralPath (Join-Path $work 'status.txt')
+          if ($status -ne 'done') { throw "update helper said: $status" }
+          $new = (Get-Item -LiteralPath (Join-Path $dest 'CardPull.exe')).Length
+          $want = (Get-Item -LiteralPath 'dist/Card Pull/CardPull.exe').Length
+          if ($new -ne $want) { throw "CardPull.exe wasn't replaced ($new vs $want bytes)" }
+          if (-not (Test-Path -LiteralPath (Join-Path $dest 'cardpull-cli.exe'))) { throw 'cardpull-cli.exe missing after update' }
+          Write-Host 'In-place update OK'
       - uses: actions/upload-artifact@v7
         with: { name: windows, path: dist/*.zip }
 
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15          # macos-latest (macOS 26) has had long queues; Universal build either way
     steps:
       - uses: actions/checkout@v6
       - name: Build

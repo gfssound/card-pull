@@ -1487,3 +1487,36 @@ int cp_dropouts_scan(const char *path, double min_ms, cp_dropout_report *rep,
     free(buf); free(scratch); free(ds); wav_close(&w);
     return rc;
 }
+
+/* ======================================================= waveform peaks */
+
+int cp_wav_peaks(const char *path, int bins, int max_ch, float *out,
+                 cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
+    if (err && errlen) err[0] = 0;
+    if (bins <= 0 || max_ch <= 0) { seterr(err, errlen, "%s", "bad request"); return -1; }
+    wavin w;
+    if (wav_open(&w, path, err, errlen)) return -1;
+    int nch = w.ch < max_ch ? w.ch : max_ch;
+    memset(out, 0, sizeof(float) * (size_t)nch * (size_t)bins);
+    const size_t B = 65536;
+    float *buf = malloc(B * (size_t)w.ch * sizeof(float));
+    uint8_t *scratch = malloc(B * (size_t)w.ch * 4);
+    if (!buf || !scratch) { free(buf); free(scratch); wav_close(&w); seterr(err, errlen, "%s", "out of memory"); return -1; }
+    int rc = 0;
+    const float scale = (float)(1.0 / 2147483648.0);
+    for (uint64_t pos = 0; pos < w.frames; pos += B) {
+        size_t n = (size_t)(w.frames - pos < B ? w.frames - pos : B);
+        if (wav_read(&w, pos, n, buf, scratch) < 0) { seterr(err, errlen, "%s: read error", path); rc = -1; break; }
+        for (size_t i = 0; i < n; i++) {
+            size_t bin = (size_t)((pos + i) * (uint64_t)bins / w.frames);
+            const float *f = buf + i * (size_t)w.ch;
+            for (int c = 0; c < nch; c++) {
+                float v = fabsf(f[c]) * scale;
+                if (v > out[(size_t)c * (size_t)bins + bin]) out[(size_t)c * (size_t)bins + bin] = v;
+            }
+        }
+        if (progress && progress(ctx, pos + n, w.frames, path)) { rc = 1; break; }
+    }
+    free(buf); free(scratch); wav_close(&w);
+    return rc;
+}

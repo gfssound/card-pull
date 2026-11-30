@@ -10,6 +10,7 @@ struct CardPullApp: App {
         WindowGroup("Card Pull") {
             ContentView().environmentObject(model)
                 .tint(Color(red: 0.85, green: 0.23, blue: 0.2))   // checkboxes, progress bar
+                .onAppear { let m = model; Updater.isBusy = { m.isBusy } }
         }
         .defaultSize(width: 1320, height: 840)
         .windowStyle(.hiddenTitleBar)
@@ -50,20 +51,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         CardModel.clearPlaybackFiles()        // takes converted for Playback last time
+        // Look for a newer version once Card Pull is up; say nothing unless there is one.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Updater.checkForUpdates(quiet: true) }
     }
     func applicationWillTerminate(_ notification: Notification) { CardModel.clearPlaybackFiles() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-/// Check for Updates asks GitHub (the repository is public, so no sign-in) whether
-/// a newer build exists. A copy built from source updates with "Update Card Pull.command"
-/// in that source folder (recorded in Info.plist by build_app.sh); a copy downloaded
-/// from Releases is pointed at the latest download.
+/// Check for Updates asks GitHub (the repository is public, so no sign-in) whether the
+/// "latest build" release was built from a newer commit than this copy. Update then
+/// downloads that release's Mac app and swaps it in, inside Card Pull (UpdateInstaller):
+/// no Terminal window, and no Xcode or rebuild needed.
 enum Updater {
     static let repo = "gfssound/card-pull"
     static var commit: String { Bundle.main.object(forInfoDictionaryKey: "CardPullCommit") as? String ?? "unknown" }
     static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?" }
-    static var sourceDir: String? { Bundle.main.object(forInfoDictionaryKey: "CardPullSourceDir") as? String }
 
     static func showAbout() {
         NSApp.orderFrontStandardAboutPanel(options: [
@@ -73,52 +75,54 @@ enum Updater {
         ])
     }
 
-    /// The updater script in the source folder this copy was built from, if it's still there.
-    static var updaterScript: URL? {
-        guard let dir = sourceDir else { return nil }
-        let base = URL(fileURLWithPath: dir)
-        for name in ["Update Card Pull.command", "Update CardPull.command"] {
-            let u = base.appendingPathComponent(name)
-            if FileManager.default.fileExists(atPath: u.path) { return u }
-        }
-        return nil
-    }
+    /// Whether a convert, conform or playback preparation is running (set by the app).
+    static var isBusy: () -> Bool = { false }
+    private static var offering = false
 
-    static func checkForUpdates() {
-        let script = updaterScript
+    /// quiet: the check at launch, which only speaks up when there's a newer version.
+    static func checkForUpdates(quiet: Bool = false) {
         let mine = commit
-        // Source builds follow the main branch; downloaded copies follow the "latest" release.
-        let ref = script != nil ? "commits/main" : "releases/tags/latest"
-        fetchJSON("https://api.github.com/repos/\(repo)/\(ref)") { obj in
-            guard let obj = obj, let latest = (obj["sha"] as? String) ?? (obj["target_commitish"] as? String) else {
-                alert("Couldn't check for updates.", "Card Pull couldn't reach GitHub. Check your internet connection and try again.")
+        if quiet && (mine == "unknown" || mine == "local") { return }   // a copy built by hand can't be compared
+        fetchJSON("https://api.github.com/repos/\(repo)/releases/tags/latest") { obj in
+            guard let obj = obj, let latest = obj["target_commitish"] as? String, !latest.isEmpty else {
+                if !quiet { alert("Couldn't check for updates.", "Card Pull couldn't reach GitHub. Check your internet connection and try again.") }
                 return
             }
             let known = mine != "unknown" && mine != "local"
             if known && latest.hasPrefix(mine) {
-                alert("Card Pull is up to date.", "You have the latest build (\(mine)).")
+                if !quiet { alert("Card Pull is up to date.", "You have the latest build (\(mine)).") }
                 return
             }
+            guard !offering else { return }
             let offer = { (news: [String]) in
-                var text = known ? "This copy was built from \(mine); the latest is \(latest.prefix(7))." : "The latest build is \(latest.prefix(7))."
-                if !news.isEmpty {
-                    text += "\n\nWhat's new:\n" + news.prefix(12).map { "• " + $0 }.joined(separator: "\n")
-                    if news.count > 12 { text += "\n…and \(news.count - 12) more" }
-                }
-                text += script != nil
-                    ? "\n\nUpdate downloads the new code, rebuilds Card Pull in a Terminal window and reopens it."
-                    : "\n\nDownload the new version, unzip it, and drag Card Pull to Applications to replace this one. Your settings are kept."
+                offering = true
+                defer { offering = false }
                 let a = NSAlert()
-                a.messageText = "A newer Card Pull is available."
-                a.informativeText = text
-                a.addButton(withTitle: script != nil ? "Update" : "Download")
+                a.messageText = "A new version of Card Pull is available."
+                a.informativeText = (known ? "You have build \(mine); the new one is \(latest.prefix(7))." : "The new build is \(latest.prefix(7)).")
+                    + " Update Now downloads it from GitHub, replaces this copy and reopens Card Pull; your settings are kept."
+                if !news.isEmpty {                       // release notes, newest first, in a scrolling box
+                    let notes = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 170))
+                    notes.isEditable = false
+                    notes.drawsBackground = false
+                    notes.textContainerInset = NSSize(width: 4, height: 6)
+                    notes.font = NSFont.systemFont(ofSize: 12)
+                    notes.string = "What's new:\n" + news.prefix(40).map { "• " + $0 }.joined(separator: "\n")
+                        + (news.count > 40 ? "\n…and \(news.count - 40) more" : "")
+                    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 170))
+                    scroll.hasVerticalScroller = true
+                    scroll.borderType = .bezelBorder
+                    scroll.documentView = notes
+                    a.accessoryView = scroll
+                }
+                a.addButton(withTitle: "Update Now")
                 a.addButton(withTitle: "Later")
                 guard a.runModal() == .alertFirstButtonReturn else { return }
-                if let script = script {
-                    NSWorkspace.shared.open(script)   // Terminal runs it; it reopens Card Pull when done
-                } else if let u = URL(string: "https://github.com/\(repo)/releases/download/latest/Card-Pull-macOS.zip") {
-                    NSWorkspace.shared.open(u)
+                if isBusy() {
+                    alert("Card Pull is busy.", "Updating restarts Card Pull. Let the current job finish, then choose Card Pull ▸ Check for Updates…")
+                    return
                 }
+                Task { @MainActor in UpdateInstaller.shared.run(latest: latest) }
             }
             guard known else { offer([]); return }
             fetchJSON("https://api.github.com/repos/\(repo)/compare/\(mine)...\(latest)") { c in
@@ -146,10 +150,188 @@ enum Updater {
         }.resume()
     }
 
-    private static func alert(_ title: String, _ text: String) {
+    static func alert(_ title: String, _ text: String) {
         let a = NSAlert()
         a.messageText = title
         a.informativeText = text
         a.runModal()
+    }
+}
+
+/// Downloads the latest Mac build, checks it, and swaps it in for this copy: a small
+/// window shows the progress; once the new app is unpacked, Card Pull quits, a short
+/// helper script moves the new app into place (putting the old one back if that fails)
+/// and opens it.
+@MainActor
+final class UpdateInstaller {
+    static let shared = UpdateInstaller()
+    private var window: NSWindow?
+    private let label = NSTextField(labelWithString: "")
+    private let bar = NSProgressIndicator()
+    private var task: URLSessionDownloadTask?
+    private var timer: Timer?
+    private var work: URL?
+
+    func run(latest: String) {
+        if let w = window { w.makeKeyAndOrderFront(nil); return }
+        let dest = Bundle.main.bundleURL
+        let zipURL = URL(string: "https://github.com/\(Updater.repo)/releases/download/latest/Card-Pull-macOS.zip")!
+        if dest.path.contains("/AppTranslocation/") {
+            Updater.alert("Move Card Pull to Applications first.",
+                          "macOS is running this copy from a temporary place, so it can't be replaced. Drag Card Pull into your Applications folder, open it from there, and check for updates again.")
+            return
+        }
+        let parent = dest.deletingLastPathComponent()
+        guard FileManager.default.isWritableFile(atPath: parent.path), FileManager.default.isWritableFile(atPath: dest.path) else {
+            Updater.alert("Card Pull can't replace itself here.",
+                          "You don't have permission to change \(parent.path). The new version will download in your browser instead: unzip it and drag Card Pull over this one.")
+            NSWorkspace.shared.open(zipURL)
+            return
+        }
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("CardPullUpdate-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        self.work = work
+        showWindow()
+        let zip = work.appendingPathComponent("Card-Pull-macOS.zip")
+        let t = URLSession.shared.downloadTask(with: zipURL) { loc, resp, err in
+            var problem: String? = nil
+            if let err = err { problem = err.localizedDescription }
+            else if let code = (resp as? HTTPURLResponse)?.statusCode, code != 200 { problem = "GitHub answered \(code)." }
+            else if let loc = loc {
+                do { try FileManager.default.moveItem(at: loc, to: zip) } catch { problem = error.localizedDescription }
+            } else { problem = "Nothing was downloaded." }
+            Task { @MainActor in
+                if let p = problem { UpdateInstaller.shared.fail("Couldn't download the update: \(p)") }
+                else { UpdateInstaller.shared.unpack(zip: zip, work: work, latest: latest) }
+            }
+        }
+        task = t
+        t.resume()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            Task { @MainActor in UpdateInstaller.shared.tick() }
+        }
+    }
+
+    private func showWindow() {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
+        w.title = "Updating Card Pull"
+        label.stringValue = "Downloading the latest Card Pull…"
+        bar.style = .bar
+        bar.minValue = 0; bar.maxValue = 100
+        bar.isIndeterminate = false
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        let cancel = NSButton(title: "Cancel", target: nil, action: nil)
+        cancel.target = self
+        cancel.action = #selector(cancelPressed)
+        let stack = NSStackView(views: [label, bar, cancel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 16, right: 20)
+        bar.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        w.contentView = stack
+        w.center()
+        w.isReleasedWhenClosed = false
+        w.makeKeyAndOrderFront(nil)
+        window = w
+    }
+
+    @objc private func cancelPressed() {
+        task?.cancel()
+        close()
+    }
+
+    private func tick() {
+        guard let t = task else { return }
+        let f = t.progress.fractionCompleted
+        if t.countOfBytesExpectedToReceive > 0 {
+            bar.isIndeterminate = false
+            bar.doubleValue = f * 100
+            let mb = Double(t.countOfBytesReceived) / 1_048_576, total = Double(t.countOfBytesExpectedToReceive) / 1_048_576
+            label.stringValue = String(format: "Downloading the latest Card Pull… %.1f of %.1f MB", mb, total)
+        } else {
+            bar.isIndeterminate = true
+            bar.startAnimation(nil)
+        }
+    }
+
+    private func unpack(zip: URL, work: URL, latest: String) {
+        timer?.invalidate(); timer = nil
+        task = nil
+        label.stringValue = "Installing…"
+        bar.isIndeterminate = true
+        bar.startAnimation(nil)
+        let myID = Bundle.main.bundleIdentifier
+        Task.detached(priority: .userInitiated) {
+            let out = work.appendingPathComponent("new", isDirectory: true)
+            var problem: String? = nil
+            if !UpdateInstaller.runTool("/usr/bin/ditto", ["-x", "-k", zip.path, out.path]) {
+                problem = "The download couldn't be unpacked."
+            }
+            let app = out.appendingPathComponent("Card Pull.app")
+            if problem == nil {
+                if !FileManager.default.fileExists(atPath: app.path) { problem = "The download didn't contain Card Pull." }
+                else if let id = Bundle(url: app)?.bundleIdentifier, let mine = myID, id != mine { problem = "The download isn't this app (\(id))." }
+            }
+            if problem == nil { _ = UpdateInstaller.runTool("/usr/bin/xattr", ["-dr", "com.apple.quarantine", app.path]) }
+            let p = problem
+            await MainActor.run {
+                if let p = p { UpdateInstaller.shared.fail(p) } else { UpdateInstaller.shared.finish(newApp: app, work: work) }
+            }
+        }
+    }
+
+    /// Hands over to a helper script that waits for Card Pull to quit, swaps the apps and reopens it.
+    private func finish(newApp: URL, work: URL) {
+        let dest = Bundle.main.bundleURL
+        let script = work.appendingPathComponent("install.sh")
+        let text = """
+        #!/bin/bash
+        # Card Pull update: once this copy has quit, put the new app in its place and open it.
+        PID="$1"; NEW="$2"; DEST="$3"; WORK="$4"
+        for i in $(seq 1 150); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done
+        OLD="$WORK/old.app"
+        if mv "$DEST" "$OLD"; then
+          if mv "$NEW" "$DEST"; then rm -rf "$WORK"; else mv "$OLD" "$DEST"; fi
+        fi
+        open "$DEST"
+
+        """
+        do {
+            try text.write(to: script, atomically: true, encoding: .utf8)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/bash")
+            p.arguments = [script.path, String(ProcessInfo.processInfo.processIdentifier), newApp.path, dest.path, work.path]
+            try p.run()
+        } catch {
+            fail("Couldn't finish the update: \(error.localizedDescription)")
+            return
+        }
+        label.stringValue = "Restarting Card Pull…"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { NSApp.terminate(nil) }
+    }
+
+    private func fail(_ message: String) {
+        close()
+        Updater.alert("The update didn't finish.", message + "\n\nThis copy of Card Pull hasn't changed. You can also download the new version from the Releases page on GitHub.")
+    }
+
+    private func close() {
+        timer?.invalidate(); timer = nil
+        task = nil
+        window?.orderOut(nil)
+        window = nil
+        if let w = work { try? FileManager.default.removeItem(at: w); work = nil }
+    }
+
+    nonisolated static func runTool(_ path: String, _ args: [String]) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
     }
 }
