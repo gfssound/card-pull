@@ -124,7 +124,7 @@ jobs:
         with: { name: windows, path: dist/*.zip }
 
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15          # macos-latest (macOS 26) has had long queues; Universal build either way
     steps:
       - uses: actions/checkout@v6
       - name: Build
