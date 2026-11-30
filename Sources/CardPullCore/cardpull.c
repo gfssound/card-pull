@@ -200,6 +200,7 @@ void cp_card_close(cp_card *c) {
     if (!c) return;
     if (c->dirf) fclose(c->dirf);
     if (c->af) fclose(c->af);
+    free(c->ra);
     free(c->takes);
     free(c);
 }
@@ -210,13 +211,16 @@ const char *cp_card_label(const cp_card *c) { return c ? c->label : ""; }
 uint64_t cp_card_capacity_bytes(const cp_card *c) { return c ? c->capacity_sectors * SECTOR : 0; }
 
 /* Read `n` sectors at card-absolute LBA. Returns sectors read, <0 on error. */
+#define READ_AHEAD (1u << 20)
+
 int cp__read_audio(cp_card *c, uint64_t lba, int n, uint8_t *buf) {
-    if (lba < c->audio_base) return -1;
+    if (lba < c->audio_base || n <= 0) return -1;
     uint64_t rel = lba - c->audio_base;
     int fnum = (int)(rel / c->file_sectors);
     if (fnum >= c->nfiles) return -1;
     if (fnum != c->af_num) {
         if (c->af) fclose(c->af);
+        c->ra_len = 0;
         char p[1100];
         snprintf(p, sizeof p, "%s/ZBLK%04d.ZAX", c->zdir, fnum);
         c->af = fopen(p, "rb");
@@ -224,9 +228,27 @@ int cp__read_audio(cp_card *c, uint64_t lba, int n, uint8_t *buf) {
         if (!c->af) return -2;
     }
     uint64_t off = (rel % c->file_sectors) * SECTOR;
-    if (cp_fseek(c->af, off, SEEK_SET) != 0) return -1;
-    size_t got = fread(buf, 1, (size_t)n * SECTOR, c->af);
-    return (int)(got / SECTOR);
+    size_t want = (size_t)n * SECTOR;
+    if (want > READ_AHEAD / 2) {                       /* big reads go straight to the file */
+        if (cp_fseek(c->af, off, SEEK_SET) != 0) return -1;
+        size_t got = fread(buf, 1, want, c->af);
+        return (int)(got / SECTOR);
+    }
+    if (!c->ra) { c->ra = malloc(READ_AHEAD); c->ra_len = 0; if (!c->ra) return -1; }
+    if (!(c->ra_len && off >= c->ra_off && off + want <= c->ra_off + c->ra_len)) {
+        /* Refill from a 64 KB boundary at or before the sector, so short steps
+           back (header searches) still hit. */
+        uint64_t start = off & ~(uint64_t)0xFFFF;
+        c->ra_len = 0;
+        if (cp_fseek(c->af, start, SEEK_SET) != 0) return -1;
+        size_t got = fread(c->ra, 1, READ_AHEAD, c->af);
+        c->ra_off = start; c->ra_len = got;
+        if (off >= start + got) return 0;
+    }
+    size_t avail = (size_t)(c->ra_off + c->ra_len - off);
+    if (avail > want) avail = want;
+    memcpy(buf, c->ra + (off - c->ra_off), avail);
+    return (int)(avail / SECTOR);
 }
 
 /* ------------------------------------------------------------- options */
@@ -1006,6 +1028,7 @@ cp_card *cp_card_dup(const cp_card *c) {
     if (!d) return NULL;
     *d = *c;
     d->af = NULL; d->af_num = -1;
+    d->ra = NULL; d->ra_len = 0;
     d->takes = malloc(sizeof(cp_take) * (size_t)(c->ntakes > 0 ? c->ntakes : 1));
     if (!d->takes) { free(d); return NULL; }
     if (c->ntakes > 0) memcpy(d->takes, c->takes, sizeof(cp_take) * (size_t)c->ntakes);
@@ -1024,6 +1047,7 @@ typedef struct {
     cp_mutex lock;
     int next, cancel;
     double *weight, *frac, wsum;
+    int *order;               /* longest takes first, so no core is left with a long one at the end */
 } batch_t;
 
 typedef struct { batch_t *b; int item; } batch_wctx;
@@ -1056,9 +1080,10 @@ static void *batch_worker(void *arg) {
     dupslot dups[16]; int ndup = 0;
     for (;;) {
         cp_mutex_lock(&b->lock);
-        int i = b->cancel ? b->n : b->next++;
+        int k = b->cancel ? b->n : b->next++;
         cp_mutex_unlock(&b->lock);
-        if (i >= b->n) break;
+        if (k >= b->n) break;
+        int i = b->order[k];
         const cp_batch_item *it = &b->items[i];
         cp_card *c = NULL;
         for (int k = 0; k < ndup; k++) if (dups[k].orig == it->card) { c = dups[k].dup; break; }
@@ -1088,6 +1113,12 @@ static void *batch_worker(void *arg) {
     return NULL;
 }
 
+typedef struct { double w; int i; } batch_rank;
+static int batch_longest_first(const void *a, const void *b) {
+    const batch_rank *x = a, *y = b;
+    return x->w > y->w ? -1 : x->w < y->w ? 1 : x->i - y->i;
+}
+
 int cp_convert_batch(const cp_batch_item *items, int n, const cp_options *o, int threads,
                      cp_progress_fn progress, cp_item_done_fn item_done, void *ctx) {
     if (n <= 0) return 0;
@@ -1098,12 +1129,20 @@ int cp_convert_batch(const cp_batch_item *items, int n, const cp_options *o, int
     memset(&b, 0, sizeof b);
     b.items = items; b.n = n; b.o = o; b.progress = progress; b.item_done = item_done; b.ctx = ctx;
     b.weight = calloc((size_t)n, sizeof(double)); b.frac = calloc((size_t)n, sizeof(double));
-    if (!b.weight || !b.frac) { free(b.weight); free(b.frac); return -1; }
+    b.order = calloc((size_t)n, sizeof(int));
+    if (!b.weight || !b.frac || !b.order) { free(b.weight); free(b.frac); free(b.order); return -1; }
     for (int i = 0; i < n; i++) {
         const cp_take *t = cp_card_take(items[i].card, items[i].index);
         b.weight[i] = t ? (double)(t->samples ? t->samples * (uint64_t)(t->ntracks > 0 ? t->ntracks : 1) : t->size_lba) + 1 : 1;
         b.wsum += b.weight[i];
     }
+    batch_rank *rank = malloc(sizeof(batch_rank) * (size_t)n);
+    if (rank) {
+        for (int i = 0; i < n; i++) { rank[i].w = b.weight[i]; rank[i].i = i; }
+        qsort(rank, (size_t)n, sizeof *rank, batch_longest_first);
+        for (int i = 0; i < n; i++) b.order[i] = rank[i].i;
+        free(rank);
+    } else for (int i = 0; i < n; i++) b.order[i] = i;
     cp_mutex_init(&b.lock);
     cp_thread *th = calloc((size_t)threads, sizeof(cp_thread));
     int started = 0;
@@ -1113,6 +1152,6 @@ int cp_convert_batch(const cp_batch_item *items, int n, const cp_options *o, int
     free(th);
     cp_mutex_destroy(&b.lock);
     int stopped = b.cancel;
-    free(b.weight); free(b.frac);
+    free(b.weight); free(b.frac); free(b.order);
     return stopped ? 1 : 0;
 }

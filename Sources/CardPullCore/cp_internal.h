@@ -25,6 +25,11 @@ struct cp_card {
     /* open audio file cache */
     FILE    *af;
     int      af_num;
+    /* read-ahead: a 1 MB piece of the open ZBLK file, so the card is read in big
+       pieces instead of 512-byte sectors (much faster from SD card readers) */
+    uint8_t *ra;
+    uint64_t ra_off;           /* byte offset of ra[0] in file af_num */
+    size_t   ra_len;           /* valid bytes in ra (0 = empty) */
 };
 
 #define copy_str     cp__copy_str
