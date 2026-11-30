@@ -40,6 +40,7 @@ static void usage(void) {
         "  --compat-zaxconvert reproduce ZaxConvert's metadata exactly (testing)\n"
         "\n  cardpull conform <tx card> [<tx card>...] -o <outdir> --mode add|tx-only|replace|merge [options]\n"
         "  --report CSV        recorder sound report (not needed for merge); WAVs are read from its folder\n"
+        "                      without --report, every WAV under --recorder-dir is used (e.g. a mirror card)\n"
         "  --recorder-dir DIR  where the recorder WAVs are, if not next to the CSV\n"
         "  --replace-track T   replace mode: recorder track name or number (default: the matching track)\n"
         "  --offset MS         transmitter delay to use when latency isn't measured\n"

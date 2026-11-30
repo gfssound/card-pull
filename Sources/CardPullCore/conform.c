@@ -18,6 +18,7 @@
 #include <ctype.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <dirent.h>
 
 #define MAX_CH 64
 #define MAX_TX 16
@@ -173,7 +174,7 @@ static int wav_read(wavin *w, uint64_t start, size_t n, float *out, uint8_t *scr
 
 /* =========================================================== CSV in */
 
-typedef struct { char file[256]; } csvrow;
+typedef struct { char file[512]; } csvrow;
 
 static int read_report(const char *path, csvrow **rows, char *err, size_t errlen) {
     FILE *f = fopen(path, "r");
@@ -185,12 +186,71 @@ static int read_report(const char *path, csvrow **rows, char *err, size_t errlen
         char *q = strchr(line, '"'); if (!q) continue;
         char *e = strchr(q + 1, '"'); if (!e) continue;
         if (n == cap) { cap = cap ? cap * 2 : 64; csvrow *r = realloc(*rows, (size_t)cap * sizeof **rows); if (!r) break; *rows = r; }
-        size_t l = (size_t)(e - q - 1); if (l > 255) l = 255;
+        size_t l = (size_t)(e - q - 1); if (l > 511) l = 511;
         memcpy((*rows)[n].file, q + 1, l); (*rows)[n].file[l] = 0; n++;
     }
     fclose(f);
     if (!hdr) { seterr(err, errlen, "%s is not a sound report (no FileID header)", path); free(*rows); *rows = NULL; return -1; }
     return n;
+}
+
+/* A folder of BWF files (e.g. a recorder's mirror card) used in place of a sound report.
+   Lists .wav files under `dir`, a few folders deep, as paths relative to it. Hidden files,
+   macOS "._" files and earlier "_Conformed" output folders are skipped. */
+static int add_row(csvrow **rows, int *n, int *cap, const char *rel) {
+    if (*n == *cap) { int c = *cap ? *cap * 2 : 64; csvrow *r = realloc(*rows, (size_t)c * sizeof **rows); if (!r) return -1; *rows = r; *cap = c; }
+    size_t l = strlen(rel); if (l >= sizeof (*rows)[0].file) return 0;
+    memcpy((*rows)[*n].file, rel, l + 1); (*n)++;
+    return 0;
+}
+static void scan_dir(const char *root, const char *rel, int depth, const char *skip, csvrow **rows, int *n, int *cap) {
+    char path[1400];
+    snprintf(path, sizeof path, "%s%s%s", root, rel[0] ? "/" : "", rel);
+    if (skip && skip[0] && !strcmp(path, skip)) return;
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        const char *nm = e->d_name;
+        if (nm[0] == '.') continue;
+        char r2[1024], full[1400]; struct stat st;
+        snprintf(r2, sizeof r2, "%s%s%s", rel, rel[0] ? "/" : "", nm);
+        snprintf(full, sizeof full, "%s/%s", root, r2);
+        if (stat(full, &st)) continue;
+        size_t l = strlen(nm);
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 4 && !(l >= 10 && !strcmp(nm + l - 10, "_Conformed"))) scan_dir(root, r2, depth + 1, skip, rows, n, cap);
+        } else if (S_ISREG(st.st_mode) && l > 4 && !strcasecmp(nm + l - 4, ".wav") && strlen(r2) < sizeof (*rows)[0].file) {
+            if (add_row(rows, n, cap, r2)) break;
+        }
+    }
+    closedir(d);
+}
+static int cmp_row(const void *a, const void *b) { return strcmp(((const csvrow *)a)->file, ((const csvrow *)b)->file); }
+static int scan_wavs(const char *dir, const char *skip, csvrow **rows, char *err, size_t errlen) {
+    int n = 0, cap = 0; *rows = NULL;
+    struct stat st;
+    if (stat(dir, &st) || !S_ISDIR(st.st_mode)) { seterr(err, errlen, "can't open folder %s", dir); return -1; }
+    scan_dir(dir, "", 0, skip, rows, &n, &cap);
+    if (n == 0) { seterr(err, errlen, "no WAV files in %s", dir); free(*rows); *rows = NULL; return -1; }
+    qsort(*rows, (size_t)n, sizeof **rows, cmp_row);
+    return n;
+}
+
+/* Recording day from a MMDDYY folder in the file's path (mirror cards file takes by day),
+   for files without user bits. */
+static int folder_day(const char *rel) {
+    int day = -1;
+    const char *p = rel;
+    while (*p) {
+        const char *e = strchr(p, '/'); if (!e) break;        /* folders only, not the file name */
+        if (e - p == 6) {
+            int digits = 1; for (int i = 0; i < 6; i++) if (!isdigit((unsigned char)p[i])) digits = 0;
+            if (digits) { char b[7]; memcpy(b, p, 6); b[6] = 0; int d = ub_day((uint32_t)strtoul(b, NULL, 16) << 8); if (d >= 0) day = d; }
+        }
+        p = e + 1;
+    }
+    return day;
 }
 
 /* ========================================================= interpolator */
@@ -712,16 +772,21 @@ static void model_fit(takemodel *m, double take_rate) {
 
 typedef struct { txcard *tc; int slot, track; double corr, gain; int ok; } pres;
 
-static int recorder_day(const wavin *w) { return w->has_ub ? ub_day(w->ub) : -1; }
+static int recorder_day(const wavin *w, const char *rel) {
+    int d = w->has_ub ? ub_day(w->ub) : -1;
+    return d >= 0 ? d : folder_day(rel);
+}
 
 static int conform_recorder(txcard *cards, int ncards, const cp_conform_options *o, FILE *rep,
                             cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
     csvrow *rows = NULL;
-    int nr = read_report(o->report_csv, &rows, err, errlen);
-    if (nr < 0) return -1;
     char rdir[1200];
     if (o->recorder_dir && o->recorder_dir[0]) snprintf(rdir, sizeof rdir, "%s", o->recorder_dir);
     else dirname_of(rdir, sizeof rdir, o->report_csv);
+    int from_folder = !o->report_csv || !o->report_csv[0];
+    int nr = from_folder ? scan_wavs(rdir, o->out_dir, &rows, err, errlen) : read_report(o->report_csv, &rows, err, errlen);
+    if (nr < 0) return -1;
+    if (from_folder) logf_(o, "%d WAV file(s) in %s", nr, rdir);
     if (mkdir_p(o->out_dir)) { free(rows); seterr(err, errlen, "can't create %s", o->out_dir); return -1; }
 
     pres (*res)[MAX_TX * 4] = calloc((size_t)nr + 1, sizeof *res);
@@ -735,12 +800,12 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
     /* Pass 1: measure every recorder file against the transmitter takes it overlaps. */
     for (int i = 0; i < nr; i++) {
         if (o->only_file && o->only_file[0] && strcmp(o->only_file, rows[i].file)) continue;
-        char path[1500]; snprintf(path, sizeof path, "%s/%s", rdir, rows[i].file);
+        char path[1800]; snprintf(path, sizeof path, "%s/%s", rdir, rows[i].file);
         wavin w; char e2[512];
         if (wav_open(&w, path, e2, sizeof e2)) continue;
         total += w.frames * 2;
         piece pcs[MAX_TX * 4]; int np = 0;
-        for (int c = 0; c < ncards; c++) np += find_pieces(&cards[c], recorder_day(&w), (double)w.tref / w.rate, w.rate, w.frames, pcs + np, MAX_TX * 4 - np);
+        for (int c = 0; c < ncards; c++) np += find_pieces(&cards[c], recorder_day(&w, rows[i].file), (double)w.tref / w.rate, w.rate, w.frames, pcs + np, MAX_TX * 4 - np);
         for (int pi = 0; pi < np; pi++) {
             piece *p = &pcs[pi];
             pres *r = &res[i][nres[i]++];
@@ -764,7 +829,7 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
     /* Pass 2: write. */
     for (int i = 0; i < nr; i++) {
         if (o->only_file && o->only_file[0] && strcmp(o->only_file, rows[i].file)) continue;
-        char path[1500]; snprintf(path, sizeof path, "%s/%s", rdir, rows[i].file);
+        char path[1800]; snprintf(path, sizeof path, "%s/%s", rdir, rows[i].file);
         wavin w; char e2[512];
         if (wav_open(&w, path, e2, sizeof e2)) {
             logf_(o, "%s: skipped (%s)", rows[i].file, e2);
@@ -772,7 +837,7 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
             continue;
         }
         piece pcs[MAX_TX * 4]; int np = 0;
-        for (int c = 0; c < ncards; c++) np += find_pieces(&cards[c], recorder_day(&w), (double)w.tref / w.rate, w.rate, w.frames, pcs + np, MAX_TX * 4 - np);
+        for (int c = 0; c < ncards; c++) np += find_pieces(&cards[c], recorder_day(&w, rows[i].file), (double)w.tref / w.rate, w.rate, w.frames, pcs + np, MAX_TX * 4 - np);
         if (np == 0) {
             logf_(o, "%s: no transmitter audio at this date and timecode", rows[i].file);
             fprintf(rep, "\"%s\",,,,,,,,,,\"no transmitter audio at this date and timecode\"\n", rows[i].file);
@@ -819,8 +884,18 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
                 else dest[pi] = -1;
             }
         }
-        char base[256], name[300], out[1500];
-        stem(base, sizeof base, rows[i].file);
+        char base[512], name[600], out[1800];
+        {   /* file name only; prefix the folder path when two files share a name */
+            const char *fn = strrchr(rows[i].file, '/'); fn = fn ? fn + 1 : rows[i].file;
+            int dup = 0;
+            for (int j = 0; j < nr && !dup; j++) {
+                const char *g = strrchr(rows[j].file, '/'); g = g ? g + 1 : rows[j].file;
+                if (j != i && !strcasecmp(g, fn)) dup = 1;
+            }
+            char flat[512]; snprintf(flat, sizeof flat, "%s", dup ? rows[i].file : fn);
+            for (char *c = flat; *c; c++) if (*c == '/') *c = '_';
+            stem(base, sizeof base, flat);
+        }
         snprintf(name, sizeof name, o->mode == CP_CONFORM_TX_ONLY ? "%s_TX.WAV" : "%s.WAV", base);
         snprintf(out, sizeof out, "%s/%s", o->out_dir, name);
         int keep = 0;
@@ -949,7 +1024,9 @@ int cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *o
     if (err && errlen) err[0] = 0;
     if (ncards <= 0 || ncards > MAX_TX) { seterr(err, errlen, "choose 1 to 16 transmitter cards%s", NULL); return -1; }
     if (!o->out_dir || !o->out_dir[0]) { seterr(err, errlen, "no output folder%s", NULL); return -1; }
-    if (o->mode != CP_CONFORM_MERGE_TX && (!o->report_csv || !o->report_csv[0])) { seterr(err, errlen, "no sound report CSV%s", NULL); return -1; }
+    if (o->mode != CP_CONFORM_MERGE_TX && (!o->report_csv || !o->report_csv[0]) && (!o->recorder_dir || !o->recorder_dir[0])) {
+        seterr(err, errlen, "no sound report CSV or recorder folder%s", NULL); return -1;
+    }
     kern_init();
     if (!g_kern) { seterr(err, errlen, "out of memory%s", NULL); return -1; }
     txcard cards[MAX_TX]; memset(cards, 0, sizeof cards);

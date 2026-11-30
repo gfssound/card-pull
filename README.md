@@ -50,9 +50,11 @@ right-click → **Open** the first time if Gatekeeper blocks it.
 4. **Appearance**: Dark (default), Daylight or System, from View ▸ Appearance. **File ▸ Add Card…** (⌘O) picks a
    card by hand; **Find Cards** scans `/Volumes`.
 
-**Conform in the app:** pick a mode, then either select recorder takes (they're converted first as poly WAVs with a
-sound report) or **Use Sound Report…** for files you already have. Results go to `<output>/<folder>_Conformed/`
-with a `ConformReport.csv`; **Merge transmitters** writes to `<output>/Merged_<MMDDYY>/` for the selected day.
+**Conform in the app:** pick a mode, then choose where the **Recorder files** come from: the selected recorder
+takes (converted first as poly WAVs with a sound report), a **mirror card or BWF folder** (every WAV in it is used as
+it is, a few folders deep; nothing is written to it), or an existing **sound report**. Results go to
+`<output>/<folder>_Conformed/` with a `ConformReport.csv`; **Merge transmitters** writes to `<output>/Merged_<MMDDYY>/`
+for the selected day. Files without user bits take their date from a `MMDDYY` folder in their path.
 
 Formats: **WAV** (Broadcast WAV, the default), **MP3** (bundled LAME encoder) or **AAC** (.m4a, macOS's encoder),
 at 128–320 kbps. MP3 and AAC files are mono or stereo, so a poly take with more than two selected tracks becomes one
@@ -101,6 +103,7 @@ track, the latency at start and end, the drift and any gain applied. Use `--no-a
 
 ```sh
 cardpull conform /Volumes/ZAXCOMSD -o ~/Desktop/Conformed --mode add --report ~/Desktop/111226_RELIANT/SoundReport_111226_RELIANT.csv
+cardpull conform /Volumes/ZAXCOMSD -o ~/Desktop/Conformed --mode add --recorder-dir /Volumes/MIRROR   # BWF files as they are
 cardpull conform /Volumes/TX1 /Volumes/TX2 -o ~/Desktop/Merged --mode merge --date 111226
 ```
 

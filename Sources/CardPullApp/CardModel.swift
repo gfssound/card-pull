@@ -234,6 +234,8 @@ final class CardModel: ObservableObject {
     @Published var conformReplaceTrack = "" { didSet { save(conformReplaceTrack, "conformReplaceTrack") } }
     @Published var conformMatchLevel = true { didSet { save(conformMatchLevel, "conformMatchLevel") } }
     @Published var conformReport: URL? = nil
+    /// Folder of recorder BWF files (e.g. the recorder's mirror card) to conform as they are.
+    @Published var conformRecorderFolder: URL? = nil
     @Published var conformResults: [String] = []
     @Published var conformMeasured: [MeasuredRow] = []
     @Published var isConforming = false
@@ -527,8 +529,8 @@ final class CardModel: ObservableObject {
 
     // MARK: conform
 
-    /// Conform transmitter cards. Recorder files come from the chosen sound report, or
-    /// else the selected recorder takes are converted first (poly, with a sound report).
+    /// Conform transmitter cards. Recorder files come from a chosen folder of BWF files (a mirror
+    /// card), a chosen sound report, or else the selected recorder takes, converted first.
     /// `dayCode` limits merge mode to one day (MMDDYY).
     func conform(dayCode: String?) {
         guard let out = outputFolder else { append("Choose an output folder first."); return }
@@ -537,7 +539,8 @@ final class CardModel: ObservableObject {
         let mode = conformMode
         var reportPaths: [String] = []
         var recRows: [TakeRow] = []
-        if mode != .merge {
+        let recFolder = mode == .merge ? nil : conformRecorderFolder
+        if mode != .merge && recFolder == nil {
             if let r = conformReport { reportPaths = [r.path] }
             else {
                 recRows = takes.filter { selection.contains($0.id) && !$0.isTX }
@@ -571,9 +574,15 @@ final class CardModel: ObservableObject {
             }
             var written = 0, failedRuns = 0
             let mergeDir = out.appendingPathComponent(settings.dayCode.isEmpty ? "Merged" : "Merged_" + settings.dayCode).path
-            let jobs: [(csv: String, out: String)] = mode == .merge
-                ? [(csv: "", out: mergeDir)]
-                : reports.map { (csv: $0, out: URL(fileURLWithPath: $0).deletingLastPathComponent().path + "_Conformed") }
+            let jobs: [(csv: String, rec: String, out: String)]
+            if mode == .merge {
+                jobs = [(csv: "", rec: "", out: mergeDir)]
+            } else if let f = recFolder {
+                // Written to the output folder, never onto the mirror card.
+                jobs = [(csv: "", rec: f.path, out: out.appendingPathComponent(f.lastPathComponent + "_Conformed").path)]
+            } else {
+                jobs = reports.map { (csv: $0, rec: "", out: URL(fileURLWithPath: $0).deletingLastPathComponent().path + "_Conformed") }
+            }
             for (n, job) in jobs.enumerated() where !flag.cancelled {
                 let base = recTakes.isEmpty ? 0.0 : 0.5
                 let share = (1 - base) / Double(max(jobs.count, 1))
@@ -587,7 +596,7 @@ final class CardModel: ObservableObject {
                 } }
                 var err = [CChar](repeating: 0, count: 512)
                 let r: Int32 = withExtendedLifetime((box, logBox)) {
-                    settings.withCOptions(report: job.csv, outDir: job.out, log: logBox) { o in
+                    settings.withCOptions(report: job.csv, recorderDir: job.rec, outDir: job.out, log: logBox) { o in
                         txHandles.withUnsafeBufferPointer { buf in
                             cp_conform(buf.baseAddress, Int32(buf.count), o, progressTrampoline,
                                        Unmanaged.passUnretained(box).toOpaque(), &err, 512)
@@ -683,7 +692,7 @@ struct ConformSnapshot: Sendable {
     let bits: Int
     let dayCode: String
 
-    func withCOptions<R>(report: String, outDir: String, log: LogBox, _ body: (UnsafePointer<cp_conform_options>) -> R) -> R {
+    func withCOptions<R>(report: String, recorderDir: String, outDir: String, log: LogBox, _ body: (UnsafePointer<cp_conform_options>) -> R) -> R {
         var o = cp_conform_options()
         cp_conform_options_default(&o)
         switch mode {
@@ -700,14 +709,17 @@ struct ConformSnapshot: Sendable {
         o.log = logTrampoline
         o.log_ctx = Unmanaged.passUnretained(log).toOpaque()
         return report.withCString { rp in
-            outDir.withCString { od in
-                replaceTrack.withCString { rt in
-                    dayCode.withCString { dc in
-                        o.report_csv = report.isEmpty ? nil : rp
-                        o.out_dir = od
-                        o.replace_track = replaceTrack.isEmpty ? nil : rt
-                        o.only_date = dayCode.isEmpty ? nil : dc
-                        return withUnsafePointer(to: &o) { body($0) }
+            recorderDir.withCString { rd in
+                outDir.withCString { od in
+                    replaceTrack.withCString { rt in
+                        dayCode.withCString { dc in
+                            o.report_csv = report.isEmpty ? nil : rp
+                            o.recorder_dir = recorderDir.isEmpty ? nil : rd
+                            o.out_dir = od
+                            o.replace_track = replaceTrack.isEmpty ? nil : rt
+                            o.only_date = dayCode.isEmpty ? nil : dc
+                            return withUnsafePointer(to: &o) { body($0) }
+                        }
                     }
                 }
             }

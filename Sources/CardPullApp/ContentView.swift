@@ -726,6 +726,7 @@ struct InspectorView: View {
     private var conformButtonTitle: String {
         if model.outputFolder == nil { return "Choose Output Folder…" }
         if model.conformMode == .merge { return selectedDayCode == nil ? "Merge Transmitters" : "Merge This Day" }
+        if model.conformRecorderFolder != nil { return "Conform Folder" }
         if model.conformReport != nil { return "Conform Sound Report" }
         let n = model.takes.filter { model.selection.contains($0.id) && !$0.isTX }.count
         return n == 0 ? "Conform" : "Conform \(n) File\(n == 1 ? "" : "s")"
@@ -829,6 +830,7 @@ struct ConformPanel: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach([ConformMode.add, .txOnly, .replace, .merge]) { m in modeCard(m) }
             }
+            if model.conformMode != .merge { recorderSource(t) }
             CheckRow(title: "Measure latency and drift", isOn: $model.conformAlign)
             DisclosureGroup(isExpanded: $more) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -836,16 +838,6 @@ struct ConformPanel: View {
                         Text(selectedDayCode == nil ? "Merges every day on the transmitter cards. Pick a date in the sidebar to merge just that day."
                                                     : "Merges the day selected in the sidebar.")
                             .font(.system(size: 12)).foregroundColor(t.sub)
-                    } else if let r = model.conformReport {
-                        HStack {
-                            Text(r.lastPathComponent).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            Button("Clear") { model.conformReport = nil }.buttonStyle(ThemedButtonStyle(height: 26))
-                        }
-                    } else {
-                        Text("Uses the selected recorder takes (converted first), or an existing sound report.")
-                            .font(.system(size: 12)).foregroundColor(t.sub)
-                        Button("Use Sound Report…") { chooseReport() }.buttonStyle(ThemedButtonStyle(height: 28))
                     }
                     HStack(spacing: 8) {
                         Text(model.conformAlign ? "If not measurable" : "Fixed offset").font(.system(size: 13))
@@ -923,13 +915,64 @@ struct ConformPanel: View {
         .buttonStyle(.plain)
     }
 
+    private enum RecSource { case selected, folder, report }
+    private var recSource: RecSource {
+        model.conformRecorderFolder != nil ? .folder : (model.conformReport != nil ? .report : .selected)
+    }
+
+    /// Where the recorder files come from: the selected takes (converted first), a folder of
+    /// BWF files such as the recorder's mirror card, or an existing sound report.
+    private func recorderSource(_ t: Theme) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Recorder files").font(.system(size: 12)).foregroundColor(t.sub)
+            Menu {
+                Button("Selected recorder takes") { model.conformRecorderFolder = nil; model.conformReport = nil }
+                Button("Mirror card or BWF folder…") { chooseRecorderFolder() }
+                Button("Sound report…") { chooseReport() }
+            } label: {
+                HStack {
+                    Text(recSource == .folder ? "Mirror card or BWF folder" : recSource == .report ? "Sound report" : "Selected recorder takes")
+                        .foregroundColor(t.text).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundColor(t.sub)
+                }
+                .font(.system(size: 13))
+                .padding(.horizontal, 8)
+                .frame(height: 32)
+                .background(RoundedRectangle(cornerRadius: 7).fill(t.field))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(t.line))
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            Group {
+                if let f = model.conformRecorderFolder {
+                    Text("\(f.path) — every WAV in it is conformed as it is; nothing is written to it.")
+                } else if let r = model.conformReport {
+                    Text("\(r.lastPathComponent) — its WAV files must be in the same folder.")
+                } else {
+                    Text("The selected recorder takes are converted to poly WAV first.")
+                }
+            }
+            .font(.system(size: 11)).foregroundColor(t.sub).lineLimit(2).truncationMode(.middle)
+        }
+    }
+
+    private func chooseRecorderFolder() {
+        let p = NSOpenPanel()
+        p.canChooseFiles = false
+        p.canChooseDirectories = true
+        p.message = "Choose the recorder's mirror card, or a folder of BWF files"
+        if p.runModal() == .OK, let u = p.url { model.conformRecorderFolder = u; model.conformReport = nil }
+    }
+
     private func chooseReport() {
         let p = NSOpenPanel()
         p.canChooseFiles = true
         p.canChooseDirectories = false
         p.allowedContentTypes = [.commaSeparatedText]
         p.message = "Choose a sound report CSV; its WAV files must be in the same folder"
-        if p.runModal() == .OK, let u = p.url { model.conformReport = u }
+        if p.runModal() == .OK, let u = p.url { model.conformReport = u; model.conformRecorderFolder = nil }
     }
 }
 
