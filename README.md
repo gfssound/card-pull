@@ -62,13 +62,12 @@ scene/take file-name prefix; TC pull-up / pull-down and a timecode offset (appli
 
 ### Transmitter (TRX / ZFR) cards
 
-Transmitter cards record a circular buffer of 32 kHz audio in Zaxcom's sub-band codec. CardPull lists each recorded
-segment as a take (named after the transmitter, e.g. `LAV02`), decodes it, and converts to 48 kHz by default (or 44.1,
+Transmitter cards record 32 kHz audio in Zaxcom's sub-band codec, up to 500 segments per card whatever its size.
+CardPull lists each recorded segment as a take (named after the transmitter, e.g. `LAV02`), decodes it, and converts to 48 kHz by default (or 44.1,
 48.048 or native 32 kHz with the sample-rate option). Files are named like ZaxConvert's: `<userbits>_<HHMMSS>_<name>_<###>.WAV`.
 Bit depth, timecode range, max file size (splits at the card's internal sync points), pull-up/down, timecode offset,
-RF64 and sound reports all work. Segments partly recorded over by the circular buffer are trimmed to the audio that's
-still there; a segment left open (transmitter switched off or battery died mid-recording) is recovered up to where its
-audio stops.
+RF64 and sound reports all work. A segment left open (transmitter switched off or battery died mid-recording) is
+recovered up to where its audio stops.
 
 ## Command line
 

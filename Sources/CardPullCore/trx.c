@@ -225,8 +225,9 @@ int cp__trx_open(cp_card *c, const uint8_t *r, char *err, size_t errlen) {
             n->valid = 0x7b;
         }
 
-        /* Keep only the segments that still fit in the circular buffer, walking
-           back from the newest; trim the oldest one that was partly recorded over. */
+        /* Legacy loop-record cards: keep only the segments that still fit, walking back
+           from the newest, and trim the oldest one that was partly recorded over. Current
+           transmitters don't loop (max 500 segments), so this changes nothing there. */
         int64_t W = c->trx_wrap;
         int count = 0, cur = newest, wrapped = 0;
         if (n->size > W - SECTOR) {
