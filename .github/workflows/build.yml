@@ -7,6 +7,11 @@ on:
     branches: [main]
     tags: ['v*']            # a version tag (e.g. v0.1.0) publishes a named release
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Publish a release with this version (e.g. 0.1.0); leave empty for a test build"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -114,22 +119,27 @@ jobs:
 
   release:
     needs: [linux, windows, macos]
-    if: always() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && (needs.linux.result == 'success' || needs.windows.result == 'success')
+    if: always() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && needs.linux.result == 'success' && needs.windows.result == 'success' && (needs.macos.result == 'success' || github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with: { path: dl }
       - name: Publish version release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -e
-          TAG="${GITHUB_REF_NAME}"; VER="${TAG#v}"
+          if [ -n "$INPUT_VERSION" ]; then VER="${INPUT_VERSION#v}"; TAG="v$VER"; else TAG="${GITHUB_REF_NAME}"; VER="${TAG#v}"; fi
           mkdir -p rel
           for f in $(find dl -type f); do b=$(basename "$f"); cp "$f" "rel/${b/Card-Pull-/Card-Pull-$VER-}"; done
-          gh release create "$TAG" rel/* --verify-tag --title "Card Pull $VER" --notes "Card Pull $VER
+          if gh release view "$TAG" >/dev/null 2>&1; then     # made by hand on GitHub: just add the downloads
+            gh release upload "$TAG" rel/* --clobber
+            exit 0
+          fi
+          gh release create "$TAG" rel/* --target "$GITHUB_SHA" --title "Card Pull $VER" --notes "Card Pull $VER
 
           • Windows 10/11: unzip Card-Pull-$VER-Windows-x64.zip and run CardPull.exe (unsigned: More info → Run anyway the first time)
           • Linux (x86-64): chmod +x Card-Pull-$VER-Linux-x86_64.AppImage and run it; the .tar.gz has the plain binaries
@@ -137,7 +147,7 @@ jobs:
 
           AAC output needs macOS; WAV and MP3 work everywhere."
       - name: Publish "Latest build"
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && inputs.version == ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
