@@ -526,7 +526,7 @@ struct ContentView: View {
         }
     }
 
-    private enum Col { static let check: CGFloat = 28, source: CGFloat = 64, tc: CGFloat = 112, tracks: CGFloat = 82, tx: CGFloat = 130, len: CGFloat = 64 }
+    private enum Col { static let check: CGFloat = 28, source: CGFloat = 64, tc: CGFloat = 112, tracks: CGFloat = 82, tx: CGFloat = 130, len: CGFloat = 72 }
 
     private func takeList(_ t: Theme) -> some View {
         let rows = visibleTakes
