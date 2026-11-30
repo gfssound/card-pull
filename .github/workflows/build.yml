@@ -63,10 +63,12 @@ jobs:
         run: |
           set -e
           mkdir -p "dist/Card Pull"
-          cp build/CardPull.exe cardpull.exe "dist/Card Pull/"
+          # Windows file names ignore case: the command-line tool gets its own name.
+          cp build/CardPull.exe "dist/Card Pull/CardPull.exe"
+          cp cardpull.exe "dist/Card Pull/cardpull-cli.exe"
           cp Sources/LAME/COPYING "dist/Card Pull/LAME-LICENSE.txt"
-          printf 'Card Pull for Windows\r\n\r\nDouble-click CardPull.exe. It opens in its own window (Microsoft Edge app window).\r\nCards are opened read-only. cardpull.exe is the command-line tool.\r\n' > "dist/Card Pull/Read Me.txt"
-          cd dist && powershell -NoProfile -Command "Compress-Archive -Path 'Card Pull' -DestinationPath 'Card-Pull-Windows-x64.zip'"
+          printf 'Card Pull for Windows\r\n\r\nDouble-click CardPull.exe. It opens in its own window (Microsoft Edge app window).\r\nCards are opened read-only. cardpull-cli.exe is the command-line tool.\r\n' > "dist/Card Pull/Read Me.txt"
+          cd dist && pwsh -NoProfile -Command "Compress-Archive -Path 'Card Pull' -DestinationPath 'Card-Pull-Windows-x64.zip'"
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: dist/*.zip }
 
