@@ -335,4 +335,3 @@ final class UpdateInstaller {
         return p.terminationStatus == 0
     }
 }
-}
