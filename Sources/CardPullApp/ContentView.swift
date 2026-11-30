@@ -19,7 +19,7 @@ struct Theme {
     static let dark = Theme(
         window: Color(hex: 0x1C1C1E), bar: Color(hex: 0x2A2A2D), barLine: Color(hex: 0x111113), side: Color(hex: 0x252528),
         panel: Color(hex: 0x222224), text: Color(hex: 0xF5F5F7), sub: Color(hex: 0xA1A1A6), line: Color(hex: 0x38383C),
-        rowLine: Color(hex: 0x2C2C2E), accent: Color(hex: 0x0A84FF), sel: Color(hex: 0x13304F), txRow: Color(hex: 0x201A12),
+        rowLine: Color(hex: 0x2C2C2E), accent: Color(hex: 0xD93A33), sel: Color(hex: 0x3D1D1F), txRow: Color(hex: 0x201A12),
         chipOn: Color(hex: 0x3A3A3D), field: Color(hex: 0x2C2C2E), segBg: Color(hex: 0x1C1C1E), segOn: Color(hex: 0x48484C),
         button: Color(hex: 0x3A3A3D), buttonLine: Color(hex: 0x48484C), orange: Color(hex: 0xFFB340),
         recFg: Color(hex: 0x64B5FF), recBg: Color(hex: 0x10304F), txFg: Color(hex: 0xFFB340), txBg: Color(hex: 0x3D2A0C),
@@ -28,7 +28,7 @@ struct Theme {
     static let light = Theme(
         window: Color(hex: 0xFFFFFF), bar: Color(hex: 0xF6F6F8), barLine: Color(hex: 0xE3E3E8), side: Color(hex: 0xF3F3F6),
         panel: Color(hex: 0xFBFBFD), text: Color(hex: 0x1D1D1F), sub: Color(hex: 0x6E6E73), line: Color(hex: 0xE3E3E8),
-        rowLine: Color(hex: 0xECECF0), accent: Color(hex: 0x0A64D8), sel: Color(hex: 0xEAF2FD), txRow: Color(hex: 0xFDF6EC),
+        rowLine: Color(hex: 0xECECF0), accent: Color(hex: 0xC8241B), sel: Color(hex: 0xFDECEC), txRow: Color(hex: 0xFDF6EC),
         chipOn: Color(hex: 0xE8E8ED), field: Color(hex: 0xFFFFFF), segBg: Color(hex: 0xE8E8ED), segOn: Color(hex: 0xFFFFFF),
         button: Color(hex: 0xFFFFFF), buttonLine: Color(hex: 0xD9D9DF), orange: Color(hex: 0xB45309),
         recFg: Color(hex: 0x0A64D8), recBg: Color(hex: 0xE6F0FD), txFg: Color(hex: 0x92400E), txBg: Color(hex: 0xFDF0E1),
@@ -334,9 +334,12 @@ struct ContentView: View {
             .frame(width: 200, height: 32)
             .background(RoundedRectangle(cornerRadius: 8).fill(t.window))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.line))
+            Button("Add Card…") { model.chooseCard() }
+                .buttonStyle(ThemedButtonStyle())
+                .help("Pick a card, its ZFILES folder, or ZDIR.ZZZ")
             Button("Find Cards") { model.findCards() }
                 .buttonStyle(ThemedButtonStyle())
-                .help("Look in /Volumes for Zaxcom recorder and transmitter cards (File ▸ Add Card… to pick one)")
+                .help("Look in /Volumes for Zaxcom recorder and transmitter cards")
         }
         .padding(.leading, 16).padding(.trailing, 16)
         .frame(height: 52)
@@ -512,10 +515,10 @@ struct ContentView: View {
                 }
                 Spacer()
                 Button("Select All") { model.select(visibleTakes.map(\.id)) }
-                    .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundColor(t.recFg)
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundColor(t.accent)
                     .disabled(visibleTakes.isEmpty)
                 Button("Clear") { model.clearSelection() }
-                    .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundColor(t.recFg)
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundColor(t.accent)
                     .disabled(model.selection.isEmpty)
             }
             .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 8)
@@ -615,7 +618,7 @@ struct ContentView: View {
             if model.isConverting {
                 ProgressView(value: model.progress).frame(width: 180)
                 Text(model.progressText).monospacedDigit().frame(width: 110, alignment: .leading).lineLimit(1)
-                Button("Stop") { model.stop() }.buttonStyle(.plain).foregroundColor(t.recFg)
+                Button("Stop") { model.stop() }.buttonStyle(.plain).foregroundColor(t.accent)
             }
             Button("Log") { showLog.toggle() }.buttonStyle(.plain).foregroundColor(t.sub)
                 .popover(isPresented: $showLog, arrowEdge: .top) {

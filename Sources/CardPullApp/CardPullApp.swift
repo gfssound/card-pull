@@ -9,6 +9,7 @@ struct CardPullApp: App {
     var body: some Scene {
         WindowGroup("CardPull") {
             ContentView().environmentObject(model)
+                .tint(Color(red: 0.85, green: 0.23, blue: 0.2))   // checkboxes, progress bar
         }
         .defaultSize(width: 1320, height: 840)
         .windowStyle(.hiddenTitleBar)
