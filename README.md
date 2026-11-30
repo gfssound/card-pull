@@ -5,6 +5,8 @@ A Mac app and command-line tool that converts recordings on Zaxcom **Deva / Nova
 into Broadcast WAV files, with the same layout and metadata that ZaxConvert produces.
 It's an independent reimplementation: it contains no code, artwork, or names from the original app.
 
+**[User Manual](docs/manual/README.md)**: how to load cards, convert, conform and check sync, with photos.
+
 ## Build
 
 Requires macOS 13+ and Xcode or the Xcode Command Line Tools (`xcode-select --install`).
