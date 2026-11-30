@@ -35,6 +35,25 @@ make                        # command-line tool only (plain C, also builds on Li
 The first time you open the app, macOS may ask to allow access to removable volumes. Because the app is ad-hoc signed,
 right-click → **Open** the first time if Gatekeeper blocks it.
 
+## Windows and Linux
+
+Download from the repository's **Releases** page (**Card Pull — latest build**), rebuilt by GitHub on every push:
+
+* **Windows 10/11:** unzip `Card-Pull-Windows-x64.zip` and run `CardPull.exe`. It opens in its own window (an
+  Edge app window). Windows may warn the first time because the app isn't signed: choose *More info → Run anyway*.
+* **Linux (x86-64):** `chmod +x Card-Pull-Linux-x86_64.AppImage` and run it. It opens in a Chrome/Chromium/Edge
+  app window if one is installed, otherwise in your default browser. `./Card-Pull…AppImage --cli …` runs the
+  command-line tool.
+
+It's the same window as the Mac app — Files and Sync views, Convert and Conform, sound reports, Find Cards (drive
+letters on Windows; `/media`, `/run/media` and `/mnt` on Linux, including mirror cards) — around the same core, so
+the files it writes are identical. Settings are kept in `%APPDATA%\Card Pull` or `~/.config/card-pull`. AAC needs
+macOS; MP3 and WAV work everywhere. Under the hood it's a small server on `127.0.0.1` that only answers its own
+window (each launch gets a secret token); closing the window quits it a few seconds later, unless a job is running.
+
+Build it yourself with `make desktop` (Linux: gcc; Windows: MSYS2 UCRT64 with gcc, make and python) — see
+`.github/workflows/build.yml`. After editing `Sources/desktop/ui.html`, run `python3 tools/embed_ui.py`.
+
 ## The app
 
 1. **Add Card…** (pick the card root, its `ZFILES` folder, or `ZDIR.ZZZ`), or **Find Cards** to scan `/Volumes`.
