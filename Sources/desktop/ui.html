@@ -68,6 +68,7 @@ input.field.bad { border-color: var(--accent); }
 .badge { justify-self: start; font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 4px; }
 .badge.rec { color: var(--recFg); background: var(--recBg); }
 .badge.tx { color: var(--txFg); background: var(--txBg); }
+.badge.wav { color: var(--sub); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; color: var(--sub); }
 .empty b { color: var(--text); font-size: 15px; }
 aside.insp { flex: 0 0 290px; border-left: 1px solid var(--barLine); background: var(--panel); padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
@@ -131,6 +132,7 @@ input[type=range] { accent-color: var(--accent); }
     <div class="seg" id="viewseg" style="width:150px"><button data-act="view" data-v="files">Files</button><button data-act="view" data-v="sync">Sync</button></div>
     <div style="flex:1"></div>
     <label class="search"><span style="color:var(--sub)">⌕</span><input id="q" placeholder="Search" aria-label="Search"></label>
+    <button class="btn" data-act="import" title="List WAV / BWF files from outside a card with your takes">Import Audio</button>
     <button class="btn" data-act="addcard">Add Cards</button>
     <button class="btn" data-act="find">Find Cards</button>
   </div>
@@ -235,7 +237,7 @@ async function loadTakes() {
   S.cardsVersion = j.version; S.cards = j.cards;
   const cardName = new Map(j.cards.map((c) => [c.id, c]));
   const takes = j.takes.map((t) => {
-    const d = fromUB(t.ub) || (t.tx ? null : fromFolder(t.folderName));
+    const d = fromUB(t.ub) || (t.tx ? null : fromFolder(t.folderName)) || (t.date && /^\d{4}-\d\d-\d\d$/.test(t.date) ? mkDate(+t.date.slice(5, 7), +t.date.slice(8, 10), +t.date.slice(2, 4)) : null);
     const id = t.card + ':' + t.index;
     return Object.assign(t, { id, dayKey: d ? d.key : -1, dayCode: d ? d.code : '', endSec: t.startSec + t.seconds, coverage: '',
       folderKey: t.card + '|' + t.folderName, cardName: (cardName.get(t.card) || {}).label || '' });
@@ -254,8 +256,8 @@ async function loadTakes() {
 function days() {
   const g = new Map();
   for (const t of S.takes) {
-    let d = g.get(t.dayKey); if (!d) { d = { key: t.dayKey, rec: 0, tx: 0, ids: [], code: '' }; g.set(t.dayKey, d); }
-    if (t.tx) d.tx++; else d.rec++;
+    let d = g.get(t.dayKey); if (!d) { d = { key: t.dayKey, rec: 0, tx: 0, wav: 0, ids: [], code: '' }; g.set(t.dayKey, d); }
+    if (t.imported) d.wav++; else if (t.tx) d.tx++; else d.rec++;
     d.ids.push(t.id); if (!d.code) d.code = t.dayCode;
   }
   return [...g.values()].sort((a, b) => ((a.key < 0) !== (b.key < 0)) ? (a.key >= 0 ? -1 : 1) : b.key - a.key);
@@ -313,7 +315,7 @@ function renderSide() {
       for (const d of list) {
         const on = S.sel === 'date|' + d.key;
         const sel = d.ids.reduce((n, id) => n + (S.picked.has(id) ? 1 : 0), 0);
-        const counts = [d.rec ? d.rec + ' REC' : '', d.tx ? d.tx + ' TX' : ''].filter(Boolean).join(' / ');
+        const counts = [d.rec ? d.rec + ' REC' : '', d.tx ? d.tx + ' TX' : '', d.wav ? d.wav + ' WAV' : ''].filter(Boolean).join(' / ');
         out.push(`<button class="srow${on ? ' on' : ''}" data-act="sel" data-v="date|${d.key}"><span class="chev"></span><span class="lab">${esc(dshort(d.key))}</span>${sel ? `<span class="selc">${sel} sel</span>` : ''}<span class="r">${counts}</span></button>`);
       }
     }
@@ -322,7 +324,8 @@ function renderSide() {
     for (const c of S.cards) {
       const open = S.openCards.has(c.id);
       const on = S.sel === 'card|' + c.id;
-      out.push(`<button class="srow${on ? ' on' : ''}" data-act="card" data-v="${c.id}"><span class="chev">${open ? '▾' : '▸'}</span><span class="lab">${esc(c.label || c.path)}</span><span class="badge ${c.tx ? 'tx' : 'rec'}">${c.tx ? 'TX' : 'REC'}</span></button>`);
+      out.push(`<button class="srow${on ? ' on' : ''}" data-act="card" data-v="${c.id}"><span class="chev">${open ? '▾' : '▸'}</span><span class="lab">${esc(c.label || c.path)}</span><span class="badge ${c.imported ? 'wav' : c.tx ? 'tx' : 'rec'}">${c.imported ? 'WAV' : c.tx ? 'TX' : 'REC'}</span></button>`);
+      if (c.imported && open) out.push('<button class="srow" data-act="clearimport" style="padding-left:24px;color:var(--sub)"><span class="lab">Remove Imported Audio</span></button>');
       if (!open) continue;
       const folders = new Map();
       for (const t of S.takes) if (t.card === c.id) { if (!folders.has(t.folderKey)) folders.set(t.folderKey, { name: t.folderName, n: 0, idx: t.folder }); folders.get(t.folderKey).n++; }
@@ -343,7 +346,8 @@ function renderMain() {
   else if (S.sel) { const t = S.takes.find((x) => x.folderKey === S.sel); title = t ? t.folderName : title; }
   $('title').textContent = title;
   const nRec = rows.filter((t) => !t.tx).length, nTx = rows.length - nRec;
-  $('subtitle').textContent = [nRec ? nRec + ' recorder take' + (nRec === 1 ? '' : 's') : '', nTx ? nTx + ' transmitter take' + (nTx === 1 ? '' : 's') : ''].filter(Boolean).join(' · ') + (S.set.groupBy === 'date' && rows.length ? ', sorted by timecode' : '');
+  const nWav = rows.filter((t) => t.imported).length;
+  $('subtitle').textContent = [nRec - nWav ? (nRec - nWav) + ' recorder take' + (nRec - nWav === 1 ? '' : 's') : '', nTx ? nTx + ' transmitter take' + (nTx === 1 ? '' : 's') : '', nWav ? nWav + ' imported file' + (nWav === 1 ? '' : 's') : ''].filter(Boolean).join(' · ') + (S.set.groupBy === 'date' && rows.length ? ', sorted by timecode' : '');
   const filt = S.set.groupBy === 'date'
     ? `<label>File Filter<select class="field inline" data-chg="filter">${['All', 'Recorder', 'Transmitters'].map((f) => `<option${f === S.filter ? ' selected' : ''}>${f}</option>`).join('')}</select></label>` : '';
   $('tools').innerHTML = `${filt}<div style="flex:1"></div><button class="btn small" data-act="selall"${rows.length ? '' : ' disabled'}>Select All</button><button class="btn small" data-act="clear"${S.picked.size ? '' : ' disabled'}>Clear</button>`;
@@ -355,9 +359,10 @@ function renderMain() {
     const on = S.picked.has(t.id);
     const tx = t.tx ? '' : (t.coverage ? `<span style="font-size:12px">${esc(t.coverage)}</span>` : '<span style="font-size:12px;color:var(--sub)">no transmitter</span>');
     const scene = t.tx ? t.unit : (t.scene || '—'), take = t.tx ? String(t.slot) : (t.take || '—');
-    return `<div class="row${on ? ' on' : ''}" data-id="${t.id}" title="${esc(t.folderName + (t.names.length ? ' · ' + t.names.join('  ') : ''))}">` +
-      `<span><input type="checkbox" tabindex="-1"${on ? ' checked' : ''} aria-label="Select"></span>` +
-      `<span class="badge ${t.tx ? 'tx' : 'rec'}">${t.tx ? 'TX' : 'REC'}</span>` +
+    const tip = (t.imported ? 'Imported: ' + t.file : t.folderName) + (t.names.length ? ' · ' + t.names.join('  ') : '');
+    return `<div class="row${on ? ' on' : ''}" data-id="${t.id}" title="${esc(tip)}">` +
+      `<span>${t.imported ? '' : `<input type="checkbox" tabindex="-1"${on ? ' checked' : ''} aria-label="Select">`}</span>` +
+      `<span class="badge ${t.imported ? 'wav' : t.tx ? 'tx' : 'rec'}">${t.imported ? 'WAV' : t.tx ? 'TX' : 'REC'}</span>` +
       `<span class="mono" style="font-size:12px">${esc(t.tc)}</span><span class="mono" style="font-size:12px;color:var(--sub)">${esc(t.tcEnd)}</span>` +
       `<span style="font-weight:600">${esc(scene)}</span><span style="font-weight:600">${esc(take)}</span>` +
       `<span style="color:var(--sub)">${t.tracks} track${t.tracks === 1 ? '' : 's'}</span>${tx ? tx : '<span></span>'}<span style="font-variant-numeric:tabular-nums">${dur(t.seconds)}</span></div>`;
@@ -476,11 +481,13 @@ document.addEventListener('click', async (e) => {
     case 'month': if (S.months.has(v)) S.months.delete(v); else S.months.add(v); renderSide(); break;
     case 'sel': S.sel = v; renderSide(); renderMain(); renderPanel(); renderFoot(); break;
     case 'card': { const id = +v; if (S.openCards.has(id)) S.openCards.delete(id); else S.openCards.add(id); S.sel = 'card|' + id; renderSide(); renderMain(); break; }
-    case 'selall': for (const t of visibleTakes()) S.picked.add(t.id); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
+    case 'selall': for (const t of visibleTakes()) if (!t.imported) S.picked.add(t.id); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
     case 'clear': S.picked.clear(); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
     case 'setseg': { const k = b.dataset.k; setS(k, /^\d+$/.test(v) && k !== 'maxBytes' ? +v : v); renderPanel(); renderFoot(); break; }
     case 'measured': setS('measuredOpen', !S.set.measuredOpen); renderPanel(); break;
     case 'addcard': { const p = await pickPath({ title: 'Add a card — choose the card, its ZFILES folder, or a transmitter unit folder', mode: 'dir', cards: true }); if (p) { await api('cards/add', { path: p }); await loadTakes(); } break; }
+    case 'import': { const p = await pickPath({ title: 'Import Audio — choose a WAV / BWF file, or a folder of them', mode: 'import', ext: '.wav' }); if (p) { await api('import', { path: p }); await loadTakes(); } break; }
+    case 'clearimport': await api('import/clear', {}); await loadTakes(); break;
     case 'find': { const r = await api('cards/find', {}); if (r.mirrors && r.mirrors.length && !S.set.recFolder) { setS('recFolder', r.mirrors[0]); setS('recSource', 'folder'); log('Mirror card ' + r.mirrors[0] + ': set as the recorder files for Conform'); } await loadTakes(); break; }
     case 'output': { const p = await pickPath({ title: 'Choose the output folder', mode: 'dir', start: S.set.output || S.defaultOutput, create: true }); if (p) { setS('output', p); renderFoot(); } break; }
     case 'tracks': trackDialog(); break;
@@ -511,7 +518,8 @@ document.addEventListener('change', async (e) => {
 document.addEventListener('toggle', (e) => { const d = e.target; if (d.dataset && d.dataset.det) S[d.dataset.det] = d.open; }, true);
 $('q').addEventListener('input', (e) => { S.query = e.target.value; renderMain(); });
 function clickRow(id, shift) {
-  const rows = visibleTakes();
+  if (id.startsWith('-1:')) return;            // imported audio is listed only
+  const rows = visibleTakes().filter((t) => !t.imported);
   if (shift && S.anchor) {
     const i = rows.findIndex((t) => t.id === S.anchor), j = rows.findIndex((t) => t.id === id);
     if (i >= 0 && j >= 0) { for (let k = Math.min(i, j); k <= Math.max(i, j); k++) S.picked.add(rows[k].id); }
@@ -592,7 +600,7 @@ function pickPath(opt) {
         `<div class="fs where"><button class="btn small" data-fs="up"${data.parent ? '' : ' disabled'}>↑</button><input class="field mono" id="fspath" value="${esc(cur)}" style="height:28px"></div>` +
         `<div class="fs"><div class="roots">${data.roots.map((r) => `<button class="ent" data-fs="go" data-p="${esc(r.path)}"><span class="ic">▤</span>${esc(r.label === 'Drive' ? r.path : r.label)}</button>`).join('')}</div>` +
         `<div class="ents">${ents.map((x) => `<button class="ent${chosen === x.name ? ' on' : ''}" data-fs="${x.dir ? 'dir' : 'file'}" data-n="${esc(x.name)}"><span class="ic">${x.dir ? '▸' : '·'}</span><span style="flex:1">${esc(x.name)}</span>${x.card ? '<span class="tag">CARD</span>' : ''}</button>`).join('') || '<div class="small" style="padding:8px">Empty folder</div>'}</div></div>` +
-        `<footer>${opt.create ? '<button class="btn small" data-fs="mk" style="margin-right:auto">New Folder…</button>' : ''}<button class="btn small" data-fs="cancel">Cancel</button><button class="btn small" data-fs="ok" style="background:var(--accent);color:#fff;border:0">${opt.mode === 'file' ? 'Open' : 'Choose This Folder'}</button></footer></div></div>`;
+        `<footer>${opt.create ? '<button class="btn small" data-fs="mk" style="margin-right:auto">New Folder…</button>' : ''}<button class="btn small" data-fs="cancel">Cancel</button><button class="btn small" data-fs="ok" style="background:var(--accent);color:#fff;border:0">${opt.mode === 'file' ? 'Open' : opt.mode === 'import' ? 'Import' : 'Choose This Folder'}</button></footer></div></div>`;
       const m = $('modal');
       m.querySelector('#fspath').addEventListener('change', (e) => go(e.target.value));
       m.onclick = (e) => {
@@ -607,6 +615,7 @@ function pickPath(opt) {
         case 'mk': { const n = prompt('New folder name'); if (n) { const p = join(n); api('mkdir', { path: p }).then(() => go(p)).catch((err) => alert(err.message)); } break; }
         case 'ok':
           if (opt.mode === 'file') { if (chosen) close(join(chosen)); }
+          else if (opt.mode === 'import') close(chosen ? join(chosen) : cur);
           else close(chosen && opt.cards ? join(chosen) : (chosen ? join(chosen) : cur));
           break;
         }

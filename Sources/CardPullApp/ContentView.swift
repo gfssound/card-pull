@@ -46,7 +46,7 @@ extension EnvironmentValues {
 /// A day in the date sidebar.
 struct DayGroup: Identifiable {
     let key: Int
-    var rec = 0, tx = 0
+    var rec = 0, tx = 0, wav = 0
     var ids: [TakeRow.ID] = []
     var code = ""
     var id: Int { key }
@@ -111,12 +111,14 @@ struct ThemedButtonStyle: ButtonStyle {
 struct Badge: View {
     @Environment(\.theme) var t
     let isTX: Bool
+    var imported = false
     var body: some View {
-        Text(isTX ? "TX" : "REC")
+        Text(imported ? "WAV" : (isTX ? "TX" : "REC"))
             .font(.system(size: 10, weight: .semibold))
-            .foregroundColor(isTX ? t.txFg : t.recFg)
+            .foregroundColor(imported ? t.sub : (isTX ? t.txFg : t.recFg))
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(RoundedRectangle(cornerRadius: 4).fill(isTX ? t.txBg : t.recBg))
+            .background(RoundedRectangle(cornerRadius: 4).fill(imported ? t.field : (isTX ? t.txBg : t.recBg)))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(imported ? t.line : Color.clear))
     }
 }
 
@@ -303,7 +305,7 @@ struct ContentView: View {
         var g: [Int: DayGroup] = [:]
         for r in model.takes {
             var d = g[r.dayKey] ?? DayGroup(key: r.dayKey)
-            if r.isTX { d.tx += 1 } else { d.rec += 1 }
+            if r.isImported { d.wav += 1 } else if r.isTX { d.tx += 1 } else { d.rec += 1 }
             d.ids.append(r.id)
             if d.code.isEmpty { d.code = r.dayCode }
             g[r.dayKey] = d
@@ -371,6 +373,7 @@ struct ContentView: View {
             if cur == Self.allKey { return }
             if let d = selectedDay, days.contains(where: { $0.key == d }) { return }
             if cur.hasPrefix(Self.cardPrefix), model.cards.contains(where: { Self.cardPrefix + $0.id.uuidString == cur }) { return }
+            if cur == Self.cardPrefix + CardModel.importedCardID.uuidString, !model.importedRows.isEmpty { return }
             if model.folders.contains(where: { $0.id == cur }) { return }
         }
         if groupBy == "date" { selectedGroup = days.first.map { Self.datePrefix + String($0.key) } }
@@ -393,6 +396,9 @@ struct ContentView: View {
             .frame(width: 200, height: 32)
             .background(RoundedRectangle(cornerRadius: 8).fill(t.window))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.line))
+            Button("Import Audio") { model.chooseAudio() }
+                .buttonStyle(ThemedButtonStyle())
+                .help("List WAV / BWF files from outside a card with your takes")
             Button("Add Cards") { model.chooseCard() }
                 .buttonStyle(ThemedButtonStyle())
                 .help("Pick a card, its ZFILES folder, or ZDIR.ZZZ")
@@ -476,7 +482,7 @@ struct ContentView: View {
             Text(RecDate.short(d.key))
             Spacer()
             if sel > 0 { Text("\(sel) sel").foregroundColor(on ? .white : t.accent) }
-            Text([d.rec > 0 ? "\(d.rec) REC" : "", d.tx > 0 ? "\(d.tx) TX" : ""].filter { !$0.isEmpty }.joined(separator: " / "))
+            Text([d.rec > 0 ? "\(d.rec) REC" : "", d.tx > 0 ? "\(d.tx) TX" : "", d.wav > 0 ? "\(d.wav) WAV" : ""].filter { !$0.isEmpty }.joined(separator: " / "))
                 .foregroundColor(on ? .white : t.sub)
         }
         .monospacedDigit()
@@ -531,6 +537,41 @@ struct ContentView: View {
                 }
             }
         }
+        if !model.importedRows.isEmpty { importedGroup(t) }
+    }
+
+    /// "Imported Audio" in the Card & folder view, with a row per source folder.
+    @ViewBuilder private func importedGroup(_ t: Theme) -> some View {
+        let id = CardModel.importedCardID
+        let open = expandedCards.contains(id)
+        let key = Self.cardPrefix + id.uuidString
+        HStack(spacing: 0) {
+            Button {
+                if open { expandedCards.remove(id) } else { expandedCards.insert(id) }
+            } label: {
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .bold)).foregroundColor(t.sub)
+                    .frame(width: 18, height: 30).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            sideRow(t, selected: selectedGroup == key, indent: 4, action: { selectedGroup = key }) {
+                Image(systemName: "waveform").foregroundColor(selectedGroup == key ? .white : t.sub)
+                Text("Imported Audio").fontWeight(.semibold).lineLimit(1)
+                Spacer()
+                Badge(isTX: false, imported: true)
+            }
+        }
+        .contextMenu { Button("Remove Imported Audio") { model.removeImportedAudio() } }
+        if open {
+            ForEach(model.folders.filter { $0.cardID == id }) { f in
+                sideRow(t, selected: selectedGroup == f.id, indent: 36, action: { selectedGroup = f.id }) {
+                    Text(f.name).lineLimit(1)
+                    Spacer()
+                    Text("\(f.takeIDs.count)").foregroundColor(selectedGroup == f.id ? .white : t.sub)
+                }
+                .monospacedDigit()
+            }
+        }
     }
 
     // MARK: main
@@ -539,6 +580,7 @@ struct ContentView: View {
         guard let key = selectedGroup, key != Self.allKey else { return "All Takes" }
         if let d = selectedDay { return RecDate.long(d) }
         if key.hasPrefix(Self.cardPrefix) {
+            if key == Self.cardPrefix + CardModel.importedCardID.uuidString { return "Imported Audio" }
             return model.cards.first { Self.cardPrefix + $0.id.uuidString == key }?.displayName ?? ""
         }
         return model.folders.first { $0.id == key }?.name ?? ""
@@ -631,11 +673,17 @@ struct ContentView: View {
     private func row(_ t: Theme, _ r: TakeRow, rows: [TakeRow]) -> some View {
         let on = model.selection.contains(r.id)
         return HStack(spacing: 0) {
-            Toggle("", isOn: Binding(get: { model.selection.contains(r.id) },
-                                     set: { v in if v { model.selection.insert(r.id) } else { model.selection.remove(r.id) }; anchorID = r.id }))
-                .toggleStyle(.checkbox).labelsHidden()
-                .frame(width: Col.check, alignment: .leading)
-            Badge(isTX: r.isTX).frame(width: Col.source, alignment: .leading)
+            Group {
+                if r.isImported {
+                    Color.clear
+                } else {
+                    Toggle("", isOn: Binding(get: { model.selection.contains(r.id) },
+                                             set: { v in if v { model.selection.insert(r.id) } else { model.selection.remove(r.id) }; anchorID = r.id }))
+                        .toggleStyle(.checkbox).labelsHidden()
+                }
+            }
+            .frame(width: Col.check, alignment: .leading)
+            Badge(isTX: r.isTX, imported: r.isImported).frame(width: Col.source, alignment: .leading)
             Text(r.timecode).font(.system(size: 12, design: .monospaced)).frame(width: Col.tc, alignment: .leading)
             Text(r.endTimecode).font(.system(size: 12, design: .monospaced)).foregroundColor(t.sub)
                 .frame(width: Col.tc, alignment: .leading)
@@ -659,11 +707,13 @@ struct ContentView: View {
         .overlay(alignment: .top) { Rectangle().fill(t.rowLine).frame(height: 1) }
         .contentShape(Rectangle())
         .onTapGesture { click(r, rows: rows) }
-        .help(r.trackNames.isEmpty ? r.folder : "\(r.folder) · \(r.trackNames)")
+        .help(r.isImported ? "Imported: \(r.filePath)" + (r.trackNames.isEmpty ? "" : " · \(r.trackNames)")
+                           : (r.trackNames.isEmpty ? r.folder : "\(r.folder) · \(r.trackNames)"))
     }
 
     /// Click toggles a take; shift-click selects the range from the last click.
     private func click(_ r: TakeRow, rows: [TakeRow]) {
+        if r.isImported { return }          // imported audio is listed only
         if NSEvent.modifierFlags.contains(.shift), let a = anchorID,
            let i = rows.firstIndex(where: { $0.id == a }), let j = rows.firstIndex(where: { $0.id == r.id }) {
             model.select(rows[min(i, j)...max(i, j)].map(\.id))

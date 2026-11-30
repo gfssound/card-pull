@@ -20,6 +20,8 @@ struct CardPullApp: App {
             }
             CommandGroup(replacing: .newItem) {
                 Button("Add Cards") { model.chooseCard() }.keyboardShortcut("o", modifiers: .command)
+                Button("Import Audio") { model.chooseAudio() }.keyboardShortcut("i", modifiers: [.command, .shift])
+                Button("Remove Imported Audio") { model.removeImportedAudio() }
                 Button("Find Cards") { model.findCards() }.keyboardShortcut("f", modifiers: [.command, .shift])
                 Divider()
                 Button("Choose Output Folder…") { model.chooseOutput() }

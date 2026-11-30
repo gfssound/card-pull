@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import AppKit
+import UniformTypeIdentifiers
 import CardPullCore
 
 /// One card opened from disk. Owns the C handle.
@@ -59,8 +60,11 @@ struct TakeRow: Identifiable, Hashable {
     let startSec: Double
     /// Transmitter units that recorded during this (recorder) take.
     var coverage: String = ""
+    /// WAV/BWF file imported from outside a card (listed only; not converted or conformed).
+    var isImported = false
+    var filePath = ""
 
-    var source: String { isTX ? "TX" : "REC" }
+    var source: String { isImported ? "WAV" : (isTX ? "TX" : "REC") }
     var takeLabel: String {
         if isTX { return "\(unit) · take \(slot)" }
         if scene.isEmpty && take.isEmpty { return "Take \(slot)" }
@@ -199,6 +203,10 @@ enum TimecodeMode: String, CaseIterable, Identifiable {
 final class CardModel: ObservableObject {
     @Published var cards: [LoadedCard] = []
     @Published var takes: [TakeRow] = []
+    /// Audio imported from outside a card, listed with the takes.
+    @Published private(set) var importedRows: [TakeRow] = []
+    static let importedCardID = UUID(uuidString: "00000000-0000-0000-0000-00000000A0D1")!
+    static let importedPrefix = "imp|"
     @Published var selection = Set<TakeRow.ID>()
     @Published var log: [String] = []
     @Published var isConverting = false
@@ -314,6 +322,100 @@ final class CardModel: ObservableObject {
         p.message = "Choose a Zaxcom recorder or transmitter card, its ZFILES folder, or ZDIR.ZZZ"
         p.prompt = "Add"
         if p.runModal() == .OK { p.urls.forEach { addCard($0) } }
+    }
+
+    /// Import Audio: WAV/BWF files, or folders of them (a few levels deep).
+    func chooseAudio() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = true
+        p.allowsMultipleSelection = true
+        p.allowedContentTypes = [.wav]
+        p.message = "Choose WAV / BWF files, or folders of them, to list with your takes"
+        p.prompt = "Import"
+        if p.runModal() == .OK { importAudio(p.urls) }
+    }
+
+    func importAudio(_ urls: [URL]) {
+        let fm = FileManager.default
+        var files: [URL] = []
+        func scan(_ u: URL, depth: Int) {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: u.path, isDirectory: &isDir) else { return }
+            if isDir.boolValue {
+                guard depth < 4, let names = try? fm.contentsOfDirectory(atPath: u.path) else { return }
+                for n in names.sorted() where !n.hasPrefix(".") { scan(u.appendingPathComponent(n), depth: depth + 1) }
+            } else if u.pathExtension.lowercased() == "wav" {
+                files.append(u)
+            }
+        }
+        urls.forEach { scan($0, depth: 0) }
+        var added = 0, failed = 0
+        var rows = importedRows
+        for u in files {
+            let id = Self.importedPrefix + u.path
+            if rows.contains(where: { $0.id == id }) { continue }
+            var info = cp_wav_info()
+            var err = [CChar](repeating: 0, count: 256)
+            guard cp_wav_info_read(u.path, &info, &err, 256) == 0 else { failed += 1; continue }
+            rows.append(Self.importedRow(u, info, index: rows.count))
+            added += 1
+        }
+        importedRows = rows
+        append(added == 0 && failed == 0 ? "No new WAV files to import"
+               : "Imported \(added) WAV file\(added == 1 ? "" : "s")" + (failed > 0 ? " (\(failed) couldn't be read)" : ""))
+        rebuildTakes()
+    }
+
+    func removeImportedAudio() {
+        selection = selection.filter { !$0.hasPrefix(Self.importedPrefix) }
+        importedRows.removeAll()
+        rebuildTakes()
+    }
+
+    private static func importedRow(_ u: URL, _ w: cp_wav_info, index: Int) -> TakeRow {
+        var info = w
+        let fps = info.fps_index < 0 ? 0 : info.fps_index
+        var tc = [CChar](repeating: 0, count: 16), endTC = [CChar](repeating: 0, count: 16)
+        cp_timecode_string(&tc, info.tc_samples, info.rate, fps, 58)
+        let pull = (fps == 0 || fps == 3) ? 1.001 : 1.0
+        let day = UInt64(info.rate) * 86400
+        if day > 0 {
+            cp_timecode_string(&endTC, (info.tc_samples + UInt64((Double(info.frames) / pull).rounded())) % day, info.rate, fps, 58)
+        }
+        let nch = Int(info.channels)
+        let names: [String] = withUnsafeBytes(of: &info.names) { raw in
+            (0..<nch).compactMap { c -> String? in
+                guard c < Int(CP_MAX_TRACKS) else { return nil }
+                let p = raw.baseAddress!.advanced(by: c * 48).assumingMemoryBound(to: CChar.self)
+                let n = String(cString: p)
+                return n.isEmpty ? "\(c + 1)" : "\(c + 1):\(n)"
+            }
+        }
+        func str<T>(_ v: inout T) -> String { withUnsafeBytes(of: &v) { String(cString: $0.baseAddress!.assumingMemoryBound(to: CChar.self)) } }
+        let folder = u.deletingLastPathComponent().lastPathComponent
+        let dateStr = str(&info.date)          // "YYYY-MM-DD"
+        var dayInfo = info.has_ub != 0 ? RecDate.fromUserBits(info.userbits) : nil
+        if dayInfo == nil { dayInfo = RecDate.fromFolder(folder) }
+        if dayInfo == nil, dateStr.count == 10 {
+            let p = Array(dateStr)
+            dayInfo = RecDate.fromFolder(String(p[5...6]) + String(p[8...9]) + String(p[2...3]))
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: u.path)[.size] as? NSNumber)?.uint64Value ?? 0
+        return TakeRow(
+            id: importedPrefix + u.path, cardID: importedCardID, index: Int32(index),
+            card: "Imported Audio", folder: folder, folderIndex: 0, slot: index + 1,
+            scene: str(&info.scene), take: str(&info.take), note: str(&info.note),
+            timecode: String(cString: tc), endTimecode: String(cString: endTC),
+            fps: info.fps_index < 0 ? "" : String(cString: cp_fps_label(info.fps_index)),
+            rate: Int(info.rate), tracks: Int(info.channels),
+            trackMask: info.channels >= 32 ? UInt32.max : (UInt32(1) << UInt32(info.channels)) - 1,
+            trackNames: names.joined(separator: "  "),
+            seconds: info.rate > 0 ? Double(info.frames) / Double(info.rate) : 0,
+            sizeBytes: size, isTX: false, unit: "",
+            dayKey: dayInfo?.0 ?? -1, dayCode: dayInfo?.1 ?? "",
+            startSec: info.rate > 0 ? Double(info.tref) / Double(info.rate) : 0,
+            isImported: true, filePath: u.path)
     }
 
     func chooseOutput() {
@@ -451,7 +553,8 @@ final class CardModel: ObservableObject {
                     startSec: p.sample_rate > 0 ? Double(p.tc_samples) / Double(p.sample_rate) * pull : 0))
             }
         }
-        // Which transmitters were recording during each recorder take.
+        rows.append(contentsOf: importedRows)
+        // Which transmitters were recording during each recorder take (and imported file).
         let tx = rows.filter { $0.isTX && $0.dayKey > 0 }
         for i in rows.indices where !rows[i].isTX && rows[i].dayKey > 0 {
             let r = rows[i]
@@ -482,7 +585,8 @@ final class CardModel: ObservableObject {
             }
     }
 
-    func select(_ ids: [TakeRow.ID]) { selection.formUnion(ids) }
+    /// Imported files are listed only, so they're never selected.
+    func select(_ ids: [TakeRow.ID]) { selection.formUnion(ids.filter { !$0.hasPrefix(Self.importedPrefix) }) }
     func deselect(_ ids: [TakeRow.ID]) { selection.subtract(ids) }
     func clearSelection() { selection.removeAll() }
 

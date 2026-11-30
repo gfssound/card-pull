@@ -57,6 +57,8 @@ Build it yourself with `make desktop` (Linux: gcc; Windows: MSYS2 UCRT64 with gc
 ## The app
 
 1. **Add Cards** (pick the card root, its `ZFILES` folder, or `ZDIR.ZZZ`), or **Find Cards** to scan `/Volumes`.
+   **Import Audio** lists WAV / BWF files from outside a card (or folders of them) with your takes, by date and
+   timecode from their metadata, marked **WAV**; they're listed only, not converted or conformed.
    Recorder and transmitter cards can be loaded together.
 2. The sidebar groups takes **by date** (from user bits, or a `MMDDYY…` folder name; months collapse, the newest
    starts open) or **by card & folder** (cards start collapsed).

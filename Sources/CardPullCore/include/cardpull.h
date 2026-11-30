@@ -163,6 +163,25 @@ int  cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *
                 cp_progress_fn progress, void *ctx, char *err, size_t errlen);
 int  cp_card_is_transmitter(const cp_card *c);
 
+/* ---------------------------------------------------------------- WAV / BWF metadata
+   For audio imported from outside a card: what's needed to list it like a take. */
+typedef struct {
+    uint32_t rate;
+    int      channels, bits;
+    uint64_t frames;
+    uint64_t tref;              /* BWF time reference: real-time samples since midnight */
+    uint64_t tc_samples;        /* the same in timecode samples (÷1.001 at 23.976/29.97), like cp_take */
+    int      fps_index;         /* as cp_fps_label, or -1 if the file doesn't say */
+    int      has_ub;
+    uint32_t userbits;
+    char     scene[64], take[32], note[128], tape[64];
+    char     date[16];          /* bext origination date "YYYY-MM-DD", or "" */
+    char     names[CP_MAX_TRACKS][48];
+} cp_wav_info;
+
+/* 0 on success; fails for files that aren't PCM/float WAV, BWF or RF64. */
+int cp_wav_info_read(const char *path, cp_wav_info *info, char *err, size_t errlen);
+
 /* ---------------------------------------------------------------- sync view
    Excerpts for comparing a recorder file with a transmitter take, before and after conform.
    All audio is one channel at the recorder's rate, scaled to ±1. rec[i] and conf[i] are

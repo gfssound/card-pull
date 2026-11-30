@@ -1350,3 +1350,31 @@ int cp_sync_load(const char *rec_path, const char *rec_track, const char *conf_p
     wav_close(&w);
     return 0;
 }
+
+/* ======================================================= WAV metadata */
+
+int cp_wav_info_read(const char *path, cp_wav_info *info, char *err, size_t errlen) {
+    if (err && errlen) err[0] = 0;
+    memset(info, 0, sizeof *info);
+    wavin w; memset(&w, 0, sizeof w);
+    if (wav_open(&w, path, err, errlen)) return -1;
+    info->rate = w.rate; info->channels = w.ch; info->bits = w.bits; info->frames = w.frames;
+    info->tref = w.tref; info->has_ub = w.has_ub; info->userbits = w.ub;
+    info->fps_index = file_fps(&w);
+    info->tc_samples = (info->fps_index == 0 || info->fps_index == 3) ? (uint64_t)llround((double)w.tref / 1.001) : w.tref;
+    bext_value(&w, "dSCENE", info->scene, sizeof info->scene);
+    bext_value(&w, "dTAKE", info->take, sizeof info->take);
+    bext_value(&w, "dNOTE", info->note, sizeof info->note);
+    bext_value(&w, "dTAPE", info->tape, sizeof info->tape);
+    if (!info->scene[0]) xml_value(w.ixml, w.ixml_len, "SCENE", info->scene, sizeof info->scene);
+    if (!info->take[0]) xml_value(w.ixml, w.ixml_len, "TAKE", info->take, sizeof info->take);
+    if (!info->note[0]) xml_value(w.ixml, w.ixml_len, "NOTE", info->note, sizeof info->note);
+    if (!info->tape[0]) xml_value(w.ixml, w.ixml_len, "TAPE", info->tape, sizeof info->tape);
+    if (w.bext && w.bext_len >= 330) {                       /* OriginationDate at offset 320 */
+        char d[11]; memcpy(d, w.bext + 320, 10); d[10] = 0;
+        if (isdigit((unsigned char)d[0]) && isdigit((unsigned char)d[5]) && isdigit((unsigned char)d[8])) snprintf(info->date, sizeof info->date, "%s", d);
+    }
+    for (int c = 0; c < w.ch && c < CP_MAX_TRACKS; c++) snprintf(info->names[c], sizeof info->names[c], "%s", w.names[c]);
+    wav_close(&w);
+    return 0;
+}

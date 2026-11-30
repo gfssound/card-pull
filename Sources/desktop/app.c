@@ -41,6 +41,11 @@ static long     g_log_seq;                /* sequence number of the newest line 
 static char     g_reports[256][1024];
 static int      g_nreports;
 
+/* audio imported from outside a card (listed only) */
+typedef struct { char path[1024]; cp_wav_info w; uint64_t bytes; } imported_t;
+static imported_t *g_imp;
+static int      g_nimp, g_capimp;
+
 /* last sync excerpt */
 static cp_sync_view g_sv;
 static int      g_sv_ok;
@@ -123,6 +128,39 @@ static int mirror_scan(const char *dir, int depth, int *checked) {
     return found;
 }
 
+static int import_one(const char *path) {
+    for (int i = 0; i < g_nimp; i++) if (!strcmp(g_imp[i].path, path)) return 0;
+    cp_wav_info w; char err[256];
+    if (cp_wav_info_read(path, &w, err, sizeof err)) return -1;
+    if (g_nimp == g_capimp) {
+        int c = g_capimp ? g_capimp * 2 : 64;
+        imported_t *p = realloc(g_imp, sizeof *p * (size_t)c); if (!p) return -1;
+        g_imp = p; g_capimp = c;
+    }
+    imported_t *m = &g_imp[g_nimp++];
+    snprintf(m->path, sizeof m->path, "%s", path); m->w = w;
+    struct stat st; m->bytes = stat(path, &st) == 0 ? (uint64_t)st.st_size : 0;
+    return 1;
+}
+static void import_scan(const char *path, int depth, int *added, int *failed) {
+    if (dir_exists(path)) {
+        if (depth >= 4) return;
+        DIR *d = opendir(path); if (!d) return;
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            if (e->d_name[0] == '.') continue;
+            char p[1100]; snprintf(p, sizeof p, "%s/%s", path, e->d_name);
+            import_scan(p, depth + 1, added, failed);
+        }
+        closedir(d);
+        return;
+    }
+    size_t l = strlen(path);
+    if (l < 5 || strcasecmp(path + l - 4, ".wav")) return;
+    int r = import_one(path);
+    if (r > 0) (*added)++; else if (r < 0) (*failed)++;
+}
+
 static void find_cards(buf *out) {
     char roots[64][512]; int n = card_search_roots(roots, 64);
     int added = 0; char mirrors[8][512]; int nm = 0;
@@ -175,6 +213,7 @@ static void takes_json(buf *b) {
         js_knum(b, "capacity", (double)cp_card_capacity_bytes(k->c));
         js_close(b, '}');
     }
+    if (g_nimp) { js_comma(b); buf_str(b, "{\"id\":-1,\"path\":\"\",\"label\":\"Imported Audio\",\"tx\":false,\"imported\":true,\"capacity\":0}"); }
     js_close(b, ']');
     js_key(b, "takes"); js_open(b, '[');
     for (int i = 0; i < g_ncards; i++) {
@@ -209,6 +248,35 @@ static void takes_json(buf *b) {
             js_kbool(b, "recovered", t->trx_recovered);
             js_close(b, '}');
         }
+    }
+    for (int i = 0; i < g_nimp; i++) {
+        const cp_wav_info *w = &g_imp[i].w;
+        int fps = w->fps_index < 0 ? 0 : w->fps_index;
+        char tc[32], etc[32] = "", folder[256] = "";
+        tc_string(tc, w->tc_samples, w->rate, fps);
+        double pull = (fps == 0 || fps == 3) ? 1.001 : 1.0;
+        uint64_t day = (uint64_t)w->rate * 86400u;
+        if (day) tc_string(etc, (w->tc_samples + (uint64_t)llround((double)w->frames / pull)) % day, w->rate, fps);
+        const char *end = strrchr(g_imp[i].path, '/');
+        if (end) { const char *st = end; while (st > g_imp[i].path && st[-1] != '/') st--; snprintf(folder, sizeof folder, "%.*s", (int)(end - st), st); }
+        js_comma(b); js_open(b, '{');
+        js_kint(b, "card", -1); js_kint(b, "index", i); js_kint(b, "folder", 0); js_kstr(b, "folderName", folder);
+        js_kint(b, "slot", i + 1); js_kstr(b, "scene", w->scene); js_kstr(b, "take", w->take); js_kstr(b, "note", w->note);
+        js_kint(b, "rate", w->rate); js_kint(b, "tracks", w->channels); js_kint(b, "mask", 0);
+        js_key(b, "names"); js_open(b, '[');
+        for (int c = 0; c < w->channels && c < CP_MAX_TRACKS; c++) {
+            char nm[64]; if (w->names[c][0]) snprintf(nm, sizeof nm, "%d:%s", c + 1, w->names[c]); else snprintf(nm, sizeof nm, "%d", c + 1);
+            js_comma(b); js_str(b, nm);
+        }
+        js_close(b, ']');
+        js_kstr(b, "tc", tc); js_kstr(b, "tcEnd", etc); js_kstr(b, "fps", w->fps_index < 0 ? "" : cp_fps_label(w->fps_index));
+        js_knum(b, "seconds", w->rate ? (double)w->frames / w->rate : 0);
+        js_knum(b, "bytes", (double)g_imp[i].bytes);
+        js_kbool(b, "tx", 0); js_kstr(b, "unit", "");
+        char ub[16] = ""; if (w->has_ub) snprintf(ub, sizeof ub, "%08X", w->userbits); js_kstr(b, "ub", ub);
+        js_knum(b, "startSec", w->rate ? (double)w->tref / w->rate : 0);
+        js_kbool(b, "imported", 1); js_kstr(b, "file", g_imp[i].path); js_kstr(b, "date", w->date);
+        js_close(b, '}');
     }
     js_close(b, ']');
     js_close(b, '}');
@@ -635,6 +703,21 @@ static void handler(request *r, response *s) {
     if (!strcmp(path, "cards/remove")) {
         if (busy) { resp_error(s, 409, "Wait for the current job to finish."); return; }
         remove_card(req_int(r, "id", -1));
+        buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "import")) {
+        const char *vals[256]; int n = req_params(r, "path", vals, 256);
+        int added = 0, failed = 0;
+        mutex_lock(g_lock);
+        for (int i = 0; i < n; i++) { char p[1024]; snprintf(p, sizeof p, "%s", vals[i]); path_normalize(p); import_scan(p, 0, &added, &failed); }
+        if (added) g_cards_version++;
+        mutex_unlock(g_lock);
+        if (!added && !failed) app_log("No new WAV files to import");
+        else app_log("Imported %d WAV file%s%s", added, added == 1 ? "" : "s", failed ? " (some couldn't be read)" : "");
+        buf b = {0}; js_open(&b, '{'); js_kint(&b, "added", added); js_kint(&b, "failed", failed); js_close(&b, '}'); resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "import/clear")) {
+        mutex_lock(g_lock); g_nimp = 0; g_cards_version++; mutex_unlock(g_lock);
         buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
     }
     if (!strcmp(path, "cards/find")) {
