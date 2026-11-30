@@ -10,7 +10,7 @@
 #include <unistd.h>
 #include <strings.h>
 
-#define CARDPULL_VERSION "Card Pull V0.1.1"
+#define CARDPULL_VERSION "Card Pull V0.1.2"
 
 static void usage(void) {
     fprintf(stderr,
