@@ -748,9 +748,9 @@ struct InspectorView: View {
 
     private func saveTo(suffix: String?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Save to").font(.system(size: 12)).foregroundColor(t.sub)
+            Text("Save To").font(.system(size: 12)).foregroundColor(t.sub)
             HStack(spacing: 8) {
-                Text(model.outputFolder.map { Self.short($0) } ?? "Not chosen").font(.system(size: 13))
+                Text(model.outputFolder.map { Self.short($0) } ?? "Not Chosen").font(.system(size: 13))
                     .foregroundColor(model.outputFolder == nil ? t.sub : t.text)
                     .lineLimit(1).truncationMode(.middle).help(model.outputFolder?.path ?? "")
                 Spacer()
@@ -806,13 +806,13 @@ struct ConvertPanel: View {
                     .font(.system(size: 11)).foregroundColor(t.sub).fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("File type").font(.system(size: 12)).foregroundColor(t.sub)
+                Text("File Type").font(.system(size: 12)).foregroundColor(t.sub)
                 SegControl(items: [(OutputType.bwfPoly, "Poly"), (OutputType.bwfMono, "Mono"), (OutputType.rf64, "RF64")], selection: $model.outputType, height: 30)
             }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], alignment: .leading, spacing: 10) {
-                FieldMenu(label: "Bit depth", options: BitDepth.allCases.map { ($0, $0.label) }, selection: $model.bitDepth)
-                FieldMenu(label: "Sample rate", options: OutputRate.allCases.map { ($0, $0 == .keep ? "Keep" : $0.label) }, selection: $model.outputRate)
-                FieldMenu(label: "Max file size", options: MaxFileSize.allCases.map { ($0, $0 == .none ? "4 GB" : $0.label) }, selection: $model.maxFileSize)
+                FieldMenu(label: "Bit Depth", options: BitDepth.allCases.map { ($0, $0.label) }, selection: $model.bitDepth)
+                FieldMenu(label: "Sample Rate", options: OutputRate.allCases.map { ($0, $0 == .keep ? "Keep" : $0.label) }, selection: $model.outputRate)
+                FieldMenu(label: "Max File Size", options: MaxFileSize.allCases.map { ($0, $0 == .none ? "4 GB" : $0.label) }, selection: $model.maxFileSize)
                 FieldMenu(label: "Timecode", options: TimecodeMode.allCases.map { ($0, $0.rawValue) }, selection: $model.timecodeMode)
             }
             HStack(spacing: 10) {
@@ -828,9 +828,9 @@ struct ConvertPanel: View {
                 }
             }
             VStack(alignment: .leading, spacing: 10) {
-                CheckRow(title: "Write sound report", isOn: $model.soundReport)
-                CheckRow(title: "Name files by scene & take", isOn: $model.sceneTakeNames)
-                CheckRow(title: "Skip existing files", isOn: $model.skipExisting)
+                CheckRow(title: "Write Sound Report", isOn: $model.soundReport)
+                CheckRow(title: "Name Files by Scene & Take", isOn: $model.sceneTakeNames)
+                CheckRow(title: "Skip Existing Files", isOn: $model.skipExisting)
             }
             Text("Transmitter takes convert to 48 kHz unless you pick another rate.")
                 .font(.system(size: 12)).foregroundColor(t.sub).lineSpacing(3)
@@ -839,7 +839,7 @@ struct ConvertPanel: View {
             DisclosureGroup(isExpanded: $more) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        Text("TC offset").font(.system(size: 13))
+                        Text("TC Offset").font(.system(size: 13))
                         TextField("0", value: $model.tcOffsetMs, format: .number)
                             .textFieldStyle(.plain).font(.system(size: 13, design: .monospaced))
                             .padding(.horizontal, 8).frame(width: 70, height: 28)
@@ -855,7 +855,7 @@ struct ConvertPanel: View {
                 }
                 .padding(.top, 8)
             } label: {
-                Text("More options").font(.system(size: 12, weight: .medium)).foregroundColor(t.sub)
+                Text("More Options").font(.system(size: 12, weight: .medium)).foregroundColor(t.sub)
             }
         }
         .disabled(model.isConverting)
@@ -863,9 +863,9 @@ struct ConvertPanel: View {
 
     private var trackSummary: String {
         let m = model.trackSelect & 0xFFFFFF
-        if m == 0xFFFFFF { return "All tracks" }
+        if m == 0xFFFFFF { return "All Tracks" }
         let on = (0..<24).filter { m >> $0 & 1 == 1 }.map { "\($0 + 1)" }
-        return on.isEmpty ? "No tracks!" : "Tracks " + on.joined(separator: ",")
+        return on.isEmpty ? "No Tracks!" : "Tracks " + on.joined(separator: ",")
     }
 }
 
@@ -881,8 +881,9 @@ struct ConformPanel: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach([ConformMode.add, .txOnly, .replace, .merge]) { m in modeCard(m) }
             }
+            if model.conformMode == .replace { replaceTrackPicker(t) }
             if model.conformMode != .merge { recorderSource(t) }
-            CheckRow(title: "Measure latency and drift", isOn: $model.conformAlign)
+            CheckRow(title: "Measure Latency and Drift", isOn: $model.conformAlign)
             DisclosureGroup(isExpanded: $more) {
                 VStack(alignment: .leading, spacing: 10) {
                     if model.conformMode == .merge {
@@ -891,7 +892,7 @@ struct ConformPanel: View {
                             .font(.system(size: 12)).foregroundColor(t.sub)
                     }
                     HStack(spacing: 8) {
-                        Text(model.conformAlign ? "If not measurable" : "Fixed offset").font(.system(size: 13))
+                        Text(model.conformAlign ? "If Not Measurable" : "Fixed Offset").font(.system(size: 13))
                         TextField("0", value: $model.conformOffsetMs, format: .number)
                             .textFieldStyle(.plain).font(.system(size: 13, design: .monospaced))
                             .padding(.horizontal, 8).frame(width: 64, height: 28)
@@ -899,14 +900,10 @@ struct ConformPanel: View {
                             .overlay(RoundedRectangle(cornerRadius: 7).stroke(t.line))
                         Text("ms").foregroundColor(t.sub)
                     }
-                    if model.conformMode == .replace {
-                        ThemedField(placeholder: "Track to replace (blank = matching track)", text: $model.conformReplaceTrack)
-                        CheckRow(title: "Match the replaced track's level", isOn: $model.conformMatchLevel)
-                    }
                 }
                 .padding(.top, 8)
             } label: {
-                Text("More options").font(.system(size: 12, weight: .medium)).foregroundColor(t.sub)
+                Text("More Options").font(.system(size: 12, weight: .medium)).foregroundColor(t.sub)
             }
             if !model.conformMeasured.isEmpty {
                 Button { measuredOpen.toggle() } label: {
@@ -966,6 +963,39 @@ struct ConformPanel: View {
         .buttonStyle(.plain)
     }
 
+    /// Recorder track names from the selected recorder takes (or all of them).
+    private var recorderTrackNames: [String] {
+        let rec = model.takes.filter { !$0.isTX }
+        let sel = rec.filter { model.selection.contains($0.id) }
+        var out: [String] = []
+        for r in (sel.isEmpty ? rec : sel) {
+            for part in r.trackNames.components(separatedBy: "  ") where !part.isEmpty {
+                var name = part
+                if let i = part.firstIndex(of: ":") { name = String(part[part.index(after: i)...]) }
+                if !name.isEmpty && !out.contains(name) { out.append(name) }
+            }
+        }
+        return out
+    }
+
+    /// Replace mode: which recorder track the transmitter replaces.
+    private func replaceTrackPicker(_ t: Theme) -> some View {
+        let names = recorderTrackNames
+        let current = model.conformReplaceTrack
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Track to Replace").font(.system(size: 12)).foregroundColor(t.sub)
+            if names.isEmpty {
+                ThemedField(placeholder: "Track name or number (blank = matching track)", text: $model.conformReplaceTrack)
+            } else {
+                PopupButton(title: current.isEmpty ? "Matching Track (Automatic)" : current,
+                            items: [PopupItem(title: "Matching Track (Automatic)", checked: current.isEmpty,
+                                              action: { model.conformReplaceTrack = "" })]
+                                + names.map { n in PopupItem(title: n, checked: n == current, action: { model.conformReplaceTrack = n }) })
+            }
+            CheckRow(title: "Match the Replaced Track's Level", isOn: $model.conformMatchLevel)
+        }
+    }
+
     private enum RecSource { case selected, folder, report }
     private var recSource: RecSource {
         model.conformRecorderFolder != nil ? .folder : (model.conformReport != nil ? .report : .selected)
@@ -975,13 +1005,13 @@ struct ConformPanel: View {
     /// BWF files such as the recorder's mirror card, or an existing sound report.
     private func recorderSource(_ t: Theme) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Recorder files").font(.system(size: 12)).foregroundColor(t.sub)
-            PopupButton(title: recSource == .folder ? "Mirror card or BWF folder" : recSource == .report ? "Sound report" : "Selected recorder takes",
+            Text("Recorder Files").font(.system(size: 12)).foregroundColor(t.sub)
+            PopupButton(title: recSource == .folder ? "Mirror Card or BWF Folder" : recSource == .report ? "Sound Report" : "Selected Recorder Takes",
                         items: [
-                            PopupItem(title: "Selected recorder takes", checked: recSource == .selected,
+                            PopupItem(title: "Selected Recorder Takes", checked: recSource == .selected,
                                       action: { model.conformRecorderFolder = nil; model.conformReport = nil }),
-                            PopupItem(title: "Mirror card or BWF folder…", checked: recSource == .folder, action: { chooseRecorderFolder() }),
-                            PopupItem(title: "Sound report…", checked: recSource == .report, action: { chooseReport() }),
+                            PopupItem(title: "Mirror Card or BWF Folder…", checked: recSource == .folder, action: { chooseRecorderFolder() }),
+                            PopupItem(title: "Sound Report…", checked: recSource == .report, action: { chooseReport() }),
                         ])
             Group {
                 if let f = model.conformRecorderFolder {
@@ -1021,7 +1051,7 @@ struct TrackSelectView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Source tracks to convert").font(.headline)
+            Text("Source Tracks to Convert").font(.headline)
             LazyVGrid(columns: cols, alignment: .leading, spacing: 8) {
                 ForEach(0..<24, id: \.self) { i in
                     Toggle("\(i + 1)", isOn: Binding(

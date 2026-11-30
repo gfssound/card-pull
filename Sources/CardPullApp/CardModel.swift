@@ -135,10 +135,10 @@ enum ConformMode: Int, CaseIterable, Identifiable {
     var id: Int { rawValue }
     var title: String {
         switch self {
-        case .add: return "Add as new tracks"
-        case .txOnly: return "Transmitters only"
-        case .replace: return "Replace a track"
-        case .merge: return "Merge transmitters"
+        case .add: return "Add as New Tracks"
+        case .txOnly: return "Transmitters Only"
+        case .replace: return "Replace a Track"
+        case .merge: return "Merge Transmitters"
         }
     }
     var detail: String {
@@ -171,7 +171,7 @@ enum OutputRate: Int, CaseIterable, Identifiable {
     var id: Int { rawValue }
     var label: String {
         switch self {
-        case .keep: return "No conversion"
+        case .keep: return "No Conversion"
         case .r48048: return "48.048 kHz"
         default: return String(format: "%g kHz", Double(rawValue) / 1000)
         }
@@ -182,7 +182,7 @@ enum MaxFileSize: UInt64, CaseIterable, Identifiable {
     var id: UInt64 { rawValue }
     var label: String {
         switch self {
-        case .none: return "No limit (4 GB for WAV)"
+        case .none: return "No Limit (4 GB for WAV)"
         case .gb4: return "4 GB"
         case .gb2: return "2 GB"
         case .gb1: return "1 GB"
