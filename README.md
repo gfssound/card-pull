@@ -69,6 +69,28 @@ Bit depth, timecode range, max file size (splits at the card's internal sync poi
 RF64 and sound reports all work. A segment left open (transmitter switched off or battery died mid-recording) is
 recovered up to where its audio stops.
 
+### Conform transmitters to recorder files
+
+`cardpull conform` lines transmitter audio up with recorder files by date (user bits) and timecode:
+
+* `--mode add` — the recorder file plus a `TX <unit>` track for each transmitter
+* `--mode tx-only` — a new polywav of just the transmitters, matching each recorder file's timecode and length
+* `--mode replace` — the recorder file with one track replaced by its transmitter (e.g. after a dropout);
+  by default the track that matches the transmitter, level-matched, renamed `<track> TX`
+* `--mode merge` — no recorder: one polywav per stretch of shared transmitter timecode (`--date MMDDYY` for one day)
+
+Wireless latency is removed automatically. CardPull cross-correlates short windows of the transmitter against every
+recorder track, finds the one carrying the same mic, and fits the delay plus the transmitter's clock drift per
+transmitter take (pooling every recorder file it overlaps). On a real day's work the latency was 9–24 ms, varying by
+transmitter take, with ~1.4 ppm of drift; after conforming, the transmitter track matched the recorder's track to
+within about one sample (0.02 ms). `ConformReport.csv` lists, per file, the transmitter take used, the matched
+track, the latency at start and end, the drift and any gain applied. Use `--no-align --offset MS` for a fixed delay.
+
+```sh
+cardpull conform /Volumes/ZAXCOMSD -o ~/Desktop/Conformed --mode add --report ~/Desktop/111226_RELIANT/SoundReport_111226_RELIANT.csv
+cardpull conform /Volumes/TX1 /Volumes/TX2 -o ~/Desktop/Merged --mode merge --date 111226
+```
+
 ## Command line
 
 ```sh

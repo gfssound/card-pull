@@ -119,6 +119,44 @@ int cp_parse_timecode(const char *s, uint32_t rate, int fps_index, uint64_t *sam
 int cp_write_sound_report(const cp_card *c, int folder, const int *take_indices, int ntakes,
                           const cp_options *o, const char *app_version);
 
+/* ------------------------------------------------------------- conform */
+/* Line transmitter (TRX/ZFR) audio up with recorder files by timecode.
+   Recorder files come from a sound report CSV (ZaxConvert / CardPull format);
+   the WAVs it lists are read from the CSV's folder (or recorder_dir).
+   Wireless latency and transmitter clock drift are measured against the
+   recorder track that carries the same mic, and removed. */
+typedef enum {
+    CP_CONFORM_TX_ONLY = 0,       /* new polywav of the transmitters, matching each recorder file */
+    CP_CONFORM_ADD_TRACKS = 1,    /* recorder file + transmitter tracks (named "TX <unit>") */
+    CP_CONFORM_REPLACE_TRACK = 2, /* recorder file with one track replaced by its transmitter */
+    CP_CONFORM_MERGE_TX = 3       /* no recorder: one polywav per stretch of shared transmitter timecode */
+} cp_conform_mode;
+
+typedef struct {
+    cp_conform_mode mode;
+    const char *report_csv;       /* modes 0-2 */
+    const char *recorder_dir;     /* folder holding the recorder WAVs (NULL = the CSV's folder) */
+    const char *out_dir;          /* results go here; recorder files are never modified */
+    int         auto_align;       /* measure latency + drift (default 1) */
+    double      offset_ms;        /* delay applied to transmitter audio when not measured */
+    double      max_latency_ms;   /* search range for auto_align (default 100) */
+    const char *replace_track;    /* mode 2: recorder track name or number (NULL/"" = best match) */
+    int         match_level;      /* mode 2: scale the transmitter to the replaced track's level (default 1) */
+    uint32_t    out_rate;         /* mode 3 sample rate (default 48000) */
+    int         bits;             /* mode 3 bit depth (default 24) */
+    const char *only_file;        /* optional: just this recorder file name */
+    const char *only_date;        /* optional: just transmitter takes with this user-bits date, "MMDDYY" */
+    void      (*log)(void *ctx, const char *line);   /* per-file results */
+    void       *log_ctx;
+} cp_conform_options;
+
+void cp_conform_options_default(cp_conform_options *o);
+/* tx_cards: one or more opened transmitter cards. Returns files written, <0 on error.
+   Also writes ConformReport.csv to out_dir. */
+int  cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *o,
+                cp_progress_fn progress, void *ctx, char *err, size_t errlen);
+int  cp_card_is_transmitter(const cp_card *c);
+
 /* Helpers exposed for UI. */
 const char *cp_fps_label(int fps_index);                   /* "23.98", "29.97DF" ... */
 void        cp_timecode_string(char *dst, uint64_t samples, uint32_t rate, int fps_index, char sep);

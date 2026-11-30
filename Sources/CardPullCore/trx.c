@@ -817,6 +817,7 @@ static void pack24(uint8_t *dst, int stride, const int32_t *src, int n, int bits
 int cp__trx_convert(cp_card *c, const cp_take *t, const cp_options *o,
                     cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
     if (o->bits != 16 && o->bits != 24 && o->bits != 32) { seterr(err, errlen, "unsupported bit depth%s", NULL); return -1; }
+    { const char *e = getenv("CARDPULL_TRX_FMA"); if (e && *e) cp__trx_fma = atoi(e) != 0; }   /* testing */
     const uint32_t in_rate = t->sample_rate ? t->sample_rate : 32000;
     const uint32_t out_rate = o->out_rate ? o->out_rate : 48000;
     const int fps = t->fps_index;
@@ -936,4 +937,85 @@ done:
     if (src2) { zsrc_free(src2); free(src2); }
     free(hdr); free(pcm1); free(pcm2); free(out1); free(out2); free(pack); free(st);
     return rc;
+}
+
+/* ======================================================== sequential reader */
+/* Decoded 32 kHz samples of a transmitter take, from any sample position.
+   Used by conform. Positions count real samples from the take's first audio
+   sector (sector timecodes advance 799.2 per 800 samples at 23.976). */
+
+struct cp_trx_reader {
+    cp_card *c;
+    cp_take  t;
+    trx_codec st;
+    int64_t  rel0;          /* first sector of the take, relative to the audio base */
+    int64_t  asec;          /* next audio sector index to decode */
+    int      spb;           /* samples per audio sector */
+    int64_t  pos;           /* sample index of buf[bi] */
+    int32_t  b1[0x1000], b2[0x1000];
+    int      bn, bi;
+};
+
+static int64_t trx_audio_lba(const cp_trx_reader *r, int64_t a) {
+    int64_t g0 = r->rel0 / 512, o0 = r->rel0 % 512;
+    if (o0 == 0) o0 = 1;
+    int64_t idx = (o0 - 1) + a;
+    int64_t rel = (g0 + idx / 511) * 512 + 1 + idx % 511;
+    return wrap_lba(r->c, rel + (int64_t)r->c->audio_base);
+}
+
+static int trx_reader_fill(cp_trx_reader *r) {
+    uint8_t sec[SECTOR];
+    if (read_audio(r->c, (uint64_t)trx_audio_lba(r, r->asec), 1, sec) != 1) return 0;
+    r->bn = zax2pcm(&r->st, sec, r->b1, r->b2);
+    r->bi = 0;
+    r->asec++;
+    return r->bn;
+}
+
+cp_trx_reader *cp__trx_reader_open(cp_card *c, const cp_take *t, int64_t start) {
+    cp_trx_reader *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->c = c; r->t = *t;
+    r->rel0 = (int64_t)t->start_lba - (int64_t)c->audio_base;
+    r->spb = (t->trx_blk_sector ? t->trx_blk_sector : 50) * 16;
+    init_codecs(&r->st);
+    if (start < 0) start = 0;
+    int64_t a = start / r->spb, warm = a >= 4 ? 4 : a;   /* let the filter banks settle */
+    r->asec = a - warm;
+    for (int64_t i = 0; i < warm; i++) trx_reader_fill(r);
+    if (!trx_reader_fill(r)) { r->bn = 0; }
+    r->pos = a * r->spb;
+    int skip = (int)(start - r->pos);
+    if (skip > r->bn) skip = r->bn;
+    r->bi = skip; r->pos += skip;
+    return r;
+}
+
+/* Reads up to n samples per channel (ch2 may be NULL). Returns samples read. */
+int cp__trx_reader_read(cp_trx_reader *r, float *ch1, float *ch2, int n) {
+    int got = 0;
+    while (got < n && (uint64_t)r->pos < r->t.samples) {
+        if (r->bi >= r->bn && !trx_reader_fill(r)) break;
+        int k = r->bn - r->bi;
+        if (k > n - got) k = n - got;
+        if ((uint64_t)(r->pos + k) > r->t.samples) k = (int)(r->t.samples - (uint64_t)r->pos);
+        for (int i = 0; i < k; i++) {
+            ch1[got + i] = (float)r->b1[r->bi + i];
+            if (ch2) ch2[got + i] = (float)r->b2[r->bi + i];
+        }
+        r->bi += k; r->pos += k; got += k;
+    }
+    return got;
+}
+
+int64_t cp__trx_reader_pos(const cp_trx_reader *r) { return r->pos; }
+void cp__trx_reader_close(cp_trx_reader *r) { free(r); }
+
+/* Start of a transmitter take in real seconds since midnight (pull-down applied
+   the way ZaxConvert's time reference does). */
+double cp__trx_start_seconds(const cp_take *t) {
+    double tc = (double)t->tc_samples, rate = t->sample_rate ? (double)t->sample_rate : 32000.0;
+    if ((t->fps_index == 0 || t->fps_index == 3) && std_rate(t->sample_rate)) tc *= 1.001;
+    return tc / rate;
 }

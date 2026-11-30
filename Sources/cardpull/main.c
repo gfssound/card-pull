@@ -1,6 +1,7 @@
 /* CardPull command-line tool.
  *   cardpull list    <card>
  *   cardpull convert <card> -o <outdir> [options]
+ *   cardpull conform <tx card>... -o <outdir> --mode add|tx-only|replace|merge --report <csv>
  */
 #include "cardpull.h"
 #include <stdio.h>
@@ -33,7 +34,18 @@ static void usage(void) {
         "  --from TC --to TC   only convert this timecode range (HH:MM:SS:FF)\n"
         "  --max-size S        split files: 4G, 2G, 1G, 660M (or a byte count)\n"
         "  --no-report         don't write SoundReport_<folder>.csv\n"
-        "  --compat-zaxconvert reproduce ZaxConvert's metadata exactly (testing)\n");
+        "  --compat-zaxconvert reproduce ZaxConvert's metadata exactly (testing)\n"
+        "\n  cardpull conform <tx card> [<tx card>...] -o <outdir> --mode add|tx-only|replace|merge [options]\n"
+        "  --report CSV        recorder sound report (not needed for merge); WAVs are read from its folder\n"
+        "  --recorder-dir DIR  where the recorder WAVs are, if not next to the CSV\n"
+        "  --replace-track T   replace mode: recorder track name or number (default: the matching track)\n"
+        "  --offset MS         transmitter delay to use when latency isn't measured\n"
+        "  --no-align          don't measure latency/drift (use --offset)\n"
+        "  --max-latency MS    latency search range, default 100\n"
+        "  --no-level          replace mode: don't match the replaced track's level\n"
+        "  --rate HZ --bits N  merge mode output format (default 48000, 24)\n"
+        "  --file NAME         only this recorder file\n"
+        "  --date MMDDYY       only transmitter takes from this date (user bits)\n");
 }
 
 static int show_progress(void *ctx, uint64_t done, uint64_t total, const char *what) {
@@ -42,8 +54,57 @@ static int show_progress(void *ctx, uint64_t done, uint64_t total, const char *w
     return 0;
 }
 
+static void print_line(void *ctx, const char *line) { (void)ctx; fprintf(stderr, "\r  %s\n", line); }
+
+static int conform_main(int argc, char **argv) {
+    cp_conform_options co; cp_conform_options_default(&co);
+    const char *cards[16]; int ncards = 0;
+    for (int i = 2; i < argc; i++) {
+        const char *a = argv[i];
+        #define NEXT() (i + 1 < argc ? argv[++i] : "")
+        if (!strcmp(a, "-o")) co.out_dir = NEXT();
+        else if (!strcmp(a, "--report")) co.report_csv = NEXT();
+        else if (!strcmp(a, "--recorder-dir")) co.recorder_dir = NEXT();
+        else if (!strcmp(a, "--mode")) {
+            const char *m = NEXT();
+            if (!strcmp(m, "tx-only")) co.mode = CP_CONFORM_TX_ONLY;
+            else if (!strcmp(m, "add")) co.mode = CP_CONFORM_ADD_TRACKS;
+            else if (!strcmp(m, "replace")) co.mode = CP_CONFORM_REPLACE_TRACK;
+            else if (!strcmp(m, "merge")) co.mode = CP_CONFORM_MERGE_TX;
+            else { fprintf(stderr, "unknown mode %s\n", m); return 2; }
+        }
+        else if (!strcmp(a, "--replace-track")) co.replace_track = NEXT();
+        else if (!strcmp(a, "--offset")) { co.offset_ms = atof(NEXT()); }
+        else if (!strcmp(a, "--no-align")) co.auto_align = 0;
+        else if (!strcmp(a, "--max-latency")) co.max_latency_ms = atof(NEXT());
+        else if (!strcmp(a, "--no-level")) co.match_level = 0;
+        else if (!strcmp(a, "--rate")) co.out_rate = (uint32_t)atoi(NEXT());
+        else if (!strcmp(a, "--bits")) co.bits = atoi(NEXT());
+        else if (!strcmp(a, "--file")) co.only_file = NEXT();
+        else if (!strcmp(a, "--date")) co.only_date = NEXT();
+        else if (a[0] == '-') { fprintf(stderr, "unknown option %s\n", a); return 2; }
+        else if (ncards < 16) cards[ncards++] = a;
+        #undef NEXT
+    }
+    if (!ncards || !co.out_dir) { usage(); return 2; }
+    cp_card *tx[16]; char err[512] = "";
+    for (int c = 0; c < ncards; c++) {
+        tx[c] = cp_card_open(cards[c], err, sizeof err);
+        if (!tx[c]) { fprintf(stderr, "error: %s\n", err); return 1; }
+        if (!cp_card_is_transmitter(tx[c])) { fprintf(stderr, "error: %s is not a transmitter card\n", cards[c]); return 1; }
+    }
+    co.log = print_line;
+    int last = -1;
+    int n = cp_conform(tx, ncards, &co, isatty(2) ? show_progress : NULL, &last, err, sizeof err);
+    for (int c = 0; c < ncards; c++) cp_card_close(tx[c]);
+    if (n < 0) { fprintf(stderr, "\nerror: %s\n", err); return 1; }
+    fprintf(stderr, "%d file(s) written to %s (see ConformReport.csv)\n", n, co.out_dir);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) { usage(); return 2; }
+    if (!strcmp(argv[1], "conform")) return conform_main(argc, argv);
     const char *cmd = argv[1], *card_path = argv[2];
     char err[512] = "";
     cp_card *c = cp_card_open(card_path, err, sizeof err);

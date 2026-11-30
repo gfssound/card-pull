@@ -49,6 +49,12 @@ int  cp__trx_open(cp_card *c, const uint8_t *diskinfo, char *err, size_t errlen)
 int  cp__trx_convert(cp_card *c, const cp_take *t, const cp_options *o,
                      cp_progress_fn progress, void *ctx, char *err, size_t errlen);
 void cp__trx_report_name(char *dst, size_t n, const cp_take *t);
-extern int cp__trx_fma;          /* reproduce the arm64 build's fused multiply-adds */
+extern int cp__trx_fma;
+typedef struct cp_trx_reader cp_trx_reader;
+cp_trx_reader *cp__trx_reader_open(cp_card *c, const cp_take *t, int64_t start_sample);
+int     cp__trx_reader_read(cp_trx_reader *r, float *ch1, float *ch2, int n);
+int64_t cp__trx_reader_pos(const cp_trx_reader *r);
+void    cp__trx_reader_close(cp_trx_reader *r);
+double  cp__trx_start_seconds(const cp_take *t);          /* reproduce the arm64 build's fused multiply-adds */
 
 #endif

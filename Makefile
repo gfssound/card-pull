@@ -2,7 +2,7 @@
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -std=c11 -D_DEFAULT_SOURCE
 
-CORE = Sources/CardPullCore/cardpull.c Sources/CardPullCore/trx.c
+CORE = Sources/CardPullCore/cardpull.c Sources/CardPullCore/trx.c Sources/CardPullCore/conform.c
 HDRS = Sources/CardPullCore/include/cardpull.h Sources/CardPullCore/cp_internal.h
 
 cardpull: Sources/cardpull/main.c $(CORE) $(HDRS)

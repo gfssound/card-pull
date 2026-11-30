@@ -1,0 +1,983 @@
+/*
+ * CardPull core — conform transmitter (TRX/ZFR) audio to recorder files.
+ *
+ * For each recorder file listed in a sound report, the transmitter takes that
+ * overlap it in timecode are decoded and re-timed onto the recorder's sample
+ * grid. Wireless latency and the transmitter's clock drift are measured by
+ * cross-correlating short windows against every recorder track; the best
+ * matching track (the same mic, received over the air) gives a delay at each
+ * window, and a straight-line fit (delay + drift) drives a band-limited
+ * interpolator, so the result lines up to a fraction of a sample.
+ */
+#define _FILE_OFFSET_BITS 64
+#include "cp_internal.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <ctype.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+#define MAX_CH 64
+#define MAX_TX 16
+
+static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+static uint64_t le64(const uint8_t *p) { return (uint64_t)le32(p) | ((uint64_t)le32(p + 4) << 32); }
+static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+static void put64(uint8_t *p, uint64_t v) { put32(p, (uint32_t)v); put32(p + 4, (uint32_t)(v >> 32)); }
+
+/* Day number of a BCD MMDDYY user-bits date, or -1. */
+static int ub_day(uint32_t ub) {
+    for (int sh = 8; sh < 32; sh += 4) if (((ub >> sh) & 0xf) > 9) return -1;
+    int mm = (int)((ub >> 28) & 0xf) * 10 + (int)((ub >> 24) & 0xf);
+    int dd = (int)((ub >> 20) & 0xf) * 10 + (int)((ub >> 16) & 0xf);
+    int yy = (int)((ub >> 12) & 0xf) * 10 + (int)((ub >> 8) & 0xf);
+    if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return -1;
+    int y = 2000 + yy - (mm <= 2), era = y / 400, yoe = y - era * 400;
+    int doy = (153 * (mm + (mm > 2 ? -3 : 9)) + 2) / 5 + dd - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy;
+}
+
+void cp_conform_options_default(cp_conform_options *o) {
+    memset(o, 0, sizeof *o);
+    o->mode = CP_CONFORM_ADD_TRACKS;
+    o->auto_align = 1;
+    o->max_latency_ms = 100;
+    o->match_level = 1;
+    o->out_rate = 48000;
+    o->bits = 24;
+}
+
+int cp_card_is_transmitter(const cp_card *c) { return c && c->kind == CP_KIND_TRX; }
+
+static void logf_(const cp_conform_options *o, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+#include <stdarg.h>
+static void logf_(const cp_conform_options *o, const char *fmt, ...) {
+    if (!o->log) return;
+    char b[1024]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+    o->log(o->log_ctx, b);
+}
+
+/* ================================================================ WAV in */
+
+typedef struct { char id[5]; uint64_t off, size; } chunk;
+
+typedef struct {
+    char     path[1400];
+    FILE    *f;
+    int      ch, bits, fmt_tag;   /* 1 PCM, 3 float */
+    uint32_t rate;
+    uint64_t data_off, frames;
+    uint64_t tref;
+    uint32_t ub; int has_ub;
+    int      rf64;
+    chunk    ck[32]; int nck;
+    char    *ixml; size_t ixml_len;
+    uint8_t *bext; size_t bext_len;
+    char     names[MAX_CH][64];
+} wavin;
+
+static void wav_close(wavin *w) {
+    if (w->f) fclose(w->f);
+    free(w->ixml); free(w->bext);
+    memset(w, 0, sizeof *w);
+}
+
+static int wav_open(wavin *w, const char *path, char *err, size_t errlen) {
+    memset(w, 0, sizeof *w);
+    snprintf(w->path, sizeof w->path, "%s", path);
+    w->f = fopen(path, "rb");
+    if (!w->f) { seterr(err, errlen, "can't open %s", path); return -1; }
+    uint8_t h[12];
+    if (fread(h, 1, 12, w->f) != 12 || (memcmp(h, "RIFF", 4) && memcmp(h, "RF64", 4)) || memcmp(h + 8, "WAVE", 4)) {
+        seterr(err, errlen, "%s is not a WAV file", path); wav_close(w); return -1;
+    }
+    w->rf64 = !memcmp(h, "RF64", 4);
+    uint64_t ds_data = 0, ds_frames = 0, pos = 12;
+    uint8_t ch[8];
+    while (fseeko(w->f, (off_t)pos, SEEK_SET) == 0 && fread(ch, 1, 8, w->f) == 8) {
+        uint64_t n = le32(ch + 4);
+        chunk *c = w->nck < 32 ? &w->ck[w->nck++] : NULL;
+        if (c) { memcpy(c->id, ch, 4); c->id[4] = 0; c->off = pos + 8; c->size = n; }
+        if (!memcmp(ch, "ds64", 4)) {
+            uint8_t d[24]; if (fread(d, 1, 24, w->f) == 24) { ds_data = le64(d + 8); ds_frames = le64(d + 16); }
+        } else if (!memcmp(ch, "fmt ", 4)) {
+            uint8_t d[40] = {0}; if (fread(d, 1, n < 40 ? n : 40, w->f) < 16) break;
+            w->fmt_tag = le16(d); w->ch = le16(d + 2); w->rate = le32(d + 4); w->bits = le16(d + 14);
+            if (w->fmt_tag == 0xfffe && n >= 40) w->fmt_tag = le16(d + 24);
+        } else if (!memcmp(ch, "bext", 4)) {
+            w->bext = malloc(n + 1); w->bext_len = n;
+            if (w->bext && fread(w->bext, 1, n, w->f) == n && n >= 346) {
+                w->tref = le64(w->bext + 338);
+                char d[257]; memcpy(d, w->bext, 256); d[256] = 0;
+                char *u = strstr(d, "dUBITS=$");
+                if (u) { w->ub = (uint32_t)strtoul(u + 8, NULL, 16); w->has_ub = 1; }
+            }
+        } else if (!memcmp(ch, "iXML", 4)) {
+            w->ixml = malloc(n + 1);
+            if (w->ixml) { w->ixml_len = fread(w->ixml, 1, n, w->f); w->ixml[w->ixml_len] = 0; }
+        } else if (!memcmp(ch, "data", 4)) {
+            w->data_off = pos + 8;
+            uint64_t bytes = (n == 0xffffffffu && ds_data) ? ds_data : n;
+            if (c) c->size = bytes;
+            int fb = w->ch * (w->bits / 8);
+            w->frames = fb ? bytes / (uint64_t)fb : 0;
+            if (ds_frames && w->rf64 && n == 0xffffffffu) w->frames = ds_frames;
+            n = bytes;
+        }
+        pos += 8 + n + (n & 1);
+    }
+    if (!w->ch || !w->rate || !w->data_off || (w->bits != 16 && w->bits != 24 && w->bits != 32)) {
+        seterr(err, errlen, "%s: unsupported WAV format", path); wav_close(w); return -1;
+    }
+    if (w->ch > MAX_CH) { seterr(err, errlen, "%s: too many channels", path); wav_close(w); return -1; }
+    /* track names from iXML, by interleave index */
+    for (char *p = w->ixml; p && (p = strstr(p, "<TRACK>")) != NULL; p++) {
+        char *e = strstr(p, "</TRACK>"); if (!e) break;
+        char *ii = strstr(p, "<INTERLEAVE_INDEX>"), *nm = strstr(p, "<NAME>");
+        if (ii && ii < e) {
+            int k = atoi(ii + 18) - 1;
+            if (k >= 0 && k < w->ch && nm && nm < e) {
+                char *ne = strstr(nm, "</NAME>");
+                if (ne && ne < e) { size_t l = (size_t)(ne - nm - 6); if (l > 63) l = 63; memcpy(w->names[k], nm + 6, l); w->names[k][l] = 0; }
+            }
+        }
+        p = e;
+    }
+    return 0;
+}
+
+/* Read frames [start, start+n) as float (full scale ±2^31). */
+static int wav_read(wavin *w, uint64_t start, size_t n, float *out, uint8_t *scratch) {
+    int bps = w->bits / 8; size_t fb = (size_t)w->ch * (size_t)bps;
+    if (start >= w->frames) { memset(out, 0, n * (size_t)w->ch * sizeof(float)); return 0; }
+    size_t k = n; if (start + k > w->frames) k = (size_t)(w->frames - start);
+    if (fseeko(w->f, (off_t)(w->data_off + start * fb), SEEK_SET) != 0) return -1;
+    size_t got = fread(scratch, 1, k * fb, w->f) / fb;
+    size_t m = got * (size_t)w->ch;
+    for (size_t i = 0; i < m; i++) {
+        const uint8_t *p = scratch + i * (size_t)bps;
+        float v;
+        if (bps == 2) v = (float)(int32_t)((uint32_t)le16(p) << 16);
+        else if (bps == 3) v = (float)(int32_t)(((uint32_t)p[0] << 8) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 24));
+        else if (w->fmt_tag == 3) { float f; memcpy(&f, p, 4); v = f * 2147483648.0f; }
+        else v = (float)(int32_t)le32(p);
+        out[i] = v;
+    }
+    if (got < n) memset(out + m, 0, (n - got) * (size_t)w->ch * sizeof(float));
+    return (int)got;
+}
+
+/* =========================================================== CSV in */
+
+typedef struct { char file[256]; } csvrow;
+
+static int read_report(const char *path, csvrow **rows, char *err, size_t errlen) {
+    FILE *f = fopen(path, "r");
+    if (!f) { seterr(err, errlen, "can't open %s", path); return -1; }
+    char line[8192]; int n = 0, cap = 0, hdr = 0;
+    *rows = NULL;
+    while (fgets(line, sizeof line, f)) {
+        if (!hdr) { if (strncmp(line, "FileID", 6) == 0) hdr = 1; continue; }
+        char *q = strchr(line, '"'); if (!q) continue;
+        char *e = strchr(q + 1, '"'); if (!e) continue;
+        if (n == cap) { cap = cap ? cap * 2 : 64; csvrow *r = realloc(*rows, (size_t)cap * sizeof **rows); if (!r) break; *rows = r; }
+        size_t l = (size_t)(e - q - 1); if (l > 255) l = 255;
+        memcpy((*rows)[n].file, q + 1, l); (*rows)[n].file[l] = 0; n++;
+    }
+    fclose(f);
+    if (!hdr) { seterr(err, errlen, "%s is not a sound report (no FileID header)", path); free(*rows); *rows = NULL; return -1; }
+    return n;
+}
+
+/* ========================================================= interpolator */
+
+#define KZ 32               /* taps each side */
+#define KP 512              /* phases */
+static float *g_kern;       /* (KP+1) x 2KZ */
+
+static double bessel0(double x) { double s = 1, t = 1; for (int k = 1; k < 40; k++) { t *= (x / (2 * k)) * (x / (2 * k)); s += t; } return s; }
+static void kern_init(void) {
+    if (g_kern) return;
+    float *k = malloc(sizeof(float) * (KP + 1) * 2 * KZ);
+    if (!k) return;
+    const double fc = 0.47, beta = 8.6, ib = 1.0 / bessel0(beta);
+    for (int ph = 0; ph <= KP; ph++)
+        for (int j = 0; j < 2 * KZ; j++) {
+            double t = (double)ph / KP + KZ - 1 - j;
+            double x = 2 * fc * t, s = fabs(x) < 1e-12 ? 1.0 : sin(M_PI * x) / (M_PI * x);
+            double u = t / KZ, w = fabs(u) >= 1 ? 0 : bessel0(beta * sqrt(1 - u * u)) * ib;
+            k[ph * 2 * KZ + j] = (float)(2 * fc * s * w);
+        }
+    g_kern = k;
+}
+
+/* A transmitter take decoded into a sliding window, sampled at fractional positions. */
+typedef struct {
+    cp_card *card; const cp_take *t;
+    cp_trx_reader *rd;
+    float   *buf;  int64_t base;  int len, cap;   /* buf[i] = sample base+i */
+} txsrc;
+
+static void txsrc_close(txsrc *s) { if (s->rd) cp__trx_reader_close(s->rd); free(s->buf); memset(s, 0, sizeof *s); }
+
+/* Make sure samples [lo, hi) are in the window (zeros outside the take). */
+static int txsrc_need(txsrc *s, int64_t lo, int64_t hi) {
+    if (!s->buf) { s->cap = 1 << 18; s->buf = malloc(sizeof(float) * (size_t)s->cap); if (!s->buf) return -1; s->len = 0; s->base = lo; }
+    if (lo < s->base || lo > s->base + s->len + 65536) {           /* jump: reopen */
+        if (s->rd) cp__trx_reader_close(s->rd);
+        s->rd = NULL; s->base = lo; s->len = 0;
+    }
+    if (lo - s->base > s->cap / 2) {                                /* slide */
+        int64_t drop = lo - s->base; if (drop > s->len) drop = s->len;
+        memmove(s->buf, s->buf + drop, sizeof(float) * (size_t)(s->len - drop));
+        s->len -= (int)drop; s->base += drop;
+    }
+    while (s->base + s->len < hi) {
+        if (s->len >= s->cap) { s->cap *= 2; float *nb = realloc(s->buf, sizeof(float) * (size_t)s->cap); if (!nb) return -1; s->buf = nb; }
+        int64_t want = s->base + s->len;
+        int room = s->cap - s->len;
+        if (want < 0 || (uint64_t)want >= s->t->samples) {        /* outside the take: silence */
+            int64_t stop = want < 0 ? (hi < 0 ? hi : 0) : hi;
+            int64_t k = stop - want; if (k > room) k = room; if (k < 1) k = 1;
+            memset(s->buf + s->len, 0, sizeof(float) * (size_t)k); s->len += (int)k;
+            continue;
+        }
+        if (!s->rd) s->rd = cp__trx_reader_open(s->card, s->t, want);
+        if (!s->rd) return -1;
+        if (cp__trx_reader_pos(s->rd) != want) { cp__trx_reader_close(s->rd); s->rd = cp__trx_reader_open(s->card, s->t, want); if (!s->rd) return -1; }
+        int k = room < 65536 ? room : 65536;
+        int got = cp__trx_reader_read(s->rd, s->buf + s->len, NULL, k);
+        if (got <= 0) { memset(s->buf + s->len, 0, sizeof(float) * (size_t)k); got = k; cp__trx_reader_close(s->rd); s->rd = NULL; }
+        s->len += got;
+    }
+    return 0;
+}
+
+static inline float txsrc_at(txsrc *s, double p) {
+    double fl = floor(p); int64_t i0 = (int64_t)fl;
+    double fr = (p - fl) * KP; int ph = (int)fr; float a = (float)(fr - ph);
+    const float *k0 = g_kern + ph * 2 * KZ, *k1 = k0 + 2 * KZ;
+    const float *x = s->buf + (i0 - KZ + 1 - s->base);
+    float acc = 0;
+    for (int j = 0; j < 2 * KZ; j++) acc += x[j] * (k0[j] + a * (k1[j] - k0[j]));
+    return acc;
+}
+
+/* Render n output samples at positions p0 + k*step (in take samples). */
+static int txsrc_render(txsrc *s, double p0, double step, int n, float *out) {
+    double p1 = p0 + step * (n - 1);
+    int64_t lo = (int64_t)floor(p0 < p1 ? p0 : p1) - KZ, hi = (int64_t)floor(p0 > p1 ? p0 : p1) + KZ + 2;
+    if (txsrc_need(s, lo, hi)) return -1;
+    for (int k = 0; k < n; k++) out[k] = 256.0f * txsrc_at(s, p0 + step * k);   /* 24-bit → ±2^31 */
+    return 0;
+}
+
+/* ================================================================ FFT */
+
+static void fft(double *re, double *im, int n, int inv) {
+    for (int i = 1, j = 0; i < n; i++) {
+        int bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit;
+        if (i < j) { double t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        double a = 2 * M_PI / len * (inv ? 1 : -1), wr = cos(a), wi = sin(a);
+        for (int i = 0; i < n; i += len) {
+            double cr = 1, ci = 0;
+            for (int k = 0; k < len / 2; k++) {
+                int u = i + k, v = u + len / 2;
+                double xr = re[v] * cr - im[v] * ci, xi = re[v] * ci + im[v] * cr;
+                re[v] = re[u] - xr; im[v] = im[u] - xi; re[u] += xr; im[u] += xi;
+                double t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
+            }
+        }
+    }
+}
+
+/* ========================================================== measurement */
+
+#define WIN  (1 << 16)
+#define NFFT (1 << 17)
+
+typedef struct { double t, lag, corr, gain; } meas;
+
+typedef struct {
+    int     ok, nwin, track;      /* best-matching recorder channel (0-based), -1 none */
+    double  c0, c1;               /* lag (recorder samples) = c0 + c1 * frame */
+    double  corr, gain;
+    double  lag_start, lag_end;
+} lagfit;
+
+/* Map: recorder frame k  ->  take sample position, without latency. */
+typedef struct { double a, b; } posmap;
+
+static int cmp_d(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
+
+static int measure(wavin *w, txsrc *s, posmap m, uint64_t f0, uint64_t f1, const cp_conform_options *o, lagfit *fit,
+                   meas *wout, int *nwout) {
+    *nwout = 0;
+    memset(fit, 0, sizeof *fit); fit->track = -1;
+    int maxlag = (int)(o->max_latency_ms * w->rate / 1000.0);
+    if (maxlag < 16) maxlag = 16;
+    if (maxlag > NFFT - WIN - 2) maxlag = NFFT - WIN - 2;
+    uint64_t span = f1 - f0;
+    int nw = span < WIN ? 0 : (int)((span - WIN) / (w->rate * 3)) + 1;
+    if (nw > 40) nw = 40;
+    if (nw < 1) return 0;
+    double *re = malloc(sizeof(double) * NFFT), *im = malloc(sizeof(double) * NFFT);
+    double *tr = malloc(sizeof(double) * NFFT), *ti = malloc(sizeof(double) * NFFT);
+    float *rec = malloc(sizeof(float) * (size_t)WIN * (size_t)w->ch), *tx = malloc(sizeof(float) * WIN);
+    uint8_t *scr = malloc((size_t)WIN * (size_t)w->ch * 4);
+    meas *ms = calloc((size_t)nw * (size_t)w->ch, sizeof *ms);
+    double score[MAX_CH] = {0};
+    int rc = -1;
+    if (!re || !im || !tr || !ti || !rec || !tx || !scr || !ms) goto out;
+    for (int wi = 0; wi < nw; wi++) {
+        uint64_t st = f0 + (nw == 1 ? (span - WIN) / 2 : (uint64_t)((double)(span - WIN) * wi / (nw - 1)));
+        if (txsrc_render(s, m.a + m.b * (double)st, m.b, WIN, tx)) goto out;
+        if (wav_read(w, st, WIN, rec, scr) < 0) goto out;
+        double et = 0;
+        for (int i = 0; i < NFFT; i++) { tr[i] = i < WIN ? tx[i] : 0; ti[i] = 0; et += i < WIN ? (double)tx[i] * tx[i] : 0; }
+        if (et < 1e10 * WIN) continue;                                   /* transmitter silent here */
+        fft(tr, ti, NFFT, 0);
+        for (int c = 0; c < w->ch; c++) {
+            double er = 0;
+            for (int i = 0; i < NFFT; i++) { double v = i < WIN ? rec[(size_t)i * (size_t)w->ch + (size_t)c] : 0; re[i] = v; im[i] = 0; er += v * v; }
+            if (er < 1e10 * WIN) continue;
+            fft(re, im, NFFT, 0);
+            for (int i = 0; i < NFFT; i++) {                              /* R * conj(T) */
+                double a = re[i], b = im[i];
+                re[i] = a * tr[i] + b * ti[i]; im[i] = b * tr[i] - a * ti[i];
+            }
+            fft(re, im, NFFT, 1);
+            int bi = 0; double bv = -1e300;
+            for (int l = -maxlag; l <= maxlag; l++) { double v = re[(l + NFFT) % NFFT]; if (v > bv) { bv = v; bi = l; } }
+            double y0 = re[(bi - 1 + NFFT) % NFFT], y2 = re[(bi + 1) % NFFT], den = y0 - 2 * bv + y2;
+            double frac = den != 0 ? 0.5 * (y0 - y2) / den : 0;
+            bv /= NFFT;
+            double corr = bv / sqrt(er * et);
+            meas *x = &ms[wi * w->ch + c];
+            x->t = (double)st + WIN / 2.0; x->lag = bi + frac; x->corr = corr; x->gain = bv / et;
+            if (corr > 0) score[c] += corr;
+        }
+    }
+    int best = -1;
+    for (int c = 0; c < w->ch; c++) if (score[c] > 0 && (best < 0 || score[c] > score[best])) best = c;
+    rc = 0;
+    if (best < 0) goto out;
+    /* windows of the best track that clearly match */
+    double *lags = malloc(sizeof(double) * (size_t)nw); int nl = 0;
+    if (!lags) { rc = -1; goto out; }
+    for (int wi = 0; wi < nw; wi++) { meas *x = &ms[wi * w->ch + best]; if (x->corr >= 0.5) lags[nl++] = x->lag; }
+    if (nl == 0) { free(lags); goto out; }
+    qsort(lags, (size_t)nl, sizeof *lags, cmp_d);
+    double med = lags[nl / 2];
+    free(lags);
+    /* least squares on windows near the median, then once more without outliers */
+    double c0 = med, c1 = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        double sw = 0, st = 0, sl = 0, stt = 0, stl = 0, sc = 0, sg = 0; int n = 0;
+        for (int wi = 0; wi < nw; wi++) {
+            meas *x = &ms[wi * w->ch + best];
+            if (x->corr < 0.5) continue;
+            double pred = c0 + c1 * x->t;
+            if (fabs(x->lag - pred) > (pass ? 3.0 : 40.0)) continue;
+            sw += 1; st += x->t; sl += x->lag; stt += x->t * x->t; stl += x->t * x->lag; sc += x->corr; sg += x->gain; n++;
+        }
+        if (n == 0) break;
+        double den = sw * stt - st * st;
+        if (n >= 2 && den > 0) {
+            double cc1 = (sw * stl - st * sl) / den;
+            double cc0 = (sl - cc1 * st) / sw;
+            if (fabs(cc1) * (double)span < 200) { c1 = cc1; c0 = cc0; } else { c1 = 0; c0 = sl / sw; }
+        } else { c1 = 0; c0 = sl / sw; }
+        fit->ok = 1; fit->nwin = n; fit->corr = sc / n; fit->gain = sg / n;
+    }
+    fit->track = best; fit->c0 = c0; fit->c1 = c1;
+    for (int wi = 0; wi < nw; wi++) { meas *x = &ms[wi * w->ch + best]; if (x->corr >= 0.5) wout[(*nwout)++] = *x; }
+    fit->lag_start = c0 + c1 * (double)f0; fit->lag_end = c0 + c1 * (double)f1;
+out:
+    free(re); free(im); free(tr); free(ti); free(rec); free(tx); free(scr); free(ms);
+    return rc;
+}
+
+/* ============================================================ output */
+
+typedef struct {
+    int      nch;
+    char     names[MAX_CH][80];
+    int      bits, fmt_tag;
+    uint32_t rate;
+    uint64_t frames;
+} outfmt;
+
+static int wr(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n ? 0 : -1; }
+static int wr_chunk_hdr(FILE *f, const char *id, uint32_t n) { uint8_t h[8]; memcpy(h, id, 4); put32(h + 4, n); return wr(f, h, 8); }
+
+static void xml_escape(char *dst, size_t n, const char *s) {
+    size_t o = 0;
+    for (; *s && o + 7 < n; s++) {
+        const char *r = NULL;
+        switch (*s) { case '&': r = "&amp;"; break; case '<': r = "&lt;"; break; case '>': r = "&gt;"; break; case '"': r = "&quot;"; break; }
+        if (r) { size_t l = strlen(r); memcpy(dst + o, r, l); o += l; } else dst[o++] = *s;
+    }
+    dst[o] = 0;
+}
+
+static char *make_track_list(const outfmt *of) {
+    size_t cap = 256 + (size_t)of->nch * 400; char *x = malloc(cap); if (!x) return NULL;
+    size_t o = (size_t)snprintf(x, cap, "<TRACK_LIST>\r<TRACK_COUNT>%d</TRACK_COUNT>\r", of->nch);
+    for (int i = 0; i < of->nch; i++) {
+        char nm[256]; xml_escape(nm, sizeof nm, of->names[i]);
+        o += (size_t)snprintf(x + o, cap - o, "<TRACK><CHANNEL_INDEX>%d</CHANNEL_INDEX><INTERLEAVE_INDEX>%d</INTERLEAVE_INDEX><NAME>%s</NAME></TRACK>\r", i + 1, i + 1, nm);
+    }
+    snprintf(x + o, cap - o, "</TRACK_LIST>\r");
+    return x;
+}
+
+/* iXML of the source with its track list replaced (or a minimal one). */
+static char *make_ixml(const char *src, const outfmt *of, const char *tape, const char *speed_xml, uint64_t tref) {
+    char *tl = make_track_list(of); if (!tl) return NULL;
+    size_t cap = (src ? strlen(src) : 0) + strlen(tl) + 2048;
+    char *x = malloc(cap); if (!x) { free(tl); return NULL; }
+    const char *a = src ? strstr(src, "<TRACK_LIST>") : NULL, *b = src ? strstr(src, "</TRACK_LIST>") : NULL;
+    if (a && b && b > a) {
+        b += strlen("</TRACK_LIST>"); while (*b == '\r' || *b == '\n') b++;
+        size_t pre = (size_t)(a - src);
+        memcpy(x, src, pre); x[pre] = 0;
+        strcat(x, tl);
+        /* drop the source's trailing space padding */
+        size_t l = strlen(b); while (l && b[l - 1] == ' ') l--;
+        strncat(x, b, l);
+    } else {
+        char tp[128]; xml_escape(tp, sizeof tp, tape ? tape : "");
+        snprintf(x, cap, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r<BWFXML>\r<IXML_VERSION>1.27</IXML_VERSION>\r"
+                 "<TAPE>%s</TAPE>\r%s%s<BEXT>\r<BWF_ORIGINATOR>CardPull</BWF_ORIGINATOR>\r"
+                 "<BWF_TIME_REFERENCE_LOW>%u</BWF_TIME_REFERENCE_LOW>\r<BWF_TIME_REFERENCE_HIGH>%u</BWF_TIME_REFERENCE_HIGH>\r"
+                 "</BEXT>\r</BWFXML>\r", tp, speed_xml ? speed_xml : "", tl, (uint32_t)tref, (uint32_t)(tref >> 32));
+    }
+    free(tl);
+    return x;
+}
+
+/* bext: keep the source's lines, rewrite dTRK lines, add a coding-history line. */
+static uint8_t *make_bext(const uint8_t *src, size_t srclen, const outfmt *of, size_t *outlen,
+                          const char *desc_extra, uint64_t tref, const char *orig) {
+    char hist_src[4096] = "";
+    if (src && srclen > 602) { size_t l = srclen - 602; if (l > sizeof hist_src - 1) l = sizeof hist_src - 1; memcpy(hist_src, src + 602, l); hist_src[l] = 0; }
+    char add[256];
+    snprintf(add, sizeof add, "A=%s,F=%u,W=%d,M=%d,T=CardPull conform\r\n", of->fmt_tag == 3 ? "FLOAT" : "PCM", of->rate, of->bits, of->nch);
+    size_t hl = strlen(hist_src) + strlen(add);
+    size_t n = 602 + hl; n += n & 1;
+    uint8_t *b = calloc(1, n + 2); if (!b) return NULL;
+    if (src && srclen >= 602) memcpy(b, src, 602);
+    /* description */
+    char desc[257] = "", *d = desc;
+    if (src) {
+        char tmp[257]; memcpy(tmp, src, 256); tmp[256] = 0;
+        for (char *line = strtok(tmp, "\n"); line; line = strtok(NULL, "\n")) {
+            if (!strncmp(line, "dTRK", 4) || !*line || *line == '\r') continue;
+            d += snprintf(d, (size_t)(desc + sizeof desc - d), "%s\n", line);
+        }
+    }
+    if (desc_extra) d += snprintf(d, (size_t)(desc + sizeof desc - d), "%s", desc_extra);
+    for (int i = 0; i < of->nch && d < desc + 220; i++)
+        if (of->names[i][0]) {
+            char line[128]; int l = snprintf(line, sizeof line, "dTRK%d=%s\r\n", i + 1, of->names[i]);
+            if (d + l < desc + 256) { memcpy(d, line, (size_t)l); d += l; *d = 0; }
+        }
+    memset(b, 0, 256); memcpy(b, desc, strlen(desc));
+    if (!src) {
+        snprintf((char *)b + 256, 32, "%s", orig ? orig : "CardPull");
+        put32(b + 338, (uint32_t)tref); put32(b + 342, (uint32_t)(tref >> 32));
+        put16(b + 346, 1);
+    }
+    memcpy(b + 602, hist_src, strlen(hist_src));
+    memcpy(b + 602 + strlen(hist_src), add, strlen(add));
+    *outlen = n;
+    return b;
+}
+
+static int write_header(FILE *f, const outfmt *of, const wavin *src, const char *tape, const char *speed_xml,
+                        const char *desc_extra, uint64_t tref) {
+    size_t blen = 0;
+    uint8_t *bext = make_bext(src ? src->bext : NULL, src ? src->bext_len : 0, of, &blen, desc_extra, tref, "CardPull");
+    char *ixml = make_ixml(src ? src->ixml : NULL, of, tape, speed_xml, tref);
+    if (!bext || !ixml) { free(bext); free(ixml); return -1; }
+    size_t xl = strlen(ixml);
+    int bps = of->bits / 8;
+    uint64_t data = of->frames * (uint64_t)of->nch * (uint64_t)bps;
+    /* other chunks from the source (zfil, JUNK, ...) */
+    uint64_t extra = 0;
+    if (src) for (int i = 0; i < src->nck; i++) {
+        const char *id = src->ck[i].id;
+        if (!strcmp(id, "data") || !strcmp(id, "ds64") || !strcmp(id, "fmt ") || !strcmp(id, "bext") || !strcmp(id, "iXML")) continue;
+        extra += 8 + src->ck[i].size + (src->ck[i].size & 1);
+    }
+    uint64_t body = 4 + (8 + blen) + (8 + 16) + extra + (8 + xl + (xl & 1)) + 8 + data;
+    int rf64 = body + 36 > 0xffffffffull;
+    int ok = 0;
+    uint8_t h[64];
+    if (rf64) {
+        memcpy(h, "RF64", 4); put32(h + 4, 0xffffffffu); memcpy(h + 8, "WAVE", 4);
+        memcpy(h + 12, "ds64", 4); put32(h + 16, 28);
+        put64(h + 20, body + 36); put64(h + 28, data); put64(h + 36, of->frames); put32(h + 44, 0);
+        ok |= wr(f, h, 48);
+    } else {
+        memcpy(h, "RIFF", 4); put32(h + 4, (uint32_t)body); memcpy(h + 8, "WAVE", 4);
+        ok |= wr(f, h, 12);
+    }
+    ok |= wr_chunk_hdr(f, "bext", (uint32_t)blen) | wr(f, bext, blen);
+    uint8_t fm[16];
+    put16(fm, (uint32_t)of->fmt_tag); put16(fm + 2, (uint32_t)of->nch); put32(fm + 4, of->rate);
+    put32(fm + 8, of->rate * (uint32_t)(of->nch * bps)); put16(fm + 12, (uint32_t)(of->nch * bps)); put16(fm + 14, (uint32_t)of->bits);
+    ok |= wr_chunk_hdr(f, "fmt ", 16) | wr(f, fm, 16);
+    if (src) for (int i = 0; i < src->nck && !ok; i++) {
+        const chunk *c = &src->ck[i];
+        if (!strcmp(c->id, "data") || !strcmp(c->id, "ds64") || !strcmp(c->id, "fmt ") || !strcmp(c->id, "bext") || !strcmp(c->id, "iXML")) continue;
+        uint8_t *buf = malloc(c->size + 1);
+        if (!buf) { ok = -1; break; }
+        if (fseeko(src->f, (off_t)c->off, SEEK_SET) || fread(buf, 1, c->size, src->f) != c->size) memset(buf, 0, c->size);
+        buf[c->size] = 0;
+        ok |= wr_chunk_hdr(f, c->id, (uint32_t)c->size) | wr(f, buf, c->size + (c->size & 1));
+        free(buf);
+    }
+    ok |= wr_chunk_hdr(f, "iXML", (uint32_t)xl);
+    ok |= wr(f, ixml, xl);
+    if (xl & 1) ok |= wr(f, " ", 1);
+    ok |= wr_chunk_hdr(f, "data", rf64 ? 0xffffffffu : (uint32_t)data);
+    free(bext); free(ixml);
+    return ok;
+}
+
+static void pack(uint8_t *dst, const float *src, size_t n, int bits, int tag) {
+    int bps = bits / 8;
+    for (size_t i = 0; i < n; i++, dst += bps) {
+        float v = src[i];
+        if (tag == 3) { float f = v / 2147483648.0f; memcpy(dst, &f, 4); continue; }
+        double x = v; if (x > 2147483647.0) x = 2147483647.0; if (x < -2147483648.0) x = -2147483648.0;
+        int32_t s = (int32_t)lrint(x);
+        if (bits == 16) { int32_t q = s >> 16; if ((s & 0xffff) >= 0x8000 && q < 32767) q++; put16(dst, (uint32_t)q); }
+        else if (bits == 24) { int32_t q = s >> 8; if ((s & 0xff) >= 0x80 && q < 8388607) q++; dst[0] = (uint8_t)q; dst[1] = (uint8_t)(q >> 8); dst[2] = (uint8_t)(q >> 16); }
+        else put32(dst, (uint32_t)s);
+    }
+}
+
+/* ============================================================ driver */
+
+typedef struct {
+    cp_card *card;
+    char     unit[40];
+    const cp_take **takes; int ntakes;
+} txcard;
+
+typedef struct {               /* one transmitter take placed on the output timeline */
+    const cp_take *t; txcard *tc;
+    int64_t k0, k1;            /* output frames it covers */
+    double  a, b;              /* take position = a + b * k */
+    lagfit  fit;
+    double  gain;
+    txsrc   src;
+} piece;
+
+/* day < 0: match on time of day only. */
+static int find_pieces(txcard *tc, int day, double start_s, uint32_t rate, uint64_t frames, piece *out, int max) {
+    int n = 0;
+    for (int i = 0; i < tc->ntakes && n < max; i++) {
+        const cp_take *t = tc->takes[i];
+        double ts = cp__trx_start_seconds(t), tr = t->sample_rate ? t->sample_rate : 32000.0;
+        int tday = ub_day(t->userbits);
+        double d;
+        if (day >= 0 && tday >= 0) d = (start_s + 86400.0 * day) - (ts + 86400.0 * tday);
+        else { d = start_s - ts; if (d < -43200) d += 86400; else if (d > 43200) d -= 86400; }
+        double a = d * tr, b = tr / rate;
+        double k0 = ceil(-a / b), k1 = floor(((double)t->samples - a) / b);
+        if (k0 < 0) k0 = 0;
+        if (k1 > (double)frames) k1 = (double)frames;
+        if (k1 - k0 < rate * 0.05) continue;
+        piece *p = &out[n++]; memset(p, 0, sizeof *p);
+        p->t = t; p->tc = tc; p->k0 = (int64_t)k0; p->k1 = (int64_t)k1; p->a = a; p->b = b; p->gain = 1;
+        p->src.card = tc->card; p->src.t = t;
+    }
+    return n;
+}
+
+static void fps_speed_xml(char *x, size_t n, int fps) {
+    static const char *R[7] = { "24000/1001", "24/1", "25/1", "30000/1001", "30000/1001", "30/1", "30/1" };
+    if (fps < 0 || fps > 6) { x[0] = 0; return; }
+    snprintf(x, n, "<SPEED>\r<TIMECODE_RATE>%s</TIMECODE_RATE>\r<TIMECODE_FLAG>%s</TIMECODE_FLAG>\r</SPEED>\r", R[fps], ((fps | 2) == 6) ? "DF" : "NDF");
+}
+
+#define BLK 16384
+
+/* Render one output file. rec may be NULL (merge). */
+static int render(FILE *f, const outfmt *of, wavin *rec, int rec_ch_map[], piece *pcs, int npcs, int nrec_out,
+                  int replace_ch[], cp_progress_fn progress, void *ctx, uint64_t *done, uint64_t total) {
+    int nch = of->nch;
+    float *rb = rec ? malloc(sizeof(float) * BLK * (size_t)rec->ch) : NULL;
+    uint8_t *scr = rec ? malloc((size_t)BLK * (size_t)rec->ch * 4) : NULL;
+    float *ob = malloc(sizeof(float) * BLK * (size_t)nch), *tb = malloc(sizeof(float) * BLK);
+    uint8_t *pk = malloc((size_t)BLK * (size_t)nch * 4);
+    int rc = 0;
+    if ((rec && (!rb || !scr)) || !ob || !tb || !pk) { rc = -1; goto out; }
+    for (uint64_t k = 0; k < of->frames; k += BLK) {
+        int n = (int)(of->frames - k < BLK ? of->frames - k : BLK);
+        memset(ob, 0, sizeof(float) * (size_t)n * (size_t)nch);
+        if (rec) {
+            if (wav_read(rec, k, (size_t)n, rb, scr) < 0) { rc = -1; goto out; }
+            for (int i = 0; i < n; i++) for (int c = 0; c < nrec_out; c++) ob[(size_t)i * nch + c] = rb[(size_t)i * rec->ch + rec_ch_map[c]];
+        }
+        for (int pi = 0; pi < npcs; pi++) {
+            piece *p = &pcs[pi];
+            int64_t a = (int64_t)k > p->k0 ? (int64_t)k : p->k0, b = (int64_t)k + n < p->k1 ? (int64_t)k + n : p->k1;
+            if (b <= a) continue;
+            double lag0 = p->fit.c0, lag1 = p->fit.c1;
+            double pos = p->a + p->b * (double)a - p->b * (lag0 + lag1 * (double)a);
+            double step = p->b * (1.0 - lag1);
+            if (txsrc_render(&p->src, pos, step, (int)(b - a), tb)) { rc = -1; goto out; }
+            int ch = replace_ch[pi];
+            for (int64_t i = a; i < b; i++) ob[(size_t)(i - (int64_t)k) * nch + ch] = (float)(tb[i - a] * p->gain);
+        }
+        pack(pk, ob, (size_t)n * (size_t)nch, of->bits, of->fmt_tag);
+        if (wr(f, pk, (size_t)n * (size_t)nch * (size_t)(of->bits / 8))) { rc = -1; goto out; }
+        *done += (uint64_t)n;
+        if (progress && progress(ctx, *done, total, "conform")) { rc = -2; goto out; }
+    }
+    if ((of->frames * (uint64_t)nch * (uint64_t)(of->bits / 8)) & 1) rc = wr(f, "", 1);
+out:
+    free(rb); free(scr); free(ob); free(tb); free(pk);
+    return rc;
+}
+
+static void dirname_of(char *dst, size_t n, const char *path) {
+    snprintf(dst, n, "%s", path);
+    char *s = strrchr(dst, '/'); if (s) *s = 0; else snprintf(dst, n, ".");
+}
+
+static void stem(char *dst, size_t n, const char *name) {
+    snprintf(dst, n, "%s", name);
+    char *d = strrchr(dst, '.'); if (d) *d = 0;
+}
+
+/* Latency model of one transmitter take: lag (recorder samples) = d0 + d1 * take position. */
+typedef struct {
+    txcard *tc; int slot;
+    double *x, *y; int n, cap;
+    int ok; double d0, d1;
+} takemodel;
+
+static takemodel *model_for(takemodel **ms, int *nm, int *cap, txcard *tc, int slot) {
+    for (int i = 0; i < *nm; i++) if ((*ms)[i].tc == tc && (*ms)[i].slot == slot) return &(*ms)[i];
+    if (*nm == *cap) { int nc = *cap ? *cap * 2 : 16; takemodel *n = realloc(*ms, sizeof **ms * (size_t)nc); if (!n) return NULL; *ms = n; *cap = nc; }
+    takemodel *m = &(*ms)[(*nm)++]; memset(m, 0, sizeof *m); m->tc = tc; m->slot = slot;
+    return m;
+}
+
+static void model_add(takemodel *m, double x, double y) {
+    if (m->n == m->cap) {
+        int nc = m->cap ? m->cap * 2 : 64;
+        double *nx = realloc(m->x, sizeof(double) * (size_t)nc); if (!nx) return; m->x = nx;
+        double *ny = realloc(m->y, sizeof(double) * (size_t)nc); if (!ny) return; m->y = ny;
+        m->cap = nc;
+    }
+    m->x[m->n] = x; m->y[m->n] = y; m->n++;
+}
+
+static void model_fit(takemodel *m, double take_rate) {
+    if (m->n == 0) return;
+    double *t = malloc(sizeof(double) * (size_t)m->n); if (!t) return;
+    memcpy(t, m->y, sizeof(double) * (size_t)m->n);
+    qsort(t, (size_t)m->n, sizeof *t, cmp_d);
+    double d0 = t[m->n / 2], d1 = 0;
+    free(t);
+    for (int pass = 0; pass < 3; pass++) {
+        double lim = pass == 0 ? 40 : 3;
+        double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, xmin = 1e300, xmax = -1e300;
+        for (int i = 0; i < m->n; i++) {
+            if (fabs(m->y[i] - (d0 + d1 * m->x[i])) > lim) continue;
+            sw++; sx += m->x[i]; sy += m->y[i]; sxx += m->x[i] * m->x[i]; sxy += m->x[i] * m->y[i];
+            if (m->x[i] < xmin) xmin = m->x[i];
+            if (m->x[i] > xmax) xmax = m->x[i];
+        }
+        if (sw == 0) return;
+        double den = sw * sxx - sx * sx;
+        if (sw >= 3 && den > 0 && xmax - xmin >= 60.0 * take_rate) { d1 = (sw * sxy - sx * sy) / den; d0 = (sy - d1 * sx) / sw; }
+        else { d1 = 0; d0 = sy / sw; }
+    }
+    m->ok = 1; m->d0 = d0; m->d1 = d1;
+}
+
+typedef struct { txcard *tc; int slot, track; double corr, gain; int ok; } pres;
+
+static int recorder_day(const wavin *w) { return w->has_ub ? ub_day(w->ub) : -1; }
+
+static int conform_recorder(txcard *cards, int ncards, const cp_conform_options *o, FILE *rep,
+                            cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
+    csvrow *rows = NULL;
+    int nr = read_report(o->report_csv, &rows, err, errlen);
+    if (nr < 0) return -1;
+    char rdir[1200];
+    if (o->recorder_dir && o->recorder_dir[0]) snprintf(rdir, sizeof rdir, "%s", o->recorder_dir);
+    else dirname_of(rdir, sizeof rdir, o->report_csv);
+    if (mkdir_p(o->out_dir)) { free(rows); seterr(err, errlen, "can't create %s", o->out_dir); return -1; }
+
+    pres (*res)[MAX_TX * 4] = calloc((size_t)nr + 1, sizeof *res);
+    int *nres = calloc((size_t)nr + 1, sizeof *nres);
+    takemodel *models = NULL; int nmod = 0, capmod = 0;
+    meas *win = malloc(sizeof(meas) * 64);
+    int files = 0, rcall = 0;
+    uint64_t total = 0, done = 0;
+    if (!res || !nres || !win) { seterr(err, errlen, "out of memory%s", NULL); rcall = -1; goto end; }
+
+    /* Pass 1: measure every recorder file against the transmitter takes it overlaps. */
+    for (int i = 0; i < nr; i++) {
+        if (o->only_file && o->only_file[0] && strcmp(o->only_file, rows[i].file)) continue;
+        char path[1500]; snprintf(path, sizeof path, "%s/%s", rdir, rows[i].file);
+        wavin w; char e2[512];
+        if (wav_open(&w, path, e2, sizeof e2)) continue;
+        total += w.frames * 2;
+        piece pcs[MAX_TX * 4]; int np = 0;
+        for (int c = 0; c < ncards; c++) np += find_pieces(&cards[c], recorder_day(&w), (double)w.tref / w.rate, w.rate, w.frames, pcs + np, MAX_TX * 4 - np);
+        for (int pi = 0; pi < np; pi++) {
+            piece *p = &pcs[pi];
+            pres *r = &res[i][nres[i]++];
+            r->tc = p->tc; r->slot = p->t->slot; r->track = -1;
+            if (o->auto_align) {
+                posmap m = { p->a, p->b }; lagfit ft; int nw = 0;
+                if (measure(&w, &p->src, m, (uint64_t)p->k0, (uint64_t)p->k1, o, &ft, win, &nw) < 0) { seterr(err, errlen, "out of memory%s", NULL); rcall = -1; }
+                if (ft.ok) { r->ok = 1; r->track = ft.track; r->corr = ft.corr; r->gain = ft.gain; }
+                takemodel *tm = model_for(&models, &nmod, &capmod, p->tc, p->t->slot);
+                for (int k = 0; tm && k < nw; k++) model_add(tm, p->a + p->b * win[k].t, win[k].lag);
+            }
+            txsrc_close(&p->src);
+        }
+        done += w.frames;
+        if (progress && progress(ctx, done, total ? total : 1, "measuring")) { rcall = -2; }
+        wav_close(&w);
+        if (rcall) goto end;
+    }
+    for (int m = 0; m < nmod; m++) model_fit(&models[m], 32000.0);
+
+    /* Pass 2: write. */
+    for (int i = 0; i < nr; i++) {
+        if (o->only_file && o->only_file[0] && strcmp(o->only_file, rows[i].file)) continue;
+        char path[1500]; snprintf(path, sizeof path, "%s/%s", rdir, rows[i].file);
+        wavin w; char e2[512];
+        if (wav_open(&w, path, e2, sizeof e2)) {
+            logf_(o, "%s: skipped (%s)", rows[i].file, e2);
+            fprintf(rep, "\"%s\",,,,,,,,,,\"recorder file not found\"\n", rows[i].file);
+            continue;
+        }
+        piece pcs[MAX_TX * 4]; int np = 0;
+        for (int c = 0; c < ncards; c++) np += find_pieces(&cards[c], recorder_day(&w), (double)w.tref / w.rate, w.rate, w.frames, pcs + np, MAX_TX * 4 - np);
+        if (np == 0) {
+            logf_(o, "%s: no transmitter audio at this date and timecode", rows[i].file);
+            fprintf(rep, "\"%s\",,,,,,,,,,\"no transmitter audio at this date and timecode\"\n", rows[i].file);
+            done += w.frames; wav_close(&w); continue;
+        }
+        for (int pi = 0; pi < np; pi++) {
+            piece *p = &pcs[pi]; lagfit *ft = &p->fit;
+            memset(ft, 0, sizeof *ft); ft->track = -1;
+            takemodel *tm = NULL;
+            for (int m = 0; m < nmod; m++) if (models[m].tc == p->tc && models[m].slot == p->t->slot && models[m].ok) tm = &models[m];
+            if (tm) { ft->ok = 1; ft->c0 = tm->d0 + tm->d1 * p->a; ft->c1 = tm->d1 * p->b; }
+            else { ft->c0 = o->offset_ms * w.rate / 1000.0; ft->c1 = 0; }
+            for (int k = 0; k < nres[i]; k++) if (res[i][k].tc == p->tc && res[i][k].slot == p->t->slot && res[i][k].ok) {
+                ft->track = res[i][k].track; ft->corr = res[i][k].corr; ft->gain = res[i][k].gain;
+            }
+            ft->lag_start = ft->c0 + ft->c1 * (double)p->k0; ft->lag_end = ft->c0 + ft->c1 * (double)p->k1;
+        }
+        outfmt of; memset(&of, 0, sizeof of);
+        of.bits = w.bits; of.fmt_tag = w.fmt_tag == 3 ? 3 : 1; of.rate = w.rate; of.frames = w.frames;
+        int map[MAX_CH], nrec = 0, dest[MAX_TX * 4];
+        if (o->mode == CP_CONFORM_ADD_TRACKS || o->mode == CP_CONFORM_REPLACE_TRACK)
+            for (int c = 0; c < w.ch; c++) { map[nrec] = c; snprintf(of.names[nrec], sizeof of.names[0], "%s", w.names[c]); nrec++; }
+        of.nch = nrec;
+        char note[256] = "";
+        for (int pi = 0; pi < np; pi++) {
+            piece *p = &pcs[pi];
+            int prev = -1;
+            for (int q = 0; q < pi; q++) if (pcs[q].tc == p->tc && dest[q] >= 0) prev = dest[q];
+            if (o->mode == CP_CONFORM_REPLACE_TRACK) {
+                int tr = p->fit.track;
+                if (o->replace_track && o->replace_track[0] && ncards == 1) {
+                    tr = -1;
+                    for (int c = 0; c < w.ch; c++) if (!strcasecmp(w.names[c], o->replace_track)) tr = c;
+                    if (tr < 0 && isdigit((unsigned char)o->replace_track[0])) tr = atoi(o->replace_track) - 1;
+                    if (tr >= w.ch) tr = -1;
+                }
+                if (tr < 0) { snprintf(note, sizeof note, "no matching recorder track for %s; nothing replaced", p->tc->unit); dest[pi] = -1; continue; }
+                dest[pi] = tr;
+                if (!strstr(of.names[tr], " TX")) { char t2[80]; snprintf(t2, sizeof t2, "%.70s TX", of.names[tr][0] ? of.names[tr] : p->tc->unit); snprintf(of.names[tr], sizeof of.names[tr], "%s", t2); }
+                if (o->match_level && p->fit.track == tr && p->fit.gain > 0.01 && p->fit.gain < 100) p->gain = p->fit.gain;
+            } else {
+                if (prev >= 0) dest[pi] = prev;
+                else if (of.nch < MAX_CH) { dest[pi] = of.nch; snprintf(of.names[of.nch], sizeof of.names[0], "TX %s", p->tc->unit); of.nch++; }
+                else dest[pi] = -1;
+            }
+        }
+        char base[256], name[300], out[1500];
+        stem(base, sizeof base, rows[i].file);
+        snprintf(name, sizeof name, o->mode == CP_CONFORM_TX_ONLY ? "%s_TX.WAV" : "%s.WAV", base);
+        snprintf(out, sizeof out, "%s/%s", o->out_dir, name);
+        int keep = 0;
+        for (int pi = 0; pi < np; pi++) if (dest[pi] >= 0) keep++;
+        int rc = 0;
+        if (keep > 0 && of.nch > 0) {
+            struct stat a1, a2;
+            if (stat(out, &a1) == 0 && stat(path, &a2) == 0 && a1.st_ino == a2.st_ino && a1.st_dev == a2.st_dev) {
+                seterr(err, errlen, "the output folder is the recorder folder; choose another%s", NULL); rc = -1;
+            }
+            FILE *f = rc ? NULL : fopen(out, "wb");
+            if (!rc && !f) { seterr(err, errlen, "can't create %s", out); rc = -1; }
+            if (f) {
+                piece use[MAX_TX * 4]; int du[MAX_TX * 4], nu = 0;
+                for (int pi = 0; pi < np; pi++) if (dest[pi] >= 0) { use[nu] = pcs[pi]; du[nu] = dest[pi]; nu++; }
+                rc = write_header(f, &of, &w, NULL, NULL, NULL, w.tref);
+                if (!rc) rc = render(f, &of, (o->mode == CP_CONFORM_TX_ONLY) ? NULL : &w, map, use, nu, nrec, du, progress, ctx, &done, total);
+                for (int q = 0; q < nu; q++) txsrc_close(&use[q].src);
+                if (fclose(f)) rc = -1;
+                if (rc) remove(out); else files++;
+                for (int pi = 0, q = 0; pi < np; pi++) if (dest[pi] >= 0) pcs[pi].src = use[q++].src;
+            }
+        } else done += w.frames;
+        for (int pi = 0; pi < np; pi++) {
+            piece *p = &pcs[pi];
+            const char *tn = (p->fit.track >= 0 && p->fit.track < w.ch) ? w.names[p->fit.track] : "";
+            double ppm = -p->fit.c1 * 1e6;   /* transmitter clock vs recorder */
+            char lat[200];
+            if (p->fit.ok) snprintf(lat, sizeof lat, "latency %.3f → %.3f ms, transmitter clock %+.2f ppm", p->fit.lag_start * 1000.0 / w.rate, p->fit.lag_end * 1000.0 / w.rate, ppm);
+            else snprintf(lat, sizeof lat, "latency not measured, used %.3f ms", o->offset_ms);
+            if (tn[0]) logf_(o, "%s ← %s take %d: matches %s, %s", name, p->tc->unit, p->t->slot, tn, lat);
+            else logf_(o, "%s ← %s take %d: %s", name, p->tc->unit, p->t->slot, lat);
+            fprintf(rep, "\"%s\",\"%s\",\"%s\",%d,\"%s\",%.3f,%.3f,%.3f,%.2f,%.2f,\"%s\"\n", rows[i].file, dest[pi] >= 0 ? name : "", p->tc->unit, p->t->slot,
+                    tn, p->fit.corr, p->fit.lag_start * 1000.0 / w.rate, p->fit.lag_end * 1000.0 / w.rate, p->fit.ok ? ppm : 0,
+                    p->gain > 0 ? 20 * log10(p->gain) : 0, !p->fit.ok ? "latency not measured" : (dest[pi] < 0 ? note : (tn[0] ? "" : "latency from other files on this take")));
+            txsrc_close(&p->src);
+        }
+        wav_close(&w);
+        if (rc == -2) { seterr(err, errlen, "cancelled%s", NULL); rcall = -1; goto end; }
+        if (rc) { if (!err[0]) seterr(err, errlen, "write failed (disk full?)%s", NULL); rcall = -1; goto end; }
+    }
+end:
+    if (rcall == -2) { seterr(err, errlen, "cancelled%s", NULL); rcall = -1; }
+    for (int m = 0; m < nmod; m++) { free(models[m].x); free(models[m].y); }
+    free(models); free(res); free(nres); free(win); free(rows);
+    return rcall < 0 ? rcall : files;
+}
+
+typedef struct { double s, e; } span;
+static int cmp_span(const void *a, const void *b) { double x = ((const span *)a)->s, y = ((const span *)b)->s; return x < y ? -1 : x > y; }
+
+static int conform_merge(txcard *cards, int ncards, const cp_conform_options *o, FILE *rep,
+                         cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
+    if (mkdir_p(o->out_dir)) { seterr(err, errlen, "can't create %s", o->out_dir); return -1; }
+    int n = 0; for (int c = 0; c < ncards; c++) n += cards[c].ntakes;
+    span *sp = calloc((size_t)n + 1, sizeof *sp); if (!sp) { seterr(err, errlen, "out of memory%s", NULL); return -1; }
+    int k = 0;
+    for (int c = 0; c < ncards; c++) for (int i = 0; i < cards[c].ntakes; i++) {
+        const cp_take *t = cards[c].takes[i]; int dy = ub_day(t->userbits);
+        double s = cp__trx_start_seconds(t) + 86400.0 * (dy < 0 ? 0 : dy);
+        sp[k].s = s; sp[k].e = s + (double)t->samples / (t->sample_rate ? t->sample_rate : 32000); k++;
+    }
+    qsort(sp, (size_t)k, sizeof *sp, cmp_span);
+    /* merge overlapping spans into stretches */
+    int m = 0;
+    for (int i = 0; i < k; i++) {
+        if (m && sp[i].s <= sp[m - 1].e) { if (sp[i].e > sp[m - 1].e) sp[m - 1].e = sp[i].e; }
+        else sp[m++] = sp[i];
+    }
+    const uint32_t rate = o->out_rate ? o->out_rate : 48000;
+    const int bits = o->bits ? o->bits : 24;
+    uint64_t total = 0, done = 0;
+    for (int i = 0; i < m; i++) total += (uint64_t)((sp[i].e - sp[i].s) * rate);
+    int files = 0;
+    if (!cards[0].ntakes) { free(sp); seterr(err, errlen, "no transmitter takes to merge%s", NULL); return -1; }
+    const cp_take *t0 = cards[0].takes[0];
+    for (int i = 0; i < m; i++) {
+        double s = sp[i].s;
+        outfmt of; memset(&of, 0, sizeof of);
+        of.bits = bits; of.fmt_tag = bits == 32 ? 3 : 1; of.rate = rate; of.frames = (uint64_t)((sp[i].e - s) * rate);
+        of.nch = ncards;
+        for (int c = 0; c < ncards; c++) snprintf(of.names[c], sizeof of.names[0], "TX %s", cards[c].unit);
+        piece pcs[MAX_TX * 8]; int np = 0, dest[MAX_TX * 8];
+        const cp_take *first = NULL;
+        for (int c = 0; c < ncards; c++) {
+            int day = (int)floor(s / 86400.0);
+            int got = find_pieces(&cards[c], day, s - 86400.0 * day, rate, of.frames, pcs + np, MAX_TX * 8 - np);
+            for (int q = 0; q < got; q++) {
+                dest[np + q] = c;
+                pcs[np + q].fit.c0 = o->offset_ms * rate / 1000.0;
+                if (!first || cp__trx_start_seconds(pcs[np + q].t) < cp__trx_start_seconds(first)) first = pcs[np + q].t;
+            }
+            np += got;
+        }
+        if (!first) first = t0;
+        /* timecode at the stretch start, in the card's timecode domain */
+        double tcs = fmod(s, 86400.0); if ((first->fps_index == 0 || first->fps_index == 3)) tcs /= 1.001;
+        char tc[32]; cp_timecode_string(tc, (uint64_t)(tcs * 32000.0 + 0.5), 32000, first->fps_index, ':');
+        char name[128], out[1500];
+        snprintf(name, sizeof name, "%08X_%c%c%c%c%c%c_TX.WAV", first->userbits, tc[0], tc[1], tc[3], tc[4], tc[6], tc[7]);
+        snprintf(out, sizeof out, "%s/%s", o->out_dir, name);
+        char speed[256]; fps_speed_xml(speed, sizeof speed, first->fps_index);
+        char desc[160]; snprintf(desc, sizeof desc, "dTC=%s\r\ndUBITS=$%08X\r\n", tc, first->userbits);
+        uint64_t tref = (uint64_t)(fmod(s, 86400.0) * rate + 0.5);
+        FILE *f = fopen(out, "wb");
+        if (!f) { free(sp); seterr(err, errlen, "can't create %s", out); return -1; }
+        int map[1] = {0};
+        int rc = write_header(f, &of, NULL, cards[0].unit, speed, desc, tref);
+        if (!rc) rc = render(f, &of, NULL, map, pcs, np, 0, dest, progress, ctx, &done, total);
+        if (fclose(f)) rc = -1;
+        for (int q = 0; q < np; q++) {
+            fprintf(rep, "\"%s\",\"%s\",\"%s\",%d,,,%.3f,%.3f,,,\"merged by timecode\"\n", tc, name, pcs[q].tc->unit, pcs[q].t->slot,
+                    o->offset_ms, o->offset_ms);
+            txsrc_close(&pcs[q].src);
+        }
+        if (rc) { remove(out); free(sp); seterr(err, errlen, rc == -2 ? "cancelled%s" : "write failed (disk full?)%s", NULL); return -1; }
+        logf_(o, "%s: %s, %.1f min, %d transmitter take(s)", name, tc, (sp[i].e - s) / 60.0, np);
+        files++;
+    }
+    free(sp);
+    return files;
+}
+
+int cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *o,
+               cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
+    if (err && errlen) err[0] = 0;
+    if (ncards <= 0 || ncards > MAX_TX) { seterr(err, errlen, "choose 1 to 16 transmitter cards%s", NULL); return -1; }
+    if (!o->out_dir || !o->out_dir[0]) { seterr(err, errlen, "no output folder%s", NULL); return -1; }
+    if (o->mode != CP_CONFORM_MERGE_TX && (!o->report_csv || !o->report_csv[0])) { seterr(err, errlen, "no sound report CSV%s", NULL); return -1; }
+    kern_init();
+    if (!g_kern) { seterr(err, errlen, "out of memory%s", NULL); return -1; }
+    txcard cards[MAX_TX]; memset(cards, 0, sizeof cards);
+    for (int c = 0; c < ncards; c++) {
+        if (!cp_card_is_transmitter(tx_cards[c])) { seterr(err, errlen, "%s is not a transmitter card", cp_card_label(tx_cards[c])); return -1; }
+        cards[c].card = tx_cards[c];
+        snprintf(cards[c].unit, sizeof cards[c].unit, "%s", cp_card_label(tx_cards[c]));
+        int n = cp_card_take_count(tx_cards[c]);
+        cards[c].takes = calloc((size_t)n + 1, sizeof *cards[c].takes);
+        uint32_t want = 0;
+        if (o->only_date && o->only_date[0]) want = (uint32_t)strtoul(o->only_date, NULL, 16);
+        for (int i = 0; i < n && cards[c].takes; i++) {
+            const cp_take *t = cp_card_take(tx_cards[c], i);
+            if (want && (t->userbits >> 8) != want) continue;
+            cards[c].takes[cards[c].ntakes++] = t;
+        }
+    }
+    char rp[1500]; snprintf(rp, sizeof rp, "%s/ConformReport.csv", o->out_dir);
+    mkdir_p(o->out_dir);
+    FILE *rep = fopen(rp, "w");
+    int r;
+    if (!rep) { seterr(err, errlen, "can't create %s", rp); r = -1; }
+    else {
+        fprintf(rep, "RecorderFile,OutputFile,Transmitter,TransmitterTake,MatchedTrack,Correlation,LatencyStartMs,LatencyEndMs,DriftPpm,GainDb,Notes\n");
+        r = o->mode == CP_CONFORM_MERGE_TX ? conform_merge(cards, ncards, o, rep, progress, ctx, err, errlen)
+                                           : conform_recorder(cards, ncards, o, rep, progress, ctx, err, errlen);
+        fclose(rep);
+    }
+    for (int c = 0; c < ncards; c++) free(cards[c].takes);
+    return r;
+}
