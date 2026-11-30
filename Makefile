@@ -11,7 +11,7 @@ LAME_OBJ = $(patsubst Sources/LAME/src/%.c,build/lame/%.o,$(LAME_SRC))
 FRAMEWORKS = $(shell [ "$$(uname)" = Darwin ] && echo "-framework AudioToolbox -framework CoreFoundation")
 
 cardpull: Sources/cardpull/main.c $(CORE) $(HDRS) build/libmp3lame.a
-	$(CC) $(CFLAGS) -ffp-contract=off -ISources/CardPullCore/include -ISources/LAME/include -o $@ Sources/cardpull/main.c $(CORE) build/libmp3lame.a -lm $(FRAMEWORKS)
+	$(CC) $(CFLAGS) -ffp-contract=off -ISources/CardPullCore/include -ISources/LAME/include -o $@ Sources/cardpull/main.c $(CORE) build/libmp3lame.a -lm -lpthread $(FRAMEWORKS)
 
 # LAME 3.100 encoder (LGPL, see Sources/LAME/COPYING)
 build/lame/%.o: Sources/LAME/src/%.c

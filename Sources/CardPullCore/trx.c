@@ -334,11 +334,34 @@ static void calc_qbits(trx_codec *st, int qb_off, int sc_off, int base_off, int1
     uint16_t cur[4]; int16_t sc[4];
     for (int j = 0; j < 4; j++) { cur[j] = CH(base_off + 2 * j); sc[j] = (int16_t)CW(sc_off + 4 * j); }
     uint16_t cnt = (uint16_t)(total - cur[0] - cur[1] - cur[2] - cur[3]);
-    do {
-        int16_t m = 99; int idx = 0;
-        for (int j = 0; j < 4; j++) if (sc[j] < m) { m = sc[j]; idx = j; }
-        sc[idx]++; cur[idx]++; cnt--;
-    } while (cnt != 0);
+    if (cnt == 0 || cnt > 4096) {   /* never seen on real cards; the original bit-at-a-time loop */
+        do {
+            int16_t m = 99; int idx = 0;
+            for (int j = 0; j < 4; j++) if (sc[j] < m) { m = sc[j]; idx = j; }
+            sc[idx]++; cur[idx]++; cnt--;
+        } while (cnt != 0);
+    } else {
+        /* Same result a level at a time: the bit always goes to the lowest band
+         * score below 99 (first band on a tie), so the lowest bands are raised
+         * together, round-robin in band order, up to the next score; once none
+         * is below 99 the rest go to band 0. */
+        int s4[4] = { sc[0], sc[1], sc[2], sc[3] }, c = cnt;
+        while (c > 0) {
+            int m = 99, m2 = 99, k = 0;
+            for (int j = 0; j < 4; j++) if (s4[j] < m) m = s4[j];
+            if (m == 99) { cur[0] = (uint16_t)(cur[0] + c); break; }
+            for (int j = 0; j < 4; j++) { if (s4[j] == m) k++; else if (s4[j] > m && s4[j] < m2) m2 = s4[j]; }
+            int need = k * (m2 - m);
+            if (c >= need) {
+                for (int j = 0; j < 4; j++) if (s4[j] == m) { cur[j] = (uint16_t)(cur[j] + (m2 - m)); s4[j] = m2; }
+                c -= need;
+            } else {
+                int full = c / k, rem = c % k;
+                for (int j = 0; j < 4; j++) if (s4[j] == m) { int inc = full + (rem > 0); rem -= rem > 0; cur[j] = (uint16_t)(cur[j] + inc); }
+                c = 0;
+            }
+        }
+    }
     for (int k = 0; k < 16; k++) CH(qb_off + 2 * k) = cur[k >> 2];
 }
 
@@ -359,10 +382,15 @@ static void qmf_merge(trx_codec *st, int qs, int32_t a, int32_t b, int32_t *o1, 
     CW(qs + 4 * (p + 1)) = (uint32_t)((int32_t)((uint32_t)a - (uint32_t)b) >> 4);
     p += 2; if (p == 24) p = 0;
     uint32_t ae = 0, ao = 0;
-    for (int k = 0; k < 12; k++) {
-        int i = (p + 2 * k) % 24;
-        ae += CW(qs + 4 * i) * (uint32_t)(int32_t)QMF_COEF[2 * k];
-        ao += CW(qs + 4 * (i + 1)) * (uint32_t)(int32_t)QMF_COEF[2 * k + 1];
+    const uint32_t *ring = &CW(qs);           /* 24 words; p is always even */
+    const int split = (24 - p) / 2;           /* taps before the ring wraps */
+    for (int k = 0; k < split; k++) {
+        ae += ring[p + 2 * k] * (uint32_t)(int32_t)QMF_COEF[2 * k];
+        ao += ring[p + 2 * k + 1] * (uint32_t)(int32_t)QMF_COEF[2 * k + 1];
+    }
+    for (int k = split; k < 12; k++) {
+        ae += ring[p + 2 * k - 24] * (uint32_t)(int32_t)QMF_COEF[2 * k];
+        ao += ring[p + 2 * k - 23] * (uint32_t)(int32_t)QMF_COEF[2 * k + 1];
     }
     CH(qs + 0x60) = (uint16_t)p;
     *o1 = (int32_t)ao >> 8;
@@ -498,7 +526,7 @@ typedef struct {
     int L, T, M, wpos, rpos;
     int64_t phase;
     float *coef;
-    float ring[2048];
+    float ring[256 + 2048];   /* sample k at [256 + k]; the last 256 also mirrored at [k - 1792] */
 } zsrc;
 
 static int zsrc_supported(uint32_t rate) {
@@ -554,40 +582,64 @@ static int32_t f2i(float v) {
     return (int32_t)v;
 }
 
+/* Up to 4 outputs at once.  Each output's taps are still summed one after
+ * another in the original order, so the result is bit-for-bit the same; the
+ * four independent sums just let the CPU overlap their multiply-add latency.
+ * The ring keeps a mirrored copy of its end in front of its start, so reading
+ * back up to 256 samples never has to wrap (the longest filter has 161 taps). */
+#define ZSRC_TAPS(MAC)                                                                         \
+    if (nb == 4) {                                                                             \
+        const float *x0 = base + rr[0], *x1 = base + rr[1], *x2 = base + rr[2], *x3 = base + rr[3]; \
+        const float *c0 = s->coef + pp[0], *c1 = s->coef + pp[1], *c2 = s->coef + pp[2], *c3 = s->coef + pp[3]; \
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;                                     \
+        for (int t = 0, k = 0; t < T; t++, k += L) {                                           \
+            a0 = MAC(a0, c0[k], x0[-t]); a1 = MAC(a1, c1[k], x1[-t]);                          \
+            a2 = MAC(a2, c2[k], x2[-t]); a3 = MAC(a3, c3[k], x3[-t]);                          \
+        }                                                                                      \
+        out[cnt] = f2i(a0); out[cnt + 1] = f2i(a1); out[cnt + 2] = f2i(a2); out[cnt + 3] = f2i(a3); \
+    } else for (int o = 0; o < nb; o++) {                                                      \
+        const float *x = base + rr[o], *c = s->coef + pp[o];                                   \
+        float a = 0.0f;                                                                        \
+        for (int t = 0, k = 0; t < T; t++, k += L) a = MAC(a, c[k], x[-t]);                    \
+        out[cnt + o] = f2i(a);                                                                 \
+    }
+static inline float mac_fma(float acc, float c, float x) { return fmaf(c, x, acc); }
+static inline float mac_mul(float acc, float c, float x) { float p = c * x; return acc + p; }
+
 static int zsrc_process(zsrc *s, int n, const int32_t *in, int32_t *out) {
-    for (int i = 0; i < n; i++) s->ring[(s->wpos + i) & 0x7ff] = (float)in[i];
+    for (int i = 0; i < n; i++) {
+        int k = (s->wpos + i) & 0x7ff;
+        float v = (float)in[i];
+        s->ring[256 + k] = v;
+        if (k >= 2048 - 256) s->ring[k - (2048 - 256)] = v;
+    }
     s->wpos = (s->wpos + n) & 0x7ff;
+    const float *base = s->ring + 256;
     int64_t phase = s->phase;
-    const int L = s->L, T = s->T, M = s->M;
-    for (int cnt = 0; cnt < 0x800; cnt++) {
-        int r = s->rpos;
-        float acc = 0.0f;
-        int rest = T - r - 1;
-        int64_t ci = phase;
-        if (rest >= 1) {
-            for (int j = 0; j <= r; j++) { acc = mac(acc, s->coef[ci], s->ring[r - j]); ci += L; }
-            int ri = 2047;
-            for (int j = 0; j < rest; j++) { acc = mac(acc, s->coef[ci], s->ring[ri--]); ci += L; }
-        } else {
-            for (int j = 0; j < T; j++) { acc = mac(acc, s->coef[ci], s->ring[r - j]); ci += L; }
-        }
-        out[cnt] = f2i(acc);
-        int64_t np = phase + M;
-        int64_t adv = np - L;
-        if (adv >= 0) {
-            if (s->rpos == s->wpos) {
-                s->phase = adv;
-                s->rpos = (s->rpos + 1) & 0x7ff;
-                return cnt + 1;
+    int r = s->rpos;
+    const int L = s->L, T = s->T, M = s->M, fused = cp__trx_fma;
+    int cnt = 0;
+    while (cnt < 0x800) {
+        int rr[4]; int64_t pp[4]; int nb = 0, stop = 0;
+        while (nb < 4 && cnt + nb < 0x800) {     /* where the next outputs read from */
+            rr[nb] = r; pp[nb] = phase; nb++;
+            int64_t np = phase + M, adv = np - L;
+            if (adv >= 0) {
+                int last = r == s->wpos;
+                r = (r + 1) & 0x7ff; np = adv;
+                if (last) { phase = np; stop = 1; break; }
             }
-            s->rpos = (s->rpos + 1) & 0x7ff;
-            np = adv;
+            phase = np;
         }
-        phase = np;
+        if (fused) { ZSRC_TAPS(mac_fma) } else { ZSRC_TAPS(mac_mul) }
+        cnt += nb;
+        if (stop) break;
     }
     s->phase = phase;
-    return 0x800;
+    s->rpos = r;
+    return cnt;
 }
+#undef ZSRC_TAPS
 
 /* ===================================================== timecode helpers */
 

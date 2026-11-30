@@ -614,33 +614,49 @@ static void read_conv_opts(request *r, conv_opts *c, int for_conform) {
     c->report = for_conform ? 1 : req_int(r, "report", 1);
 }
 
-/* Converts takes; returns files written. Writes one sound report per folder converted and
-   lists their paths in reports (if given). */
+typedef struct {
+    take_ref *refs; int n;
+    prog_ctx p;
+    int files, failed, finished;
+    int *ok;
+} conv_batch;
+
+static int conv_batch_progress(void *ctx, uint64_t done, uint64_t total, const char *what) {
+    conv_batch *b = ctx; (void)what;
+    snprintf(b->p.label, sizeof b->p.label, "%d of %d takes", b->finished, b->n);
+    return on_progress(&b->p, done, total, what);
+}
+
+static void conv_batch_done(void *ctx, int i, int r, const char *err) {   /* one at a time */
+    conv_batch *b = ctx;
+    card_t *k = card_by_id(b->refs[i].card);
+    const cp_take *t = k ? cp_card_take(k->c, b->refs[i].index) : NULL;
+    char label[64]; snprintf(label, sizeof label, "%s/%03d", t ? t->folder_name : "?", t ? t->slot : 0);
+    b->finished++;
+    if (r < 0) { b->failed++; app_log("%s: %s", label, err); }
+    else if (r == 0) { app_log("%s: skipped (outside timecode range, no tracks selected, or files exist)", label); b->ok[i] = 1; }
+    else { b->files += r; app_log("%s: %d file(s)", label, r); b->ok[i] = 1; }
+}
+
+/* Converts takes, several at once (one per CPU core); returns files written. Writes one
+   sound report per folder converted and lists their paths in reports (if given). */
 static int convert_refs(take_ref *refs, int n, conv_opts *co, double base, double span, char (*reports)[1024], int *nreports, int *failed) {
-    double total = 0, done = 0;
-    for (int i = 0; i < n; i++) {
-        card_t *k = card_by_id(refs[i].card);
-        const cp_take *t = k ? cp_card_take(k->c, refs[i].index) : NULL;
-        total += t ? fmax((double)t->size_lba, 1) : 1;
-    }
-    int files = 0;
     int *ok = calloc((size_t)n + 1, sizeof *ok);
+    cp_batch_item *items = calloc((size_t)n + 1, sizeof *items);
+    take_ref *live = calloc((size_t)n + 1, sizeof *live);
+    int m = 0;
     for (int i = 0; i < n; i++) {
-        mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
-        if (cancel) break;
         card_t *k = card_by_id(refs[i].card);
-        const cp_take *t = k ? cp_card_take(k->c, refs[i].index) : NULL;
-        if (!t) continue;
-        double sz = fmax((double)t->size_lba, 1);
-        prog_ctx p; p.base = base + span * done / total; p.span = span * sz / total;
-        snprintf(p.label, sizeof p.label, "%s/%03d", t->folder_name, t->slot);
-        char err[512] = "";
-        int r = cp_convert_take(k->c, t, &co->o, on_progress, &p, err, sizeof err);
-        if (r < 0) { if (failed) (*failed)++; app_log("%s: %s", p.label, err); }
-        else if (r == 0) { app_log("%s: skipped (outside timecode range, no tracks selected, or files exist)", p.label); ok[i] = 1; }
-        else { files += r; app_log("%s: %d file(s)", p.label, r); ok[i] = 1; }
-        done += sz;
+        if (!k || !cp_card_take(k->c, refs[i].index)) continue;
+        items[m].card = k->c; items[m].index = refs[i].index; live[m] = refs[i]; m++;
     }
+    conv_batch b; memset(&b, 0, sizeof b);
+    b.refs = live; b.n = m; b.ok = ok; b.p.base = base; b.p.span = span;
+    cp_convert_batch(items, m, &co->o, 0, conv_batch_progress, conv_batch_done, &b);
+    free(items);
+    int files = b.files;
+    if (failed) *failed += b.failed;
+    refs = live; n = m;
     if (co->report) {
         for (int i = 0; i < n; i++) {
             if (!ok[i]) continue;
@@ -656,6 +672,7 @@ static int convert_refs(take_ref *refs, int n, conv_opts *co, double base, doubl
         }
     }
     free(ok);
+    free(live);
     return files;
 }
 

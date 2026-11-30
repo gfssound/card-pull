@@ -818,31 +818,24 @@ final class CardModel: ObservableObject {
     nonisolated static func convert(rows: [TakeRow], cardsByID: [UUID: LoadedCard], opts: OptionsSnapshot, flag: CancelFlag,
                                     progress: @escaping (Double, String) -> Void,
                                     log: @escaping (String) -> Void) -> (files: Int, failed: Int, reports: [String]) {
-        let total = rows.reduce(UInt64(0)) { $0 + max($1.sizeBytes, 1) }
-        var doneBytes: UInt64 = 0
-        var files = 0, failed = 0
-        var converted: [UUID: [Int32]] = [:]
+        // Several takes at once (one per CPU core, up to 8); the core keeps each file identical
+        // to a one-at-a-time conversion.
+        var items: [cp_batch_item] = []
+        var live: [TakeRow] = []
         for row in rows {
-            if flag.cancelled { break }
-            guard let card = cardsByID[row.cardID], let t = cp_card_take(card.handle, row.index) else { continue }
-            let label = "\(row.folder)/\(row.slotText)"
-            let before = doneBytes
-            let box = ProgressBox(flag: flag) { done, all in
-                let frac = all > 0 ? Double(done) / Double(all) : 1
-                progress((Double(before) + frac * Double(max(row.sizeBytes, 1))) / Double(total), label)
-            }
-            var err = [CChar](repeating: 0, count: 512)
-            let r: Int32 = withExtendedLifetime(box) {
-                opts.withCOptions { o -> Int32 in
-                    let ctx = Unmanaged.passUnretained(box).toOpaque()
-                    return cp_convert_take(card.handle, t, o, progressTrampoline, ctx, &err, 512)
-                }
-            }
-            if r < 0 { failed += 1; log("\(label): \(String(cString: err))") }
-            else if r == 0 { log("\(label): skipped (outside timecode range, no tracks selected, or files exist)"); converted[row.cardID, default: []].append(row.index) }
-            else { files += Int(r); log("\(label): \(r) file(s)"); converted[row.cardID, default: []].append(row.index) }
-            doneBytes += max(row.sizeBytes, 1)
+            guard let card = cardsByID[row.cardID], cp_card_take(card.handle, row.index) != nil else { continue }
+            items.append(cp_batch_item(card: card.handle, index: row.index))
+            live.append(row)
         }
+        let box = BatchBox(rows: live, flag: flag, progress: progress, log: log)
+        withExtendedLifetime(box) {
+            opts.withCOptions { o in
+                let ctx = Unmanaged.passUnretained(box).toOpaque()
+                _ = cp_convert_batch(items, Int32(items.count), o, 0, batchProgressTrampoline, batchItemDoneTrampoline, ctx)
+            }
+        }
+        let files = box.files, failed = box.failed
+        let converted = box.converted
         var reports: [String] = []
         if opts.report {
             for (cardID, idxs) in converted {
@@ -1014,6 +1007,42 @@ final class CardModel: ObservableObject {
 // MARK: - C bridging helpers
 
 final class CancelFlag: @unchecked Sendable { var cancelled = false }
+
+/// Shared by the conversion threads of one batch. The core calls into it one thread at a time.
+final class BatchBox: @unchecked Sendable {
+    let rows: [TakeRow]
+    let flag: CancelFlag
+    let progress: (Double, String) -> Void
+    let log: (String) -> Void
+    var files = 0, failed = 0, finished = 0
+    var converted: [UUID: [Int32]] = [:]
+    private var last = -1
+    init(rows: [TakeRow], flag: CancelFlag, progress: @escaping (Double, String) -> Void, log: @escaping (String) -> Void) {
+        self.rows = rows; self.flag = flag; self.progress = progress; self.log = log
+    }
+    func tick(_ done: UInt64, _ total: UInt64) -> Int32 {
+        let step = total > 0 ? Int(done * 400 / total) : 400
+        if step != last { last = step; progress(total > 0 ? Double(done) / Double(total) : 1, "\(finished) of \(rows.count) takes") }
+        return flag.cancelled ? 1 : 0
+    }
+    func done(_ i: Int, _ rc: Int32, _ err: String) {
+        let row = rows[i], label = "\(row.folder)/\(row.slotText)"
+        finished += 1
+        if rc < 0 { failed += 1; log("\(label): \(err)") }
+        else if rc == 0 { log("\(label): skipped (outside timecode range, no tracks selected, or files exist)"); converted[row.cardID, default: []].append(row.index) }
+        else { files += Int(rc); log("\(label): \(rc) file(s)"); converted[row.cardID, default: []].append(row.index) }
+    }
+}
+
+let batchProgressTrampoline: cp_progress_fn = { ctx, done, total, _ in
+    guard let ctx else { return 0 }
+    return Unmanaged<BatchBox>.fromOpaque(ctx).takeUnretainedValue().tick(done, total)
+}
+
+let batchItemDoneTrampoline: cp_item_done_fn = { ctx, i, rc, err in
+    guard let ctx else { return }
+    Unmanaged<BatchBox>.fromOpaque(ctx).takeUnretainedValue().done(Int(i), rc, err.map { String(cString: $0) } ?? "")
+}
 
 final class ProgressBox {
     let flag: CancelFlag

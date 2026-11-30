@@ -37,6 +37,7 @@ static void usage(void) {
         "  --from TC --to TC   only convert this timecode range (HH:MM:SS:FF)\n"
         "  --max-size S        split files: 4G, 2G, 1G, 660M (or a byte count)\n"
         "  --no-report         don't write SoundReport_<folder>.csv\n"
+        "  --threads N         convert N takes at once (default: one per CPU core, at most 8)\n"
         "  --compat-zaxconvert reproduce ZaxConvert's metadata exactly (testing)\n"
         "\n  cardpull conform <tx card> [<tx card>...] -o <outdir> --mode add|tx-only|replace|merge [options]\n"
         "  --report CSV        recorder sound report (not needed for merge); WAVs are read from its folder\n"
@@ -56,6 +57,23 @@ static int show_progress(void *ctx, uint64_t done, uint64_t total, const char *w
     int *last = ctx, pct = total ? (int)(done * 100 / total) : 100;
     if (pct / 10 != *last / 10) { fprintf(stderr, "\r  %s %3d%%", what, pct); *last = pct; }
     return 0;
+}
+
+typedef struct { cp_card *c; const int *picked; int files, failures, last; } batch_cli;
+
+static int cli_batch_progress(void *ctx, uint64_t done, uint64_t total, const char *what) {
+    batch_cli *b = ctx; (void)what;
+    return show_progress(&b->last, done, total, "converting");
+}
+
+/* One take finished (called by the batch, never two at once). */
+static void cli_item_done(void *ctx, int i, int r, const char *err) {
+    batch_cli *b = ctx;
+    const cp_take *t = cp_card_take(b->c, b->picked[i]);
+    const char *cr = isatty(2) ? "\r" : "";
+    if (r < 0) { fprintf(stderr, "%s  %s/%03d: error: %s\n", cr, t->folder_name, t->slot, err); b->failures++; }
+    else if (r == 0) fprintf(stderr, "%s  %s/%03d: skipped\n", cr, t->folder_name, t->slot);
+    else { b->files += r; fprintf(stderr, "%s  %s/%03d: %d file(s)\n", cr, t->folder_name, t->slot, r); }
 }
 
 static void print_line(void *ctx, const char *line) { (void)ctx; fprintf(stderr, "\r  %s\n", line); }
@@ -136,6 +154,7 @@ int main(int argc, char **argv) {
 
     cp_options o; cp_options_default(&o);
     const char *folders[64]; int nfolders = 0; int take_no = -1, report = 1;
+    int threads = 0;      /* 0: one per CPU core (at most 8) */
     for (int i = 3; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "-o") && i + 1 < argc) o.out_dir = argv[++i];
@@ -174,6 +193,7 @@ int main(int argc, char **argv) {
             else o.max_file_bytes = strtoull(v, NULL, 10);
         }
         else if (!strcmp(a, "--no-report")) report = 0;
+        else if (!strcmp(a, "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
         else if (!strcmp(a, "--compat-zaxconvert")) { o.originator = "Zaxcom ZaxConvert"; o.history_tag = "ZaxConvert"; o.compat_ub_date_bug = 1; o.compat_zaxconvert = 1; }
         else { fprintf(stderr, "unknown option %s\n", a); usage(); return 2; }
     }
@@ -187,15 +207,12 @@ int main(int argc, char **argv) {
         if (take_no >= 0 && t->slot != take_no) continue;
         picked[np++] = i;
     }
-    int failures = 0, files = 0;
-    for (int k = 0; k < np; k++) {
-        const cp_take *t = cp_card_take(c, picked[k]);
-        int last = -10;
-        int r = cp_convert_take(c, t, &o, isatty(2) ? show_progress : NULL, &last, err, sizeof err);
-        if (r < 0) { fprintf(stderr, "\r  %s/%03d: error: %s\n", t->folder_name, t->slot, err); failures++; }
-        else if (r == 0) { fprintf(stderr, "%s  %s/%03d: skipped\n", isatty(2) ? "\r" : "", t->folder_name, t->slot); }
-        else { files += r; fprintf(stderr, "%s  %s/%03d: %d file(s)\n", isatty(2) ? "\r" : "", t->folder_name, t->slot, r); }
-    }
+    batch_cli bc = { c, picked, 0, 0, -10 };
+    cp_batch_item *items = malloc(sizeof(cp_batch_item) * (size_t)(np ? np : 1));
+    for (int k = 0; k < np; k++) { items[k].card = c; items[k].index = picked[k]; }
+    cp_convert_batch(items, np, &o, threads, isatty(2) ? cli_batch_progress : NULL, cli_item_done, &bc);
+    free(items);
+    int failures = bc.failures, files = bc.files;
     if (report) {   /* one report per folder, listing the converted takes */
         for (int k = 0; k < np; k++) {
             const cp_take *t = cp_card_take(c, picked[k]);

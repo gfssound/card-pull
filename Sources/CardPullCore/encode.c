@@ -46,6 +46,17 @@ struct cp_enc {
 
 static void tag_text(char *dst, size_t n, const char *s) { snprintf(dst, n, "%s", s ? s : ""); }
 
+/* Serialises LAME setup across conversion threads. */
+#ifdef _WIN32
+static INIT_ONCE lame_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION lame_cs;
+static BOOL CALLBACK lame_cs_init(PINIT_ONCE o, PVOID p, PVOID *c) { (void)o; (void)p; (void)c; InitializeCriticalSection(&lame_cs); return TRUE; }
+static void lame_lock(int on) { InitOnceExecuteOnce(&lame_once, lame_cs_init, NULL, NULL); if (on) EnterCriticalSection(&lame_cs); else LeaveCriticalSection(&lame_cs); }
+#else
+static pthread_mutex_t lame_mx = PTHREAD_MUTEX_INITIALIZER;
+static void lame_lock(int on) { if (on) pthread_mutex_lock(&lame_mx); else pthread_mutex_unlock(&lame_mx); }
+#endif
+
 cp_enc *cp__enc_open(const char *path, const cp_options *o, uint32_t rate, int ch, const cp_take *t,
                      const char *title, const char *artist, char *err, size_t errlen) {
     cp_enc *e = calloc(1, sizeof *e);
@@ -58,8 +69,9 @@ cp_enc *cp__enc_open(const char *path, const cp_options *o, uint32_t rate, int c
         if (kbps > 320) kbps = 320;
         e->f = fopen(path, "w+b");
         if (!e->f) { seterr(err, errlen, "can't create %s", path); free(e); return NULL; }
+        lame_lock(1);                   /* LAME sets up shared tables the first time: one at a time */
         e->lame = lame_init();
-        if (!e->lame) { fclose(e->f); free(e); seterr(err, errlen, "MP3 encoder failed to start%s", NULL); return NULL; }
+        if (!e->lame) { lame_lock(0); fclose(e->f); free(e); seterr(err, errlen, "MP3 encoder failed to start%s", NULL); return NULL; }
         lame_set_in_samplerate(e->lame, (int)rate);
         lame_set_out_samplerate(e->lame, (int)rate);
         lame_set_num_channels(e->lame, ch);
@@ -83,7 +95,9 @@ cp_enc *cp__enc_open(const char *path, const cp_options *o, uint32_t rate, int c
             int y, m, d;
             if (ub_date(t->userbits, 0, &y, &m, &d)) { snprintf(buf, sizeof buf, "%04d", y); id3tag_set_year(e->lame, buf); }
         }
-        if (lame_init_params(e->lame) < 0) {
+        int lp = lame_init_params(e->lame);
+        lame_lock(0);
+        if (lp < 0) {
             lame_close(e->lame); fclose(e->f); remove(path); free(e);
             seterr(err, errlen, "MP3 encoder doesn't support this rate/bitrate%s", NULL); return NULL;
         }

@@ -34,4 +34,35 @@ typedef struct stat cp_stat_t;
 /* 1 if both paths name the same existing file. */
 int cp__same_file(const char *a, const char *b);
 #define CP_IS_SEP(c) ((c) == '/' || (c) == '\\')
+
+/* Threads, for converting several takes at once. */
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+typedef HANDLE           cp_thread;
+typedef CRITICAL_SECTION cp_mutex;
+#define cp_mutex_init(m)     InitializeCriticalSection(m)
+#define cp_mutex_lock(m)     EnterCriticalSection(m)
+#define cp_mutex_unlock(m)   LeaveCriticalSection(m)
+#define cp_mutex_destroy(m)  DeleteCriticalSection(m)
+static inline int cp_ncpu(void) { SYSTEM_INFO si; GetSystemInfo(&si); return (int)si.dwNumberOfProcessors; }
+#else
+#include <pthread.h>
+#include <unistd.h>
+typedef pthread_t        cp_thread;
+typedef pthread_mutex_t  cp_mutex;
+#define cp_mutex_init(m)     pthread_mutex_init((m), NULL)
+#define cp_mutex_lock(m)     pthread_mutex_lock(m)
+#define cp_mutex_unlock(m)   pthread_mutex_unlock(m)
+#define cp_mutex_destroy(m)  pthread_mutex_destroy(m)
+static inline int cp_ncpu(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (int)n : 1; }
+#endif
+int  cp__thread_start(cp_thread *t, void *(*fn)(void *), void *arg);
+void cp__thread_join(cp_thread t);
+
 #endif

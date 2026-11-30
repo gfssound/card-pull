@@ -106,6 +106,20 @@ uint64_t        cp_card_capacity_bytes(const cp_card *c);
 int cp_convert_take(cp_card *c, const cp_take *t, const cp_options *o,
                     cp_progress_fn progress, void *ctx, char *err, size_t errlen);
 
+/* Converting several takes at once, on `threads` worker threads (0 = one per CPU core, at
+   most 8). Each worker opens its own handle on each card, so cards can be shared.
+   progress(ctx, done, total, what) reports the batch as a whole (in units of the takes'
+   lengths); returning non-zero from it stops the batch. item_done(ctx, i, rc, err) is called
+   once per item as it finishes (rc as for cp_convert_take; err is "" unless rc < 0). Both
+   callbacks may come from any worker thread, but never two at a time.
+   Returns 0, or 1 if stopped. */
+typedef struct { cp_card *card; int index; } cp_batch_item;
+typedef void (*cp_item_done_fn)(void *ctx, int i, int rc, const char *err);
+int cp_convert_batch(const cp_batch_item *items, int n, const cp_options *o, int threads,
+                     cp_progress_fn progress, cp_item_done_fn item_done, void *ctx);
+/* Another handle on the same card (its own open files), for another thread. Close with cp_card_close. */
+cp_card *cp_card_dup(const cp_card *c);
+
 /* Build the output file name (no directory) for a take; track = -1 for poly.
    part = 1 for the first (or only) file, 2.. for continuation files ("_p2"). */
 void cp_make_filename(char *dst, size_t n, const cp_take *t, const cp_options *o, int track);
