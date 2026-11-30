@@ -204,6 +204,8 @@ final class CardModel: ObservableObject {
     @Published var isConverting = false
     @Published var progress: Double = 0
     @Published var progressText = ""
+    /// When the current job started, for the time-remaining estimate.
+    @Published var progressStarted = Date()
     @Published var outputFolder: URL? {
         didSet { UserDefaults.standard.set(outputFolder?.path, forKey: "outputFolder") }
     }
@@ -457,7 +459,7 @@ final class CardModel: ObservableObject {
         let opts = currentOptions(outDir: out.path)
         let cardsByID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
         let flag = CancelFlag(); cancelFlag = flag
-        isConverting = true; progress = 0
+        isConverting = true; progress = 0; progressStarted = Date()
         append("Converting \(rows.count) take(s) to \(out.path)")
         Task.detached(priority: .userInitiated) {
             let r = Self.convert(rows: rows, cardsByID: cardsByID, opts: opts, flag: flag,
@@ -562,7 +564,7 @@ final class CardModel: ObservableObject {
                                        bits: bitDepth.rawValue, dayCode: mode == .merge ? (dayCode ?? "") : "")
         let flag = CancelFlag(); cancelFlag = flag
         let givenReports = reportPaths, recTakes = recRows
-        isConforming = true; isConverting = true; progress = 0
+        isConforming = true; isConverting = true; progress = 0; progressStarted = Date()
         conformResults = []; conformMeasured = []
         append("Conforming with \(tx.map(\.label).joined(separator: ", "))")
         Task.detached(priority: .userInitiated) {
@@ -628,6 +630,24 @@ final class CardModel: ObservableObject {
         guard parts.count == 4 else { return false }
         let v = parts.compactMap { Int($0) }
         return v.count == 4 && v[0] < 24 && v[1] < 60 && v[2] < 60 && v[3] < 31
+    }
+
+    /// "42%" of the current job.
+    var progressPercent: String { "\(Int((min(max(progress, 0), 1) * 100).rounded(.down)))%" }
+
+    /// Time left at the average rate so far, e.g. "3 min 10 s left".
+    var timeRemaining: String {
+        let elapsed = Date().timeIntervalSince(progressStarted)
+        guard progress > 0.01, progress < 1, elapsed > 3 else { return "estimating…" }
+        return Self.durationText(elapsed * (1 - progress) / progress) + " left"
+    }
+
+    static func durationText(_ seconds: Double) -> String {
+        let t = max(1, Int(seconds.rounded()))
+        let h = t / 3600, m = (t % 3600) / 60, s = t % 60
+        if h > 0 { return "\(h) h \(m) min" }
+        if m > 0 { return m >= 10 ? "\(m) min" : "\(m) min \(s) s" }
+        return "\(s) s"
     }
 
     /// Add (or refresh) the conformed files of a ConformReport.csv in the Sync tab.

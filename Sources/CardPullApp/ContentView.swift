@@ -644,8 +644,10 @@ struct ContentView: View {
                 .lineLimit(1).truncationMode(.middle)
             Spacer()
             if model.isConverting {
-                ProgressView(value: model.progress).frame(width: 180)
-                Text(model.progressText).monospacedDigit().frame(width: 110, alignment: .leading).lineLimit(1)
+                ProgressView(value: model.progress).frame(width: 160)
+                Text(model.progressPercent).monospacedDigit().foregroundColor(t.text).frame(width: 36, alignment: .trailing)
+                Text(model.timeRemaining).monospacedDigit().frame(width: 104, alignment: .leading).lineLimit(1)
+                Text(model.progressText).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
                 Button("Stop") { model.stop() }.buttonStyle(.plain).foregroundColor(t.accent)
             }
             Button("Log") { showLog.toggle() }.buttonStyle(.plain).foregroundColor(t.sub)
