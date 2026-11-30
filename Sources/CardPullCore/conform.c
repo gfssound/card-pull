@@ -99,7 +99,7 @@ static int wav_open(wavin *w, const char *path, char *err, size_t errlen) {
     w->rf64 = !memcmp(h, "RF64", 4);
     uint64_t ds_data = 0, ds_frames = 0, pos = 12;
     uint8_t ch[8];
-    while (fseeko(w->f, (off_t)pos, SEEK_SET) == 0 && fread(ch, 1, 8, w->f) == 8) {
+    while (cp_fseek(w->f, pos, SEEK_SET) == 0 && fread(ch, 1, 8, w->f) == 8) {
         uint64_t n = le32(ch + 4);
         chunk *c = w->nck < 32 ? &w->ck[w->nck++] : NULL;
         if (c) { memcpy(c->id, ch, 4); c->id[4] = 0; c->off = pos + 8; c->size = n; }
@@ -156,7 +156,7 @@ static int wav_read(wavin *w, uint64_t start, size_t n, float *out, uint8_t *scr
     int bps = w->bits / 8; size_t fb = (size_t)w->ch * (size_t)bps;
     if (start >= w->frames) { memset(out, 0, n * (size_t)w->ch * sizeof(float)); return 0; }
     size_t k = n; if (start + k > w->frames) k = (size_t)(w->frames - start);
-    if (fseeko(w->f, (off_t)(w->data_off + start * fb), SEEK_SET) != 0) return -1;
+    if (cp_fseek(w->f, w->data_off + start * fb, SEEK_SET) != 0) return -1;
     size_t got = fread(scratch, 1, k * fb, w->f) / fb;
     size_t m = got * (size_t)w->ch;
     for (size_t i = 0; i < m; i++) {
@@ -213,10 +213,10 @@ static void scan_dir(const char *root, const char *rel, int depth, const char *s
     while ((e = readdir(d))) {
         const char *nm = e->d_name;
         if (nm[0] == '.') continue;
-        char r2[1024], full[1400]; struct stat st;
+        char r2[1024], full[1400]; cp_stat_t st;
         snprintf(r2, sizeof r2, "%s%s%s", rel, rel[0] ? "/" : "", nm);
         snprintf(full, sizeof full, "%s/%s", root, r2);
-        if (stat(full, &st)) continue;
+        if (cp_stat(full, &st)) continue;
         size_t l = strlen(nm);
         if (S_ISDIR(st.st_mode)) {
             if (depth < 4 && !(l >= 10 && !strcmp(nm + l - 10, "_Conformed"))) scan_dir(root, r2, depth + 1, skip, rows, n, cap);
@@ -229,8 +229,8 @@ static void scan_dir(const char *root, const char *rel, int depth, const char *s
 static int cmp_row(const void *a, const void *b) { return strcmp(((const csvrow *)a)->file, ((const csvrow *)b)->file); }
 static int scan_wavs(const char *dir, const char *skip, csvrow **rows, char *err, size_t errlen) {
     int n = 0, cap = 0; *rows = NULL;
-    struct stat st;
-    if (stat(dir, &st) || !S_ISDIR(st.st_mode)) { seterr(err, errlen, "can't open folder %s", dir); return -1; }
+    cp_stat_t st;
+    if (cp_stat(dir, &st) || !S_ISDIR(st.st_mode)) { seterr(err, errlen, "can't open folder %s", dir); return -1; }
     scan_dir(dir, "", 0, skip, rows, &n, &cap);
     if (n == 0) { seterr(err, errlen, "no WAV files in %s", dir); free(*rows); *rows = NULL; return -1; }
     qsort(*rows, (size_t)n, sizeof **rows, cmp_row);
@@ -600,7 +600,7 @@ static int write_header(FILE *f, const outfmt *of, const wavin *src, const char 
         if (!strcmp(c->id, "data") || !strcmp(c->id, "ds64") || !strcmp(c->id, "fmt ") || !strcmp(c->id, "bext") || !strcmp(c->id, "iXML")) continue;
         uint8_t *buf = malloc(c->size + 1);
         if (!buf) { ok = -1; break; }
-        if (fseeko(src->f, (off_t)c->off, SEEK_SET) || fread(buf, 1, c->size, src->f) != c->size) memset(buf, 0, c->size);
+        if (cp_fseek(src->f, c->off, SEEK_SET) || fread(buf, 1, c->size, src->f) != c->size) memset(buf, 0, c->size);
         buf[c->size] = 0;
         ok |= wr_chunk_hdr(f, c->id, (uint32_t)c->size) | wr(f, buf, c->size + (c->size & 1));
         free(buf);
@@ -922,8 +922,7 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
         for (int pi = 0; pi < np; pi++) if (dest[pi] >= 0) keep++;
         int rc = 0;
         if (keep > 0 && of.nch > 0) {
-            struct stat a1, a2;
-            if (stat(out, &a1) == 0 && stat(path, &a2) == 0 && a1.st_ino == a2.st_ino && a1.st_dev == a2.st_dev) {
+            if (cp__same_file(out, path)) {
                 seterr(err, errlen, "the output folder is the recorder folder; choose another%s", NULL); rc = -1;
             }
             FILE *f = rc ? NULL : fopen(out, "wb");

@@ -2,6 +2,7 @@
 #ifndef CP_INTERNAL_H
 #define CP_INTERNAL_H
 #include "cardpull.h"
+#include "cp_port.h"
 #include <stdio.h>
 
 enum { CP_KIND_DEVA = 0, CP_KIND_TRX = 1 };

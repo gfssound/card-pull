@@ -49,8 +49,8 @@ static int popcount24(uint32_t m) { int c = 0; for (int i = 0; i < 24; i++) c +=
 void cp__seterr(char *err, size_t n, const char *fmt, const char *a) {
     if (err && n) snprintf(err, n, fmt, a ? a : "");
 }
-static int file_exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
-static int dir_exists(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+static int file_exists(const char *p) { cp_stat_t st; return cp_stat(p, &st) == 0; }
+static int dir_exists(const char *p) { cp_stat_t st; return cp_stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
 
 /* ------------------------------------------------------------------ card */
 
@@ -58,7 +58,7 @@ static int dir_exists(const char *p) { struct stat st; return stat(p, &st) == 0 
 
 static int read_dir_record(cp_card *c, uint64_t rec, int copy, uint8_t *buf) {
     uint64_t off = (rec + (uint64_t)copy * DIR_COPY_SECT) * SECTOR;
-    if (fseeko(c->dirf, (off_t)off, SEEK_SET) != 0) return -1;
+    if (cp_fseek(c->dirf, off, SEEK_SET) != 0) return -1;
     return fread(buf, 1, SECTOR, c->dirf) == SECTOR ? 0 : -1;
 }
 
@@ -155,8 +155,8 @@ cp_card *cp_card_open(const char *path, char *err, size_t errlen) {
     /* Wrapper files. */
     for (int i = 0; i < 1100; i++) {
         snprintf(p, sizeof p, "%s/ZBLK%04d.ZAX", c->zdir, i);
-        struct stat st;
-        if (stat(p, &st) != 0) break;
+        cp_stat_t st;
+        if (cp_stat(p, &st) != 0) break;
         if (i == 0) c->file_sectors = (uint64_t)st.st_size / SECTOR;
         c->nfiles = i + 1;
     }
@@ -224,7 +224,7 @@ int cp__read_audio(cp_card *c, uint64_t lba, int n, uint8_t *buf) {
         if (!c->af) return -2;
     }
     uint64_t off = (rel % c->file_sectors) * SECTOR;
-    if (fseeko(c->af, (off_t)off, SEEK_SET) != 0) return -1;
+    if (cp_fseek(c->af, off, SEEK_SET) != 0) return -1;
     size_t got = fread(buf, 1, (size_t)n * SECTOR, c->af);
     return (int)(got / SECTOR);
 }
@@ -524,9 +524,34 @@ static void pack_samples(const int32_t *src, int src_stride, size_t n, uint8_t *
 
 int cp__mkdir_p(const char *path) {
     char tmp[1100]; snprintf(tmp, sizeof tmp, "%s", path);
-    for (char *p = tmp + 1; *p; p++) if (*p == '/') { *p = 0; mkdir(tmp, 0755); *p = '/'; }
-    return (mkdir(tmp, 0755) == 0 || errno == EEXIST) ? 0 : -1;
+    for (char *p = tmp + 1; *p; p++)
+        if (CP_IS_SEP(*p) && p[-1] != ':') { char s = *p; *p = 0; cp_mkdir(tmp); *p = s; }   /* skip "C:" */
+    return (cp_mkdir(tmp) == 0 || errno == EEXIST) ? 0 : -1;
 }
+
+int cp__same_file(const char *a, const char *b) {
+#ifdef _WIN32
+    char fa[1100], fb[1100];
+    if (!_fullpath(fa, a, sizeof fa) || !_fullpath(fb, b, sizeof fb)) return 0;
+    for (char *p = fa; *p; p++) if (*p == '/') *p = '\\';
+    for (char *p = fb; *p; p++) if (*p == '/') *p = '\\';
+    cp_stat_t s1, s2;
+    return _stricmp(fa, fb) == 0 && cp_stat(a, &s1) == 0 && cp_stat(b, &s2) == 0;
+#else
+    struct stat s1, s2;
+    return stat(a, &s1) == 0 && stat(b, &s2) == 0 && s1.st_ino == s2.st_ino && s1.st_dev == s2.st_dev;
+#endif
+}
+
+#ifdef _WIN32
+void *cp__memmem(const void *h, size_t hl, const void *n, size_t nl) {
+    if (nl == 0) return (void *)h;
+    if (hl < nl) return NULL;
+    const char *p = h, *q = n;
+    for (size_t i = 0; i + nl <= hl; i++) if (p[i] == q[0] && !memcmp(p + i, q, nl)) return (void *)(p + i);
+    return NULL;
+}
+#endif
 
 /* ---------------------------------------------------------- timecode */
 

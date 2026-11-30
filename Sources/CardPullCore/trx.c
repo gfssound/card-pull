@@ -121,7 +121,7 @@ static void parse_dir(trx_dir *d, const uint8_t *src) {
 }
 
 static int read_zdir(cp_card *c, int64_t rec, uint8_t *buf) {
-    if (rec < 0 || fseeko(c->dirf, (off_t)(rec * SECTOR), SEEK_SET) != 0) return -1;
+    if (rec < 0 || cp_fseek(c->dirf, rec * SECTOR, SEEK_SET) != 0) return -1;
     return fread(buf, 1, SECTOR, c->dirf) == SECTOR ? 0 : -1;
 }
 
@@ -784,7 +784,7 @@ static int trx_close(trx_out *w, const cp_take *t, const cp_options *o, int nch,
     if (!w->f) return 0;
     trx_hdr h = { nch, o->bits, w->frames, (w->tc + w->skip) * rate / t->sample_rate, rate };
     trx_make_header(hdr, t, o, &h);
-    int ok = fseeko(w->f, 0, SEEK_SET) == 0 && fwrite(hdr, 1, TRX_HDR, w->f) == TRX_HDR;
+    int ok = cp_fseek(w->f, 0, SEEK_SET) == 0 && fwrite(hdr, 1, TRX_HDR, w->f) == TRX_HDR;
     ok = (fclose(w->f) == 0) && ok;
     w->f = NULL;
     return ok ? 0 : -1;
@@ -876,8 +876,8 @@ int cp__trx_convert(cp_card *c, const cp_take *t, const cp_options *o,
         char name[256], path[1400];
         trx_fname(name, sizeof name, &tt, tc32, ub, cp__ext(o));
         snprintf(path, sizeof path, "%s/%s", dir, name);
-        struct stat stt;
-        if (o->skip_existing && stat(path, &stt) == 0) return 0;
+        cp_stat_t stt;
+        if (o->skip_existing && cp_stat(path, &stt) == 0) return 0;
     }
 
     uint8_t *hdr = calloc(1, TRX_HDR);
