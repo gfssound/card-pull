@@ -1,0 +1,83 @@
+/* Card Pull for Windows and Linux: a small local web server around the CardPull core.
+   The window is the app's own page, opened in an Edge/Chrome "app" window (or the
+   default browser) on http://127.0.0.1:<port>/?t=<token>. Every API call must carry
+   the token, and the server only listens on the loopback address. */
+#ifndef CP_DESKTOP_H
+#define CP_DESKTOP_H
+#include <stddef.h>
+#include <stdint.h>
+#include <stdarg.h>
+
+#define CARD_PULL_VERSION "1.0"
+
+/* ---------------------------------------------------------------- buffer */
+typedef struct { char *p; size_t n, cap; } buf;
+void buf_add(buf *b, const void *s, size_t n);
+void buf_str(buf *b, const char *s);
+void buf_fmt(buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void buf_free(buf *b);
+/* JSON pieces */
+void js_str(buf *b, const char *s);                 /* quoted + escaped */
+void js_key(buf *b, const char *k);                 /* "k": (adds a leading comma when needed) */
+void js_kstr(buf *b, const char *k, const char *v);
+void js_kint(buf *b, const char *k, long long v);
+void js_knum(buf *b, const char *k, double v);
+void js_kbool(buf *b, const char *k, int v);
+void js_open(buf *b, char c);                       /* '{' or '[' */
+void js_close(buf *b, char c);
+void js_comma(buf *b);                              /* before an array element */
+
+/* --------------------------------------------------------------- request */
+typedef struct {
+    char method[8];
+    char path[256];
+    char *query;            /* raw query string (decoded by req_param) */
+    char *body; size_t body_len;
+    char token[80];         /* X-Card-Pull-Token header */
+    char host[128];
+} request;
+/* Value of a form/query field (first match), decoded; NULL if missing. Returned
+   strings live until the request is finished. */
+const char *req_param(request *r, const char *name);
+/* All values of a repeated field. Returns count; values valid until request end. */
+int req_params(request *r, const char *name, const char **out, int max);
+int req_int(request *r, const char *name, int def);
+double req_num(request *r, const char *name, double def);
+
+typedef struct {
+    int status;
+    const char *type;
+    buf body;
+} response;
+void resp_json(response *s, buf *b);   /* takes ownership of b */
+void resp_error(response *s, int status, const char *msg);
+
+/* ---------------------------------------------------------------- server */
+int  server_start(int *port);                         /* binds 127.0.0.1:<random> */
+void server_loop(void (*handler)(request *, response *), int (*idle)(void));
+
+/* -------------------------------------------------------------- platform */
+uint64_t now_ms(void);
+void     sleep_ms(int ms);
+void     random_token(char *dst, size_t n);
+void     config_dir(char *dst, size_t n);             /* created if missing */
+void     home_dir(char *dst, size_t n);
+void     open_app_window(const char *url);
+void     reveal_in_file_manager(const char *path);
+/* Places to look for cards / start browsing: drive letters on Windows; /, home,
+   /media/<user>, /run/media/<user>, /mnt on Linux; /Volumes on macOS. */
+int      list_roots(char roots[][512], const char *labels[], int max);
+int      card_search_roots(char roots[][512], int max);
+void     path_normalize(char *p);                     /* '\' → '/' on Windows; trims trailing '/' */
+
+typedef void *(*thread_fn)(void *);
+int      thread_start(thread_fn fn, void *arg);
+typedef struct cp_mutex_s cp_mutex;
+cp_mutex *mutex_new(void);
+void     mutex_lock(cp_mutex *m);
+void     mutex_unlock(cp_mutex *m);
+
+/* ------------------------------------------------------------------- UI */
+extern const char  ui_html[];
+extern const size_t ui_html_len;
+#endif

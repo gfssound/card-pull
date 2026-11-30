@@ -1,0 +1,108 @@
+# Builds Card Pull for Windows, Linux and macOS on every push to main and publishes
+# the downloads on the repository's Releases page under "Latest build".
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04          # older glibc, so the AppImage runs on more distributions
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          make cardpull
+          make desktop
+      - name: Package AppImage
+        run: |
+          set -e
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          cp build/card-pull cardpull AppDir/usr/bin/
+          cp Resources/linux/card-pull.desktop AppDir/ && cp Resources/linux/card-pull.desktop AppDir/usr/share/applications/
+          cp Resources/linux/card-pull.png AppDir/ && cp Resources/linux/card-pull.png AppDir/usr/share/icons/hicolor/256x256/apps/
+          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nif [ "$1" = "--cli" ]; then shift; exec "$HERE/usr/bin/cardpull" "$@"; fi\nexec "$HERE/usr/bin/card-pull" "$@"\n' > AppDir/AppRun
+          chmod +x AppDir/AppRun
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          mkdir -p dist
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool AppDir dist/Card-Pull-Linux-x86_64.AppImage
+          tar -czf dist/Card-Pull-Linux-x86_64.tar.gz -C build card-pull -C .. cardpull
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: dist/* }
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            make
+            python
+      - name: Build
+        run: |
+          make desktop
+          make cardpull CFLAGS="-O2 -Wall -std=gnu11" FRAMEWORKS="-static"
+      - name: Package
+        run: |
+          set -e
+          mkdir -p "dist/Card Pull"
+          cp build/CardPull.exe cardpull.exe "dist/Card Pull/"
+          cp Sources/LAME/COPYING "dist/Card Pull/LAME-LICENSE.txt"
+          printf 'Card Pull for Windows\r\n\r\nDouble-click CardPull.exe. It opens in its own window (Microsoft Edge app window).\r\nCards are opened read-only. cardpull.exe is the command-line tool.\r\n' > "dist/Card Pull/Read Me.txt"
+          cd dist && powershell -NoProfile -Command "Compress-Archive -Path 'Card Pull' -DestinationPath 'Card-Pull-Windows-x64.zip'"
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/*.zip }
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: ./build_app.sh universal > build-log.txt 2>&1 || { tail -60 build-log.txt; exit 1; }
+      - name: Package
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent "build/Card Pull.app" dist/Card-Pull-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: macos, path: dist/*.zip }
+
+  release:
+    needs: [linux, windows, macos]
+    if: always() && github.ref == 'refs/heads/main' && (needs.linux.result == 'success' || needs.windows.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dl }
+      - name: Publish "Latest build"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          set -e
+          files=$(find dl -type f)
+          gh release delete latest --cleanup-tag -y 2>/dev/null || true
+          gh release create latest $files --target "$GITHUB_SHA" --prerelease \
+            --title "Card Pull — latest build" \
+            --notes "Built from ${GITHUB_SHA::7}: $(printf '%s' "$MSG" | head -1)
+
+          • Windows: unzip Card-Pull-Windows-x64.zip and run CardPull.exe
+          • Linux: chmod +x Card-Pull-Linux-x86_64.AppImage and run it (Card-Pull-Linux-x86_64.tar.gz has the plain binaries)
+          • macOS: unzip Card-Pull-macOS.zip and move Card Pull to Applications (right-click → Open the first time)"

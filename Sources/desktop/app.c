@@ -1,0 +1,741 @@
+/* Card Pull for Windows and Linux: application state and the JSON API used by ui.html. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <ctype.h>
+#include <math.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include "desktop.h"
+#include "cardpull.h"
+
+#define MAX_CARDS 64
+#define LOG_MAX   4000
+
+typedef struct { int id; cp_card *c; char path[1024]; char label[64]; int tx; } card_t;
+
+static card_t   g_cards[MAX_CARDS];
+static int      g_ncards, g_next_id = 1, g_cards_version = 1;
+static cp_mutex *g_lock;
+static char     g_token[64];
+static int      g_port;
+static uint64_t g_last_request, g_quit_at;
+static char     g_cfg[1024];
+
+/* job state (guarded by g_lock) */
+static struct {
+    int running, cancel;
+    char phase[32];
+    double base, share, progress;
+    uint64_t phase_started;
+    char label[160];
+} g_job;
+
+/* log ring */
+static char    *g_log[LOG_MAX];
+static long     g_log_seq;                /* sequence number of the newest line */
+
+/* conform reports produced this session, for the Sync tab */
+static char     g_reports[256][1024];
+static int      g_nreports;
+
+/* last sync excerpt */
+static cp_sync_view g_sv;
+static int      g_sv_ok;
+
+/* ================================================================= log */
+
+static void app_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void app_log(const char *fmt, ...) {
+    char msg[2048]; va_list ap; va_start(ap, fmt); vsnprintf(msg, sizeof msg, fmt, ap); va_end(ap);
+    time_t t = time(NULL); struct tm *tm = localtime(&t);
+    char line[2100]; snprintf(line, sizeof line, "%02d:%02d:%02d  %s", tm ? tm->tm_hour : 0, tm ? tm->tm_min : 0, tm ? tm->tm_sec : 0, msg);
+    mutex_lock(g_lock);
+    g_log_seq++;
+    int slot = (int)(g_log_seq % LOG_MAX);
+    free(g_log[slot]); g_log[slot] = strdup(line);
+    mutex_unlock(g_lock);
+}
+
+/* =============================================================== cards */
+
+static card_t *card_by_id(int id) { for (int i = 0; i < g_ncards; i++) if (g_cards[i].id == id) return &g_cards[i]; return NULL; }
+
+static int file_exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
+static int dir_exists(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+
+/* Opens a card if it isn't open yet. Returns 1 added, 0 already open, -1 error. */
+static int add_card(const char *path_in, int quiet) {
+    char path[1024]; snprintf(path, sizeof path, "%s", path_in); path_normalize(path);
+    for (int i = 0; i < g_ncards; i++) if (!strcmp(g_cards[i].path, path)) return 0;
+    if (g_ncards >= MAX_CARDS) { app_log("Too many cards open"); return -1; }
+    char err[512] = "";
+    cp_card *c = cp_card_open(path, err, sizeof err);
+    if (!c) { if (!quiet) app_log("Couldn't open %s: %s", path, err); return -1; }
+    mutex_lock(g_lock);
+    card_t *k = &g_cards[g_ncards++];
+    memset(k, 0, sizeof *k);
+    k->id = g_next_id++; k->c = c; snprintf(k->path, sizeof k->path, "%s", path);
+    snprintf(k->label, sizeof k->label, "%s", cp_card_label(c));
+    k->tx = cp_card_is_transmitter(c);
+    g_cards_version++;
+    mutex_unlock(g_lock);
+    app_log("Opened %s card %s (%d takes): %s", k->tx ? "transmitter" : "recorder", k->label, cp_card_take_count(c), path);
+    return 1;
+}
+
+static void remove_card(int id) {
+    mutex_lock(g_lock);
+    for (int i = 0; i < g_ncards; i++) if (id == 0 || g_cards[i].id == id) {
+        cp_card_close(g_cards[i].c);
+        memmove(&g_cards[i], &g_cards[i + 1], sizeof g_cards[0] * (size_t)(g_ncards - i - 1));
+        g_ncards--; i--;
+    }
+    g_cards_version++;
+    mutex_unlock(g_lock);
+}
+
+/* A recorder's mirror card: Broadcast WAV files with Zaxcom metadata, a couple of folders deep. */
+static int looks_zaxcom(const char *path) {
+    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    static char b[65536]; size_t n = fread(b, 1, sizeof b, f); fclose(f);
+    for (size_t i = 0; i + 7 <= n; i++)
+        if ((b[i] == 'd' && !memcmp(b + i, "dUBITS=", 7)) || (b[i] == 'Z' && i + 6 <= n && !memcmp(b + i, "Zaxcom", 6))) return 1;
+    return 0;
+}
+static int mirror_scan(const char *dir, int depth, int *checked) {
+    DIR *d = opendir(dir); if (!d) return 0;
+    struct dirent *e; int found = 0;
+    while (!found && (e = readdir(d)) && *checked < 20) {
+        if (e->d_name[0] == '.') continue;
+        char p[1100]; snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        size_t l = strlen(e->d_name);
+        if (dir_exists(p)) {
+            if (depth < 2 && !(l > 10 && !strcmp(e->d_name + l - 10, "_Conformed"))) found = mirror_scan(p, depth + 1, checked);
+        } else if (l > 4 && !strcasecmp(e->d_name + l - 4, ".wav")) {
+            (*checked)++;
+            if (looks_zaxcom(p)) found = 1;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+static void find_cards(buf *out) {
+    char roots[64][512]; int n = card_search_roots(roots, 64);
+    int added = 0; char mirrors[8][512]; int nm = 0;
+#ifdef _WIN32
+    const char *sys = getenv("SystemDrive");
+#endif
+    for (int i = 0; i < n; i++) {
+        char p[1100]; int here = 0;
+        snprintf(p, sizeof p, "%s/ZFILES/ZDIR.ZZZ", roots[i]);
+        char q[1100]; snprintf(q, sizeof q, "%s/ZDIR.ZZZ", roots[i]);
+        if (file_exists(p) || file_exists(q)) { if (add_card(roots[i], 0) == 1) added++; continue; }
+        DIR *d = opendir(roots[i]);
+        if (d) {
+            struct dirent *e;
+            while ((e = readdir(d))) {
+                if (e->d_name[0] == '.') continue;
+                char sub[1100]; snprintf(sub, sizeof sub, "%s/%s/ZDIR.ZZZ", roots[i], e->d_name);
+                if (file_exists(sub)) {
+                    char cp[1100]; snprintf(cp, sizeof cp, "%s/%s", roots[i], e->d_name);
+                    here++; if (add_card(cp, 0) == 1) added++;
+                }
+            }
+            closedir(d);
+        }
+#ifdef _WIN32
+        if (sys && !strncasecmp(roots[i], sys, 2)) continue;    /* don't wade through C:\ */
+#endif
+        int checked = 0;
+        if (!here && nm < 8 && mirror_scan(roots[i], 0, &checked)) snprintf(mirrors[nm++], 512, "%s", roots[i]);
+    }
+    if (!added && !nm) app_log("No Zaxcom cards found");
+    js_open(out, '{'); js_kint(out, "added", added);
+    js_key(out, "mirrors"); js_open(out, '[');
+    for (int i = 0; i < nm; i++) { js_comma(out); js_str(out, mirrors[i]); }
+    js_close(out, ']'); js_close(out, '}');
+}
+
+/* ========================================================== takes JSON */
+
+static void tc_string(char *dst, uint64_t samples, uint32_t rate, int fps) { cp_timecode_string(dst, samples, rate, fps, ':'); }
+
+static void takes_json(buf *b) {
+    js_open(b, '{');
+    js_kint(b, "version", g_cards_version);
+    js_key(b, "cards"); js_open(b, '[');
+    for (int i = 0; i < g_ncards; i++) {
+        card_t *k = &g_cards[i];
+        js_comma(b); js_open(b, '{');
+        js_kint(b, "id", k->id); js_kstr(b, "path", k->path); js_kstr(b, "label", k->label); js_kbool(b, "tx", k->tx);
+        js_knum(b, "capacity", (double)cp_card_capacity_bytes(k->c));
+        js_close(b, '}');
+    }
+    js_close(b, ']');
+    js_key(b, "takes"); js_open(b, '[');
+    for (int i = 0; i < g_ncards; i++) {
+        card_t *k = &g_cards[i];
+        int n = cp_card_take_count(k->c);
+        for (int j = 0; j < n; j++) {
+            const cp_take *t = cp_card_take(k->c, j);
+            char tc[32], etc[32] = "";
+            tc_string(tc, t->tc_samples, t->sample_rate, t->fps_index);
+            double pull = (t->fps_index == 0 || t->fps_index == 3) ? 1.001 : 1.0;
+            uint64_t day = (uint64_t)t->sample_rate * 86400u;
+            if (day) tc_string(etc, (t->tc_samples + (uint64_t)llround((double)t->samples / pull)) % day, t->sample_rate, t->fps_index);
+            js_comma(b); js_open(b, '{');
+            js_kint(b, "card", k->id); js_kint(b, "index", j);
+            js_kint(b, "folder", t->folder); js_kstr(b, "folderName", t->folder_name); js_kint(b, "slot", t->slot);
+            js_kstr(b, "scene", t->scene); js_kstr(b, "take", t->take); js_kstr(b, "note", t->note);
+            js_kint(b, "rate", t->sample_rate); js_kint(b, "tracks", t->ntracks); js_kint(b, "mask", t->track_mask);
+            js_key(b, "names"); js_open(b, '[');
+            for (int s = 0; s < CP_MAX_TRACKS; s++) if ((t->track_mask >> s) & 1) {
+                char nm[48]; const char *x = cp_take_track_name(t, s);
+                if (x && *x) snprintf(nm, sizeof nm, "%d:%s", s + 1, x); else snprintf(nm, sizeof nm, "%d", s + 1);
+                js_comma(b); js_str(b, nm);
+            }
+            js_close(b, ']');
+            js_kstr(b, "tc", tc); js_kstr(b, "tcEnd", etc); js_kstr(b, "fps", cp_fps_label(t->fps_index));
+            js_knum(b, "seconds", t->sample_rate ? (double)t->samples / t->sample_rate : 0);
+            js_knum(b, "bytes", (double)t->size_lba * 512.0);
+            js_kbool(b, "tx", t->source == CP_SOURCE_TRANSMITTER);
+            js_kstr(b, "unit", t->source == CP_SOURCE_TRANSMITTER ? k->label : "");
+            char ub[16]; snprintf(ub, sizeof ub, "%08X", t->userbits); js_kstr(b, "ub", ub);
+            js_knum(b, "startSec", t->sample_rate ? (double)t->tc_samples / t->sample_rate * pull : 0);
+            js_kbool(b, "recovered", t->trx_recovered);
+            js_close(b, '}');
+        }
+    }
+    js_close(b, ']');
+    js_close(b, '}');
+}
+
+/* ================================================================= jobs */
+
+static void job_begin_phase(const char *name, double base, double share) {
+    mutex_lock(g_lock);
+    snprintf(g_job.phase, sizeof g_job.phase, "%s", name);
+    g_job.base = base; g_job.share = share; g_job.phase_started = now_ms();
+    mutex_unlock(g_lock);
+}
+
+typedef struct { double base, span; char label[160]; } prog_ctx;
+static int on_progress(void *ctx, uint64_t done, uint64_t total, const char *what) {
+    (void)what;
+    prog_ctx *p = ctx;
+    mutex_lock(g_lock);
+    g_job.progress = p->base + p->span * (total ? (double)done / (double)total : 1.0);
+    snprintf(g_job.label, sizeof g_job.label, "%s", p->label);
+    int cancel = g_job.cancel;
+    mutex_unlock(g_lock);
+    return cancel;
+}
+
+typedef struct { int card, index; } take_ref;
+
+typedef struct {
+    cp_options o;
+    char out[1024], from[32], to[32];
+    int report;
+} conv_opts;
+
+static int valid_tc(const char *s) {
+    if (!s || !*s) return 1;
+    int v[4], n = 0; const char *p = s;
+    while (*p && n < 4) {
+        if (!isdigit((unsigned char)*p)) return 0;
+        v[n++] = (int)strtol(p, (char **)&p, 10);
+        if (*p == ':' || *p == ';' || *p == '.') p++;
+        else if (*p) return 0;
+    }
+    return n == 4 && !*p && v[0] < 24 && v[1] < 60 && v[2] < 60 && v[3] < 31;
+}
+
+static void read_conv_opts(request *r, conv_opts *c, int for_conform) {
+    memset(c, 0, sizeof *c);
+    cp_options_default(&c->o);
+    const char *s;
+    snprintf(c->out, sizeof c->out, "%s", (s = req_param(r, "out")) ? s : "");
+    path_normalize(c->out);
+    c->o.out_dir = c->out;
+    s = req_param(r, "layout");
+    c->o.layout = s && !strcmp(s, "mono") && !for_conform ? CP_MONO : CP_POLY;
+    c->o.rf64 = s && !strcmp(s, "rf64") ? 1 : 0;
+    c->o.bits = req_int(r, "bits", 24);
+    unsigned m = (unsigned)req_num(r, "tracks", 0xFFFFFF) & 0xFFFFFFu;
+    c->o.track_select = m == 0xFFFFFF ? 0 : m;
+    c->o.scene_take_names = req_int(r, "sceneNames", 0);
+    s = req_param(r, "tcmode");
+    c->o.pullup = s && !strcmp(s, "pullup"); c->o.pulldown = s && !strcmp(s, "pulldown");
+    c->o.tc_offset_ms = req_int(r, "tcOffset", 0);
+    c->o.force48k = req_int(r, "force48k", 0);
+    c->o.skip_existing = req_int(r, "skip", 0);
+    c->o.out_rate = (uint32_t)req_int(r, "rate", 0);
+    s = req_param(r, "maxBytes"); c->o.max_file_bytes = s ? strtoull(s, NULL, 10) : 0;
+    snprintf(c->from, sizeof c->from, "%s", (s = req_param(r, "from")) ? s : "");
+    snprintf(c->to, sizeof c->to, "%s", (s = req_param(r, "to")) ? s : "");
+    c->o.tc_start = c->from[0] ? c->from : NULL;
+    c->o.tc_end = c->to[0] ? c->to : NULL;
+    s = req_param(r, "format");
+    c->o.format = for_conform ? CP_FORMAT_WAV : (s && !strcmp(s, "mp3") ? CP_FORMAT_MP3 : s && !strcmp(s, "aac") ? CP_FORMAT_AAC : CP_FORMAT_WAV);
+    c->o.bitrate_kbps = req_int(r, "bitrate", 256);
+    c->report = for_conform ? 1 : req_int(r, "report", 1);
+}
+
+/* Converts takes; returns files written. Writes one sound report per folder converted and
+   lists their paths in reports (if given). */
+static int convert_refs(take_ref *refs, int n, conv_opts *co, double base, double span, char (*reports)[1024], int *nreports, int *failed) {
+    double total = 0, done = 0;
+    for (int i = 0; i < n; i++) {
+        card_t *k = card_by_id(refs[i].card);
+        const cp_take *t = k ? cp_card_take(k->c, refs[i].index) : NULL;
+        total += t ? fmax((double)t->size_lba, 1) : 1;
+    }
+    int files = 0;
+    int *ok = calloc((size_t)n + 1, sizeof *ok);
+    for (int i = 0; i < n; i++) {
+        mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
+        if (cancel) break;
+        card_t *k = card_by_id(refs[i].card);
+        const cp_take *t = k ? cp_card_take(k->c, refs[i].index) : NULL;
+        if (!t) continue;
+        double sz = fmax((double)t->size_lba, 1);
+        prog_ctx p; p.base = base + span * done / total; p.span = span * sz / total;
+        snprintf(p.label, sizeof p.label, "%s/%03d", t->folder_name, t->slot);
+        char err[512] = "";
+        int r = cp_convert_take(k->c, t, &co->o, on_progress, &p, err, sizeof err);
+        if (r < 0) { if (failed) (*failed)++; app_log("%s: %s", p.label, err); }
+        else if (r == 0) { app_log("%s: skipped (outside timecode range, no tracks selected, or files exist)", p.label); ok[i] = 1; }
+        else { files += r; app_log("%s: %d file(s)", p.label, r); ok[i] = 1; }
+        done += sz;
+    }
+    if (co->report) {
+        for (int i = 0; i < n; i++) {
+            if (!ok[i]) continue;
+            card_t *k = card_by_id(refs[i].card);
+            const cp_take *t = cp_card_take(k->c, refs[i].index);
+            int folder = t->folder, idx[4096], m = 0, dup = 0;
+            for (int j = 0; j < i; j++) if (ok[j] && refs[j].card == refs[i].card && cp_card_take(k->c, refs[j].index)->folder == folder) dup = 1;
+            if (dup) continue;
+            for (int j = i; j < n && m < 4096; j++)
+                if (ok[j] && refs[j].card == refs[i].card && cp_card_take(k->c, refs[j].index)->folder == folder) idx[m++] = refs[j].index;
+            if (cp_write_sound_report(k->c, folder, idx, m, &co->o, "Card Pull V" CARD_PULL_VERSION) == 0 && reports && nreports && *nreports < 256)
+                snprintf(reports[(*nreports)++], 1024, "%s/%s/SoundReport_%s.csv", co->out, t->folder_name, t->folder_name);
+        }
+    }
+    free(ok);
+    return files;
+}
+
+typedef struct {
+    int kind;                 /* 0 convert, 1 conform */
+    take_ref *refs; int nrefs;
+    conv_opts co;
+    /* conform */
+    cp_conform_options cf;
+    char report[1024], recdir[1024], replace[128], day[16];
+} job_t;
+
+static void conform_log(void *ctx, const char *line) { (void)ctx; app_log("%s", line); }
+
+static void *job_main(void *arg) {
+    job_t *j = arg;
+    if (j->kind == 0) {
+        int failed = 0;
+        int files = convert_refs(j->refs, j->nrefs, &j->co, 0, 1, NULL, NULL, &failed);
+        mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
+        app_log(cancel ? "Stopped. %d file(s) written." : "Done: %d file(s) written, %d failed.", files, failed);
+    } else {
+        static char reports[256][1024]; int nrep = 0;
+        int merge = j->cf.mode == CP_CONFORM_MERGE_TX;
+        const char *phase = merge ? "Merging" : "Conforming";
+        if (!merge && !j->recdir[0] && !j->report[0]) {
+            app_log("Converting %d recorder take(s) first", j->nrefs);
+            convert_refs(j->refs, j->nrefs, &j->co, 0, 0.5, reports, &nrep, NULL);
+            job_begin_phase(phase, 0.5, 0.5);
+        }
+        cp_card *tx[16]; int ntx = 0;
+        for (int i = 0; i < g_ncards && ntx < 16; i++) if (g_cards[i].tx) tx[ntx++] = g_cards[i].c;
+        typedef struct { char csv[1024], rec[1024], out[1100]; } cjob;
+        cjob *jobs = calloc(256, sizeof *jobs); int nj = 0;
+        if (merge) {
+            snprintf(jobs[0].out, sizeof jobs[0].out, "%s/%s%s", j->co.out, j->day[0] ? "Merged_" : "Merged", j->day);
+            nj = 1;
+        } else if (j->recdir[0]) {
+            const char *base = strrchr(j->recdir, '/'); base = base && base[1] ? base + 1 : j->recdir;
+            char clean[256]; snprintf(clean, sizeof clean, "%s", base);
+            for (char *c = clean; *c; c++) if (*c == ':') *c = '_';          /* "E:" on Windows */
+            snprintf(jobs[0].rec, sizeof jobs[0].rec, "%s", j->recdir);
+            snprintf(jobs[0].out, sizeof jobs[0].out, "%s/%s_Conformed", j->co.out, clean);
+            nj = 1;
+        } else {
+            if (j->report[0]) { snprintf(reports[0], 1024, "%s", j->report); nrep = 1; }
+            for (int i = 0; i < nrep; i++) {
+                snprintf(jobs[nj].csv, sizeof jobs[nj].csv, "%s", reports[i]);
+                char d[1024]; snprintf(d, sizeof d, "%s", reports[i]);
+                char *sl = strrchr(d, '/'); if (sl) *sl = 0;
+                snprintf(jobs[nj].out, sizeof jobs[nj].out, "%s_Conformed", d);
+                nj++;
+            }
+        }
+        double base = (!merge && !j->recdir[0] && !j->report[0]) ? 0.5 : 0.0;
+        int written = 0;
+        for (int i = 0; i < nj; i++) {
+            mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
+            if (cancel) break;
+            cp_conform_options o = j->cf;
+            o.report_csv = jobs[i].csv[0] ? jobs[i].csv : NULL;
+            o.recorder_dir = jobs[i].rec[0] ? jobs[i].rec : NULL;
+            o.out_dir = jobs[i].out;
+            o.log = conform_log; o.log_ctx = NULL;
+            prog_ctx p; p.base = base + (1 - base) * i / nj; p.span = (1 - base) / nj; p.label[0] = 0;
+            char err[512] = "";
+            int r = cp_conform(tx, ntx, &o, on_progress, &p, err, sizeof err);
+            if (r < 0) app_log("Conform failed: %s", err);
+            else {
+                written += r;
+                app_log("%d file(s) written to %s", r, jobs[i].out);
+                if (r > 0 && !merge) {
+                    mutex_lock(g_lock);
+                    if (g_nreports < 256) snprintf(g_reports[g_nreports++], 1024, "%s/ConformReport.csv", jobs[i].out);
+                    mutex_unlock(g_lock);
+                }
+            }
+        }
+        if (!nj) app_log("Nothing to conform: no sound report was written.");
+        mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
+        app_log(cancel ? "Stopped." : "Conform done: %d file(s), see ConformReport.csv", written);
+        free(jobs);
+    }
+    free(j->refs); free(j);
+    mutex_lock(g_lock); g_job.running = 0; g_job.progress = 1; g_job.label[0] = 0; mutex_unlock(g_lock);
+    return NULL;
+}
+
+static int start_job(job_t *j, const char *phase) {
+    mutex_lock(g_lock);
+    if (g_job.running) { mutex_unlock(g_lock); return -1; }
+    memset(&g_job, 0, sizeof g_job);
+    g_job.running = 1;
+    snprintf(g_job.phase, sizeof g_job.phase, "%s", phase);
+    g_job.share = 1; g_job.phase_started = now_ms();
+    mutex_unlock(g_lock);
+    if (thread_start(job_main, j)) { mutex_lock(g_lock); g_job.running = 0; mutex_unlock(g_lock); return -1; }
+    return 0;
+}
+
+static int read_refs(request *r, take_ref **out) {
+    static const char *vals[20000];
+    int n = req_params(r, "take", vals, 20000);
+    take_ref *refs = calloc((size_t)n + 1, sizeof *refs);
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        int c, x;
+        if (sscanf(vals[i], "%d:%d", &c, &x) == 2 && card_by_id(c)) { refs[m].card = c; refs[m].index = x; m++; }
+    }
+    *out = refs;
+    return m;
+}
+
+/* ============================================================= settings */
+
+static void settings_path(char *dst, size_t n) { snprintf(dst, n, "%s/settings.json", g_cfg); }
+
+static char *read_file(const char *path, size_t max, size_t *len) {
+    FILE *f = fopen(path, "rb"); if (!f) return NULL;
+    char *p = malloc(max + 1); size_t n = p ? fread(p, 1, max, f) : 0; fclose(f);
+    if (!p) return NULL;
+    p[n] = 0; if (len) *len = n;
+    return p;
+}
+
+/* ============================================================== handler */
+
+static void api_status(request *r, response *s) {
+    long since = (long)req_num(r, "since", 0);
+    int rsince = req_int(r, "reports", 0);
+    buf b = {0};
+    mutex_lock(g_lock);
+    js_open(&b, '{');
+    js_key(&b, "job"); js_open(&b, '{');
+    js_kbool(&b, "running", g_job.running); js_kstr(&b, "phase", g_job.phase);
+    double frac = g_job.share > 0 ? (g_job.progress - g_job.base) / g_job.share : g_job.progress;
+    if (frac < 0) frac = 0;
+    if (frac > 1) frac = 1;
+    js_knum(&b, "progress", g_job.progress); js_knum(&b, "phaseFraction", frac);
+    js_kint(&b, "phaseElapsedMs", (long long)(now_ms() - g_job.phase_started));
+    js_kstr(&b, "label", g_job.label);
+    js_close(&b, '}');
+    js_kint(&b, "cardsVersion", g_cards_version);
+    long first = g_log_seq - LOG_MAX + 1; if (first < 1) first = 1;
+    if (since + 1 > first) first = since + 1;
+    js_kint(&b, "logSeq", g_log_seq);
+    js_key(&b, "log"); js_open(&b, '[');
+    for (long q = first; q <= g_log_seq; q++) { const char *l = g_log[q % LOG_MAX]; if (l) { js_comma(&b); js_str(&b, l); } }
+    js_close(&b, ']');
+    js_kint(&b, "reportsCount", g_nreports);
+    js_key(&b, "reports"); js_open(&b, '[');
+    for (int i = rsince; i < g_nreports; i++) { js_comma(&b); js_str(&b, g_reports[i]); }
+    js_close(&b, ']');
+    js_close(&b, '}');
+    mutex_unlock(g_lock);
+    resp_json(s, &b);
+}
+
+static void api_fs(request *r, response *s) {
+    const char *p = req_param(r, "path");
+    const char *ext = req_param(r, "ext");           /* show files with this extension too */
+    buf b = {0}; js_open(&b, '{');
+    char roots[40][512]; const char *labels[40];
+    int nr = list_roots(roots, labels, 40);
+    js_key(&b, "roots"); js_open(&b, '[');
+    for (int i = 0; i < nr; i++) { js_comma(&b); js_open(&b, '{'); js_kstr(&b, "path", roots[i]); js_kstr(&b, "label", labels[i]); js_close(&b, '}'); }
+    js_close(&b, ']');
+    char dir[1024];
+    if (p && *p) snprintf(dir, sizeof dir, "%s", p); else home_dir(dir, sizeof dir);
+    path_normalize(dir);
+    js_kstr(&b, "path", dir);
+    char parent[1024]; snprintf(parent, sizeof parent, "%s", dir);
+    char *sl = strrchr(parent, '/');
+    if (sl && sl[1]) { if (sl == parent) sl[1] = 0; else if (sl == parent + 2 && parent[1] == ':') sl[1] = 0; else *sl = 0; js_kstr(&b, "parent", parent); }
+    js_key(&b, "entries"); js_open(&b, '[');
+    DIR *d = opendir(dir);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            if (e->d_name[0] == '.' || e->d_name[0] == '$') continue;
+            char full[1100]; snprintf(full, sizeof full, "%s%s%s", dir, dir[strlen(dir) - 1] == '/' ? "" : "/", e->d_name);
+            int isd = dir_exists(full);
+            size_t l = strlen(e->d_name);
+            if (!isd) {
+                if (!ext || !*ext) continue;
+                size_t el = strlen(ext);
+                if (l <= el || strcasecmp(e->d_name + l - el, ext)) continue;
+            }
+            js_comma(&b); js_open(&b, '{'); js_kstr(&b, "name", e->d_name); js_kbool(&b, "dir", isd);
+            if (isd) {
+                char z1[1200], z2[1200];
+                snprintf(z1, sizeof z1, "%s/ZFILES/ZDIR.ZZZ", full); snprintf(z2, sizeof z2, "%s/ZDIR.ZZZ", full);
+                js_kbool(&b, "card", file_exists(z1) || file_exists(z2));
+            }
+            js_close(&b, '}');
+        }
+        closedir(d);
+    } else js_kstr(&b, "error", "can't open this folder");
+    js_close(&b, ']');
+    js_close(&b, '}');
+    resp_json(s, &b);
+}
+
+static void api_sync_load(request *r, response *s) {
+    mutex_lock(g_lock); int busy = g_job.running; mutex_unlock(g_lock);
+    if (busy) { resp_error(s, 409, "Card Pull is busy; the waveforms load when the current job finishes."); return; }
+    const char *rec = req_param(r, "rec"), *track = req_param(r, "track"), *conf = req_param(r, "conf"), *unit = req_param(r, "unit");
+    int take = req_int(r, "take", 0);
+    double center = req_num(r, "center", -1);
+    cp_card *tx = NULL;
+    for (int i = 0; i < g_ncards; i++) if (g_cards[i].tx && unit && !strcmp(g_cards[i].label, unit)) tx = g_cards[i].c;
+    char ct[96]; snprintf(ct, sizeof ct, "TX %s", unit ? unit : "");
+    if (g_sv_ok) { cp_sync_free(&g_sv); g_sv_ok = 0; }
+    char err[512] = "";
+    if (cp_sync_load(rec ? rec : "", track, conf ? conf : "", ct, tx, take, center, 2.0, &g_sv, err, sizeof err)) { resp_error(s, 400, err); return; }
+    g_sv_ok = 1;
+    buf b = {0}; js_open(&b, '{');
+    js_kint(&b, "rate", g_sv.rate); js_knum(&b, "onset", g_sv.onset_sec); js_knum(&b, "length", g_sv.length_sec);
+    js_kint(&b, "n", g_sv.n); js_kint(&b, "txMargin", g_sv.tx_margin);
+    js_kbool(&b, "hasTx", g_sv.tx != NULL); js_kbool(&b, "hasConf", g_sv.conf != NULL); js_kbool(&b, "cardLoaded", tx != NULL);
+    js_knum(&b, "peakMs", g_sv.peak_ms);
+    js_key(&b, "overview"); js_open(&b, '[');
+    for (int i = 0; i < 400; i++) { js_comma(&b); buf_fmt(&b, "%.3f", g_sv.overview[i]); }
+    js_close(&b, ']');
+    js_key(&b, "cc"); js_open(&b, '[');
+    for (int i = 0; g_sv.cc && i < g_sv.ncc; i++) { js_comma(&b); buf_fmt(&b, "%.4f", g_sv.cc[i]); }
+    js_close(&b, ']');
+    js_close(&b, '}');
+    resp_json(s, &b);
+}
+
+static void api_sync_pcm(request *r, response *s) {
+    const char *w = req_param(r, "which");
+    if (!g_sv_ok || !w) { resp_error(s, 404, "nothing loaded"); return; }
+    const float *p = NULL; size_t n = 0;
+    if (!strcmp(w, "rec")) { p = g_sv.rec; n = (size_t)g_sv.n; }
+    else if (!strcmp(w, "conf")) { p = g_sv.conf; n = (size_t)g_sv.n; }
+    else if (!strcmp(w, "tx")) { p = g_sv.tx; n = (size_t)g_sv.n + 2u * (size_t)g_sv.tx_margin; }
+    if (!p) { resp_error(s, 404, "not available"); return; }
+    buf_free(&s->body);
+    buf_add(&s->body, p, n * sizeof(float));      /* little-endian float32 on every supported platform */
+    s->status = 200; s->type = "application/octet-stream";
+}
+
+static void handler(request *r, response *s) {
+    g_last_request = now_ms(); g_quit_at = 0;
+    if (!strcmp(r->path, "/") || !strcmp(r->path, "/index.html")) {
+        const char *t = req_param(r, "t");
+        if (!t || strcmp(t, g_token)) { s->status = 403; s->type = "text/plain"; buf_str(&s->body, "Open Card Pull from its app icon."); return; }
+        s->status = 200; s->type = "text/html; charset=utf-8";
+        buf_add(&s->body, ui_html, ui_html_len);
+        return;
+    }
+    if (strncmp(r->path, "/api/", 5)) { resp_error(s, 404, "not found"); return; }
+    char h1[64], h2[64];
+    snprintf(h1, sizeof h1, "127.0.0.1:%d", g_port); snprintf(h2, sizeof h2, "localhost:%d", g_port);
+    if (strcmp(r->token, g_token) || (strcmp(r->host, h1) && strcmp(r->host, h2))) { resp_error(s, 403, "forbidden"); return; }
+    const char *path = r->path + 5;
+    int post = !strcmp(r->method, "POST");
+
+    if (!strcmp(path, "status")) { api_status(r, s); return; }
+    if (!strcmp(path, "state")) {
+        buf b = {0}; js_open(&b, '{');
+        js_kstr(&b, "version", CARD_PULL_VERSION);
+#ifdef _WIN32
+        js_kstr(&b, "platform", "windows");
+#elif defined(__APPLE__)
+        js_kstr(&b, "platform", "macos");
+#else
+        js_kstr(&b, "platform", "linux");
+#endif
+#ifdef __APPLE__
+        js_kbool(&b, "aac", 1);
+#else
+        js_kbool(&b, "aac", 0);
+#endif
+        char h[512], d[700]; home_dir(h, sizeof h);
+        snprintf(d, sizeof d, "%s/Desktop", h);
+        char out[800]; snprintf(out, sizeof out, "%s/Card Pull Output", dir_exists(d) ? d : h);
+        js_kstr(&b, "defaultOutput", out);
+        char sp[1100]; settings_path(sp, sizeof sp);
+        size_t len = 0; char *set = read_file(sp, 1 << 20, &len);
+        js_key(&b, "settings"); buf_str(&b, set && len && set[0] == '{' ? set : "{}");
+        free(set);
+        js_close(&b, '}');
+        resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "takes")) { buf b = {0}; mutex_lock(g_lock); takes_json(&b); mutex_unlock(g_lock); resp_json(s, &b); return; }
+    if (!post) { resp_error(s, 404, "unknown request"); return; }
+
+    if (!strcmp(path, "settings")) {
+        const char *j = req_param(r, "json");
+        if (!j || j[0] != '{') { resp_error(s, 400, "bad settings"); return; }
+        char sp[1100]; settings_path(sp, sizeof sp);
+        FILE *f = fopen(sp, "wb"); if (f) { fputs(j, f); fclose(f); }
+        buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
+    }
+    mutex_lock(g_lock); int busy = g_job.running; mutex_unlock(g_lock);
+    if (!strcmp(path, "cards/add")) {
+        if (busy) { resp_error(s, 409, "Wait for the current job to finish."); return; }
+        const char *p = req_param(r, "path");
+        int k = p ? add_card(p, 0) : -1;
+        buf b = {0}; js_open(&b, '{'); js_kint(&b, "result", k); js_close(&b, '}'); resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "cards/remove")) {
+        if (busy) { resp_error(s, 409, "Wait for the current job to finish."); return; }
+        remove_card(req_int(r, "id", -1));
+        buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "cards/find")) {
+        if (busy) { resp_error(s, 409, "Wait for the current job to finish."); return; }
+        buf b = {0}; find_cards(&b); resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "convert") || !strcmp(path, "conform")) {
+        if (busy) { resp_error(s, 409, "Card Pull is already working."); return; }
+        int conform = !strcmp(path, "conform");
+        job_t *j = calloc(1, sizeof *j);
+        j->kind = conform;
+        j->nrefs = read_refs(r, &j->refs);
+        read_conv_opts(r, &j->co, conform);
+        if (!j->co.out[0]) { free(j->refs); free(j); resp_error(s, 400, "Choose an output folder first."); return; }
+        if (!valid_tc(j->co.from) || !valid_tc(j->co.to)) { free(j->refs); free(j); resp_error(s, 400, "Timecodes must be HH:MM:SS:FF, or empty."); return; }
+        if (!conform) {
+            if (!j->nrefs) { free(j->refs); free(j); resp_error(s, 400, "Select at least one take to convert."); return; }
+            app_log("Converting %d take(s) to %s", j->nrefs, j->co.out);
+            if (start_job(j, "Converting")) { free(j->refs); free(j); resp_error(s, 409, "Card Pull is already working."); return; }
+        } else {
+            cp_conform_options_default(&j->cf);
+            const char *m = req_param(r, "mode");
+            j->cf.mode = !m ? CP_CONFORM_ADD_TRACKS : !strcmp(m, "txonly") ? CP_CONFORM_TX_ONLY : !strcmp(m, "replace") ? CP_CONFORM_REPLACE_TRACK
+                       : !strcmp(m, "merge") ? CP_CONFORM_MERGE_TX : CP_CONFORM_ADD_TRACKS;
+            j->cf.auto_align = req_int(r, "align", 1);
+            j->cf.offset_ms = req_num(r, "offset", 0);
+            j->cf.match_level = req_int(r, "matchLevel", 1);
+            j->cf.out_rate = (uint32_t)req_int(r, "outRate", 48000);
+            if (!j->cf.out_rate) j->cf.out_rate = 48000;
+            j->cf.bits = req_int(r, "bits", 24);
+            const char *v;
+            snprintf(j->replace, sizeof j->replace, "%s", (v = req_param(r, "replace")) ? v : "");
+            j->cf.replace_track = j->replace[0] ? j->replace : NULL;
+            snprintf(j->day, sizeof j->day, "%s", (v = req_param(r, "day")) ? v : "");
+            j->cf.only_date = (j->cf.mode == CP_CONFORM_MERGE_TX && j->day[0]) ? j->day : NULL;
+            snprintf(j->report, sizeof j->report, "%s", (v = req_param(r, "report")) ? v : ""); path_normalize(j->report);
+            snprintf(j->recdir, sizeof j->recdir, "%s", (v = req_param(r, "recdir")) ? v : ""); path_normalize(j->recdir);
+            int ntx = 0; for (int i = 0; i < g_ncards; i++) ntx += g_cards[i].tx;
+            const char *err = !ntx ? "Load a transmitter card to conform."
+                            : (j->cf.mode != CP_CONFORM_MERGE_TX && !j->recdir[0] && !j->report[0] && !j->nrefs) ? "Select recorder takes to conform, or choose recorder files."
+                            : NULL;
+            if (err) { free(j->refs); free(j); resp_error(s, 400, err); return; }
+            app_log("Conforming with %d transmitter card(s)", ntx);
+            int first_convert = j->cf.mode != CP_CONFORM_MERGE_TX && !j->recdir[0] && !j->report[0];
+            if (start_job(j, first_convert ? "Converting" : (j->cf.mode == CP_CONFORM_MERGE_TX ? "Merging" : "Conforming"))) {
+                free(j->refs); free(j); resp_error(s, 409, "Card Pull is already working."); return;
+            }
+            if (first_convert) job_begin_phase("Converting", 0, 0.5);
+        }
+        buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "stop")) { mutex_lock(g_lock); g_job.cancel = 1; mutex_unlock(g_lock); buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return; }
+    if (!strcmp(path, "fs")) { api_fs(r, s); return; }
+    if (!strcmp(path, "file")) {
+        const char *p = req_param(r, "path");
+        size_t l = p ? strlen(p) : 0;
+        if (!p || l < 5 || strcasecmp(p + l - 4, ".csv")) { resp_error(s, 400, "only CSV files"); return; }
+        size_t len = 0; char *t = read_file(p, 16 << 20, &len);
+        if (!t) { resp_error(s, 404, "can't read the file"); return; }
+        s->status = 200; s->type = "text/plain; charset=utf-8"; buf_add(&s->body, t, len); free(t); return;
+    }
+    if (!strcmp(path, "mkdir")) {
+        const char *p = req_param(r, "path");
+        if (!p || !*p) { resp_error(s, 400, "no folder name"); return; }
+        char d[1024]; snprintf(d, sizeof d, "%s", p); path_normalize(d);
+        extern int cp__mkdir_p(const char *);
+        if (cp__mkdir_p(d)) { resp_error(s, 400, "couldn't create the folder"); return; }
+        buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "sync/load")) { api_sync_load(r, s); return; }
+    if (!strcmp(path, "sync/pcm")) { api_sync_pcm(r, s); return; }
+    if (!strcmp(path, "reveal")) { const char *p = req_param(r, "path"); if (p) reveal_in_file_manager(p); buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return; }
+    if (!strcmp(path, "bye")) { g_quit_at = now_ms() + 8000; buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return; }
+    if (!strcmp(path, "quit")) { g_quit_at = now_ms(); buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return; }
+    resp_error(s, 404, "unknown request");
+}
+
+/* Quit when the window has gone: after "bye" (page closed) plus a few seconds with no
+   reload, or after a long silence, but never during a job. */
+static int idle(void) {
+    mutex_lock(g_lock); int busy = g_job.running; mutex_unlock(g_lock);
+    if (busy) return 0;
+    uint64_t t = now_ms();
+    if (g_quit_at && t >= g_quit_at) return 1;
+    return t - g_last_request > 10u * 60u * 1000u;
+}
+
+int main(int argc, char **argv) {
+    g_lock = mutex_new();
+    config_dir(g_cfg, sizeof g_cfg);
+    random_token(g_token, sizeof g_token);
+    if (server_start(&g_port)) { fprintf(stderr, "Card Pull couldn't start its window server.\n"); return 1; }
+    g_last_request = now_ms();
+    app_log("Card Pull %s ready", CARD_PULL_VERSION);
+    for (int i = 1; i < argc; i++) if (argv[i][0] != '-') add_card(argv[i], 0);   /* cards dropped on the app */
+    char url[256]; snprintf(url, sizeof url, "http://127.0.0.1:%d/?t=%s", g_port, g_token);
+    int no_window = 0;
+    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--no-window")) no_window = 1;
+    if (no_window) { printf("%s\n", url); fflush(stdout); }
+    else open_app_window(url);
+    server_loop(handler, idle);
+    remove_card(0);
+    return 0;
+}

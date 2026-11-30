@@ -1,4 +1,6 @@
-# Command-line tool only (no Swift needed). Works on macOS and Linux.
+# Command-line tool (macOS, Linux) and the Windows/Linux desktop app (no Swift needed).
+#   make             the cardpull command-line tool
+#   make desktop     Card Pull for Windows/Linux: build/card-pull (or build/CardPull.exe)
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -std=c11 -D_DEFAULT_SOURCE
 
@@ -19,10 +21,38 @@ build/lame/%.o: Sources/LAME/src/%.c
 build/libmp3lame.a: $(LAME_OBJ)
 	ar rcs $@ $^
 
+# ---- desktop app (Windows / Linux): a local web window around the core
+DESKTOP = Sources/desktop/app.c Sources/desktop/server.c Sources/desktop/ui_html.c
+ifeq ($(OS),Windows_NT)
+  DESKTOP_EXE  = build/CardPull.exe
+  DESKTOP_RES  = build/cardpull_res.o
+  DESKTOP_LIBS = $(DESKTOP_RES) -lws2_32 -lshell32 -lpthread -mwindows -static
+  DESKTOP_STD  = -std=gnu11
+else
+  DESKTOP_EXE  = build/card-pull
+  DESKTOP_RES  =
+  DESKTOP_LIBS = -lpthread
+  DESKTOP_STD  = -std=gnu11 -D_DEFAULT_SOURCE
+endif
+
+desktop: $(DESKTOP_EXE)
+
+Sources/desktop/ui_html.c: Sources/desktop/ui.html
+	python3 tools/embed_ui.py
+
+build/cardpull_res.o: Resources/windows/cardpull.rc Resources/windows/cardpull.ico Resources/windows/cardpull.manifest
+	@mkdir -p build
+	windres Resources/windows/cardpull.rc -O coff -o $@
+
+$(DESKTOP_EXE): $(DESKTOP) Sources/desktop/desktop.h $(CORE) $(HDRS) build/libmp3lame.a $(DESKTOP_RES)
+	@mkdir -p build
+	$(CC) -O2 -Wall -Wextra -Wno-format-truncation $(DESKTOP_STD) -ffp-contract=off -ISources/CardPullCore/include -ISources/CardPullCore -ISources/desktop -ISources/LAME/include \
+	  -o $@ $(DESKTOP) $(CORE) build/libmp3lame.a -lm $(DESKTOP_LIBS) $(FRAMEWORKS)
+
 app:
 	./build_app.sh
 
 clean:
 	rm -rf cardpull build .build
 
-.PHONY: app clean
+.PHONY: app clean desktop

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Card Pull
+Comment=Convert and conform Zaxcom recorder and transmitter cards
+Exec=card-pull %F
+Icon=card-pull
+Categories=AudioVideo;Audio;
+Terminal=false

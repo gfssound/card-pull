@@ -1,0 +1,489 @@
+/* HTTP on the loopback address, JSON helpers and the platform bits (Windows, Linux, macOS). */
+#ifdef _WIN32
+#define _CRT_RAND_S
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <shellapi.h>
+#include <direct.h>
+typedef SOCKET sock_t;
+#define CLOSESOCK closesocket
+#else
+#include <sys/socket.h>
+#include <sys/select.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <signal.h>
+#include <spawn.h>
+#include <dirent.h>
+#include <pwd.h>
+#include <time.h>
+typedef int sock_t;
+#define CLOSESOCK close
+#define INVALID_SOCKET (-1)
+extern char **environ;
+#endif
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <ctype.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include "desktop.h"
+
+/* ================================================================ buffer */
+
+void buf_add(buf *b, const void *s, size_t n) {
+    if (b->n + n + 1 > b->cap) {
+        size_t c = b->cap ? b->cap : 256;
+        while (c < b->n + n + 1) c *= 2;
+        char *p = realloc(b->p, c);
+        if (!p) return;
+        b->p = p; b->cap = c;
+    }
+    memcpy(b->p + b->n, s, n); b->n += n; b->p[b->n] = 0;
+}
+void buf_str(buf *b, const char *s) { buf_add(b, s, strlen(s)); }
+void buf_fmt(buf *b, const char *fmt, ...) {
+    char tmp[1024]; va_list ap;
+    va_start(ap, fmt); int k = vsnprintf(tmp, sizeof tmp, fmt, ap); va_end(ap);
+    if (k < 0) return;
+    if ((size_t)k < sizeof tmp) { buf_add(b, tmp, (size_t)k); return; }
+    char *big = malloc((size_t)k + 1);
+    if (!big) return;
+    va_start(ap, fmt); vsnprintf(big, (size_t)k + 1, fmt, ap); va_end(ap);
+    buf_add(b, big, (size_t)k); free(big);
+}
+void buf_free(buf *b) { free(b->p); b->p = NULL; b->n = b->cap = 0; }
+
+void js_str(buf *b, const char *s) {
+    buf_add(b, "\"", 1);
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+        switch (*p) {
+        case '"': buf_str(b, "\\\""); break;
+        case '\\': buf_str(b, "\\\\"); break;
+        case '\n': buf_str(b, "\\n"); break;
+        case '\r': buf_str(b, "\\r"); break;
+        case '\t': buf_str(b, "\\t"); break;
+        default:
+            if (*p < 0x20) buf_fmt(b, "\\u%04x", *p);
+            else buf_add(b, p, 1);
+        }
+    }
+    buf_add(b, "\"", 1);
+}
+void js_comma(buf *b) { if (b->n && b->p[b->n - 1] != '{' && b->p[b->n - 1] != '[') buf_add(b, ",", 1); }
+void js_key(buf *b, const char *k) { js_comma(b); js_str(b, k); buf_add(b, ":", 1); }
+void js_kstr(buf *b, const char *k, const char *v) { js_key(b, k); js_str(b, v); }
+void js_kint(buf *b, const char *k, long long v) { js_key(b, k); buf_fmt(b, "%lld", v); }
+void js_knum(buf *b, const char *k, double v) { js_key(b, k); if (v != v) buf_str(b, "null"); else buf_fmt(b, "%.6g", v); }
+void js_kbool(buf *b, const char *k, int v) { js_key(b, k); buf_str(b, v ? "true" : "false"); }
+void js_open(buf *b, char c) { buf_add(b, &c, 1); }
+void js_close(buf *b, char c) { buf_add(b, &c, 1); }
+
+void resp_json(response *s, buf *b) { s->status = 200; s->type = "application/json"; buf_free(&s->body); s->body = *b; memset(b, 0, sizeof *b); }
+void resp_error(response *s, int status, const char *msg) {
+    buf b = {0}; js_open(&b, '{'); js_kstr(&b, "error", msg); js_close(&b, '}');
+    resp_json(s, &b); s->status = status;
+}
+
+/* =============================================================== request */
+
+typedef struct { char *k, *v; } kv;
+typedef struct { request r; kv *p; int np, cap; char *hdr; } req_full;
+
+static int hexv(int c) { return isdigit(c) ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1; }
+static char *url_decode(const char *s, size_t n) {
+    char *o = malloc(n + 1), *d = o;
+    if (!o) return NULL;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '+') *d++ = ' ';
+        else if (s[i] == '%' && i + 2 < n && hexv(s[i + 1]) >= 0 && hexv(s[i + 2]) >= 0) { *d++ = (char)(hexv(s[i + 1]) * 16 + hexv(s[i + 2])); i += 2; }
+        else *d++ = s[i];
+    }
+    *d = 0;
+    return o;
+}
+static void parse_pairs(req_full *f, const char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        size_t j = i; while (j < n && s[j] != '&') j++;
+        size_t e = i; while (e < j && s[e] != '=') e++;
+        if (e > i) {
+            if (f->np == f->cap) { int c = f->cap ? f->cap * 2 : 16; kv *p = realloc(f->p, sizeof *p * (size_t)c); if (!p) return; f->p = p; f->cap = c; }
+            f->p[f->np].k = url_decode(s + i, e - i);
+            f->p[f->np].v = url_decode(s + (e < j ? e + 1 : j), e < j ? j - e - 1 : 0);
+            f->np++;
+        }
+        i = j + 1;
+    }
+}
+const char *req_param(request *r, const char *name) {
+    req_full *f = (req_full *)r;
+    for (int i = 0; i < f->np; i++) if (!strcmp(f->p[i].k, name)) return f->p[i].v;
+    return NULL;
+}
+int req_params(request *r, const char *name, const char **out, int max) {
+    req_full *f = (req_full *)r; int n = 0;
+    for (int i = 0; i < f->np && n < max; i++) if (!strcmp(f->p[i].k, name)) out[n++] = f->p[i].v;
+    return n;
+}
+int req_int(request *r, const char *name, int def) { const char *v = req_param(r, name); return v && *v ? atoi(v) : def; }
+double req_num(request *r, const char *name, double def) { const char *v = req_param(r, name); return v && *v ? atof(v) : def; }
+
+/* ================================================================ server */
+
+static sock_t g_listen = INVALID_SOCKET;
+
+int server_start(int *port) {
+#ifdef _WIN32
+    WSADATA w; if (WSAStartup(MAKEWORD(2, 2), &w)) return -1;
+#else
+    signal(SIGPIPE, SIG_IGN);
+    signal(SIGCHLD, SIG_IGN);       /* browsers we start are reaped automatically */
+#endif
+    int tries[2] = { 47823, 0 };    /* a fixed port first, so the window keeps its size and zoom */
+    for (int t = 0; t < 2; t++) {
+        sock_t s = socket(AF_INET, SOCK_STREAM, 0);
+        if (s == INVALID_SOCKET) return -1;
+#ifndef _WIN32
+        int one = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);   /* relaunch right away */
+#endif
+        struct sockaddr_in a; memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons((unsigned short)tries[t]);
+        if (bind(s, (struct sockaddr *)&a, sizeof a) == 0 && listen(s, 16) == 0) {
+            socklen_t l = sizeof a;
+            getsockname(s, (struct sockaddr *)&a, &l);
+            *port = ntohs(a.sin_port);
+            g_listen = s;
+            return 0;
+        }
+        CLOSESOCK(s);
+    }
+    return -1;
+}
+
+static int send_all(sock_t s, const char *p, size_t n) {
+    while (n > 0) {
+        int k = (int)send(s, p, (int)(n > 1 << 20 ? 1 << 20 : n), 0);
+        if (k <= 0) return -1;
+        p += k; n -= (size_t)k;
+    }
+    return 0;
+}
+
+static const char *status_text(int s) {
+    switch (s) { case 200: return "OK"; case 400: return "Bad Request"; case 403: return "Forbidden"; case 404: return "Not Found";
+                 case 409: return "Conflict"; case 413: return "Too Large"; default: return "Error"; }
+}
+
+static void handle_conn(sock_t c, void (*handler)(request *, response *)) {
+    req_full f; memset(&f, 0, sizeof f);
+    size_t cap = 65536, n = 0; char *h = malloc(cap + 1);
+    if (!h) { CLOSESOCK(c); return; }
+    char *end = NULL;
+    while (n < cap) {
+        int k = (int)recv(c, h + n, (int)(cap - n), 0);
+        if (k <= 0) break;
+        n += (size_t)k; h[n] = 0;
+        if ((end = strstr(h, "\r\n\r\n"))) break;
+    }
+    response resp; memset(&resp, 0, sizeof resp);
+    if (!end) { free(h); CLOSESOCK(c); return; }
+    *end = 0;
+    size_t hdr_len = (size_t)(end - h) + 4;
+    /* request line */
+    char *sp1 = strchr(h, ' '), *sp2 = sp1 ? strchr(sp1 + 1, ' ') : NULL;
+    if (!sp1 || !sp2) { free(h); CLOSESOCK(c); return; }
+    snprintf(f.r.method, sizeof f.r.method, "%.*s", (int)(sp1 - h), h);
+    char *target = sp1 + 1; *sp2 = 0;
+    char *q = strchr(target, '?');
+    if (q) { *q = 0; parse_pairs(&f, q + 1, strlen(q + 1)); }
+    snprintf(f.r.path, sizeof f.r.path, "%s", target);
+    /* headers */
+    size_t clen = 0; int form = 0;
+    for (char *line = strstr(sp2 + 1, "\r\n"); line; ) {
+        line += 2;
+        char *nl = strstr(line, "\r\n"); if (nl) *nl = 0;
+        char *colon = strchr(line, ':');
+        if (colon) {
+            *colon = 0; char *v = colon + 1; while (*v == ' ') v++;
+            if (!strcasecmp(line, "Content-Length")) clen = (size_t)strtoull(v, NULL, 10);
+            else if (!strcasecmp(line, "X-Card-Pull-Token")) snprintf(f.r.token, sizeof f.r.token, "%s", v);
+            else if (!strcasecmp(line, "Host")) snprintf(f.r.host, sizeof f.r.host, "%s", v);
+            else if (!strcasecmp(line, "Content-Type") && strstr(v, "x-www-form-urlencoded")) form = 1;
+        }
+        line = nl;
+    }
+    if (clen > 64u << 20) { resp_error(&resp, 413, "request too large"); goto send; }
+    {
+        char *body = malloc(clen + 1);
+        if (!body) goto send;
+        size_t have = n - hdr_len; if (have > clen) have = clen;
+        memcpy(body, h + hdr_len, have);
+        while (have < clen) { int k = (int)recv(c, body + have, (int)(clen - have), 0); if (k <= 0) break; have += (size_t)k; }
+        body[have] = 0;
+        f.r.body = body; f.r.body_len = have;
+        if (form) parse_pairs(&f, body, have);
+    }
+    handler(&f.r, &resp);
+send:
+    {
+        char head[512];
+        int hl = snprintf(head, sizeof head, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
+                          "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+                          resp.status ? resp.status : 500, status_text(resp.status), resp.type ? resp.type : "text/plain", resp.body.n);
+        if (send_all(c, head, (size_t)hl) == 0 && resp.body.n) send_all(c, resp.body.p, resp.body.n);
+    }
+    buf_free(&resp.body);
+    for (int i = 0; i < f.np; i++) { free(f.p[i].k); free(f.p[i].v); }
+    free(f.p); free(f.r.body); free(h);
+#ifdef _WIN32
+    shutdown(c, SD_SEND);
+#else
+    shutdown(c, SHUT_WR);
+#endif
+    CLOSESOCK(c);
+}
+
+void server_loop(void (*handler)(request *, response *), int (*idle)(void)) {
+    for (;;) {
+        fd_set rs; FD_ZERO(&rs); FD_SET(g_listen, &rs);
+        struct timeval tv = { 1, 0 };
+        int k = select((int)g_listen + 1, &rs, NULL, NULL, &tv);
+        if (k > 0) {
+            sock_t c = accept(g_listen, NULL, NULL);
+            if (c != INVALID_SOCKET) handle_conn(c, handler);
+        }
+        if (idle && idle()) break;
+    }
+    CLOSESOCK(g_listen);
+}
+
+/* ============================================================== platform */
+
+uint64_t now_ms(void) {
+#ifdef _WIN32
+    return (uint64_t)GetTickCount64();
+#else
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+#endif
+}
+
+void sleep_ms(int ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000L }; nanosleep(&t, NULL);
+#endif
+}
+
+void random_token(char *dst, size_t n) {
+    static const char hex[] = "0123456789abcdef";
+    unsigned char r[24]; memset(r, 0, sizeof r);
+#ifdef _WIN32
+    for (size_t i = 0; i < sizeof r; i++) { unsigned int v = 0; rand_s(&v); r[i] = (unsigned char)v; }
+#else
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f || fread(r, 1, sizeof r, f) != sizeof r) { for (size_t i = 0; i < sizeof r; i++) r[i] = (unsigned char)(rand() ^ (int)now_ms() >> (i % 8)); }
+    if (f) fclose(f);
+#endif
+    size_t k = 0;
+    for (size_t i = 0; i < sizeof r && k + 2 < n; i++) { dst[k++] = hex[r[i] >> 4]; dst[k++] = hex[r[i] & 15]; }
+    dst[k] = 0;
+}
+
+void path_normalize(char *p) {
+#ifdef _WIN32
+    for (char *c = p; *c; c++) if (*c == '\\') *c = '/';
+#endif
+    size_t l = strlen(p);
+    while (l > 1 && p[l - 1] == '/' && !(l == 3 && p[1] == ':')) p[--l] = 0;   /* keep "/" and "C:/" */
+}
+
+static void mkdirs(const char *path) {
+    char t[1024]; snprintf(t, sizeof t, "%s", path);
+    for (char *p = t + 1; *p; p++)
+        if ((*p == '/' || *p == '\\') && p[-1] != ':') {
+            char s = *p; *p = 0;
+#ifdef _WIN32
+            _mkdir(t);
+#else
+            mkdir(t, 0755);
+#endif
+            *p = s;
+        }
+#ifdef _WIN32
+    _mkdir(t);
+#else
+    mkdir(t, 0755);
+#endif
+}
+
+void home_dir(char *dst, size_t n) {
+#ifdef _WIN32
+    const char *h = getenv("USERPROFILE");
+#else
+    const char *h = getenv("HOME");
+    if (!h || !*h) { struct passwd *pw = getpwuid(getuid()); h = pw ? pw->pw_dir : "/"; }
+#endif
+    snprintf(dst, n, "%s", h && *h ? h : "/");
+    path_normalize(dst);
+}
+
+void config_dir(char *dst, size_t n) {
+#ifdef _WIN32
+    const char *a = getenv("APPDATA");
+    snprintf(dst, n, "%s/Card Pull", a && *a ? a : ".");
+#elif defined(__APPLE__)
+    char h[512]; home_dir(h, sizeof h);
+    snprintf(dst, n, "%s/Library/Application Support/Card Pull Desktop", h);
+#else
+    const char *x = getenv("XDG_CONFIG_HOME");
+    char h[512]; home_dir(h, sizeof h);
+    if (x && *x) snprintf(dst, n, "%s/card-pull", x); else snprintf(dst, n, "%s/.config/card-pull", h);
+#endif
+    path_normalize(dst);
+    mkdirs(dst);
+}
+
+#ifndef _WIN32
+static int spawn(const char *file, char *const argv[]) {
+    pid_t pid;
+    return posix_spawnp(&pid, file, NULL, NULL, argv, environ) == 0 ? 0 : -1;
+}
+static int in_path(const char *name) {
+    const char *p = getenv("PATH"); if (!p) return 0;
+    char dir[1024];
+    while (*p) {
+        const char *e = strchr(p, ':'); size_t l = e ? (size_t)(e - p) : strlen(p);
+        snprintf(dir, sizeof dir, "%.*s/%s", (int)l, p, name);
+        if (access(dir, X_OK) == 0) return 1;
+        if (!e) break;
+        p = e + 1;
+    }
+    return 0;
+}
+#endif
+
+void open_app_window(const char *url) {
+    char app[1200]; snprintf(app, sizeof app, "--app=%s", url);
+#ifdef _WIN32
+    const char *envs[] = { "ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA" };
+    const char *rel[] = { "Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe", "BraveSoftware/Brave-Browser/Application/brave.exe" };
+    for (int r = 0; r < 3; r++)
+        for (int e = 0; e < 3; e++) {
+            const char *base = getenv(envs[e]); if (!base) continue;
+            char exe[1024]; snprintf(exe, sizeof exe, "%s/%s", base, rel[r]);
+            if (GetFileAttributesA(exe) == INVALID_FILE_ATTRIBUTES) continue;
+            char cmd[2600]; snprintf(cmd, sizeof cmd, "\"%s\" %s --window-size=1320,860 --no-first-run --no-default-browser-check", exe, app);
+            STARTUPINFOA si; PROCESS_INFORMATION pi; memset(&si, 0, sizeof si); si.cb = sizeof si;
+            if (CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+                CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return;
+            }
+        }
+    ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
+#elif defined(__APPLE__)
+    char *argv[] = { "open", (char *)url, NULL }; spawn("open", argv); (void)app;
+#else
+    const char *browsers[] = { "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge",
+                               "microsoft-edge-stable", "brave-browser", "vivaldi" };
+    for (size_t i = 0; i < sizeof browsers / sizeof *browsers; i++) {
+        if (!in_path(browsers[i])) continue;
+        char *argv[] = { (char *)browsers[i], app, "--window-size=1320,860", "--no-first-run", "--no-default-browser-check", NULL };
+        if (spawn(browsers[i], argv) == 0) return;
+    }
+    char *argv[] = { "xdg-open", (char *)url, NULL };
+    if (spawn("xdg-open", argv) != 0) fprintf(stderr, "Open %s in your browser.\n", url);
+#endif
+}
+
+void reveal_in_file_manager(const char *path) {
+#ifdef _WIN32
+    char p[1024]; snprintf(p, sizeof p, "%s", path);
+    for (char *c = p; *c; c++) if (*c == '/') *c = '\\';
+    ShellExecuteA(NULL, "open", p, NULL, NULL, SW_SHOWNORMAL);
+#elif defined(__APPLE__)
+    char *argv[] = { "open", (char *)path, NULL }; spawn("open", argv);
+#else
+    char *argv[] = { "xdg-open", (char *)path, NULL }; spawn("xdg-open", argv);
+#endif
+}
+
+static int is_dir(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+
+int list_roots(char roots[][512], const char *labels[], int max) {
+    int n = 0;
+    char h[512]; home_dir(h, sizeof h);
+    if (n < max) { snprintf(roots[n], 512, "%s", h); labels[n++] = "Home"; }
+    char d[600]; snprintf(d, sizeof d, "%s/Desktop", h);
+    if (n < max && is_dir(d)) { snprintf(roots[n], 512, "%s", d); labels[n++] = "Desktop"; }
+#ifdef _WIN32
+    DWORD m = GetLogicalDrives();
+    for (int i = 0; i < 26 && n < max; i++) if (m & (1u << i)) {
+        snprintf(roots[n], 512, "%c:/", 'A' + i);
+        labels[n++] = "Drive";
+    }
+#else
+    if (n < max) { snprintf(roots[n], 512, "/"); labels[n++] = "Computer"; }
+    const char *u = getenv("USER");
+    char p[600];
+#ifdef __APPLE__
+    if (n < max) { snprintf(roots[n], 512, "/Volumes"); labels[n++] = "Volumes"; }
+#else
+    if (u) {
+        snprintf(p, sizeof p, "/media/%s", u); if (n < max && is_dir(p)) { snprintf(roots[n], 512, "%s", p); labels[n++] = "Media"; }
+        snprintf(p, sizeof p, "/run/media/%s", u); if (n < max && is_dir(p)) { snprintf(roots[n], 512, "%s", p); labels[n++] = "Media"; }
+    }
+    if (n < max && is_dir("/mnt")) { snprintf(roots[n], 512, "/mnt"); labels[n++] = "Mounts"; }
+#endif
+#endif
+    return n;
+}
+
+int card_search_roots(char roots[][512], int max) {
+    int n = 0;
+#ifdef _WIN32
+    DWORD m = GetLogicalDrives();
+    for (int i = 2; i < 26 && n < max; i++) if (m & (1u << i)) snprintf(roots[n++], 512, "%c:/", 'A' + i);
+#else
+    const char *u = getenv("USER");
+    char bases[4][300]; int nb = 0;
+#ifdef __APPLE__
+    snprintf(bases[nb++], 300, "/Volumes");
+#else
+    if (u) { snprintf(bases[nb++], 300, "/media/%s", u); snprintf(bases[nb++], 300, "/run/media/%s", u); }
+    snprintf(bases[nb++], 300, "/media"); snprintf(bases[nb++], 300, "/mnt");
+#endif
+    for (int b = 0; b < nb; b++) {
+        DIR *d = opendir(bases[b]); if (!d) continue;
+        struct dirent *e;
+        while ((e = readdir(d)) && n < max) {
+            if (e->d_name[0] == '.') continue;
+            char p[600]; snprintf(p, sizeof p, "%s/%s", bases[b], e->d_name);
+            if (!is_dir(p)) continue;
+            int dup = 0; for (int i = 0; i < n; i++) if (!strcmp(roots[i], p)) dup = 1;
+            if (!dup) snprintf(roots[n++], 512, "%s", p);
+        }
+        closedir(d);
+    }
+#endif
+    return n;
+}
+
+/* ---------------------------------------------------------------- threads */
+struct cp_mutex_s { pthread_mutex_t m; };
+cp_mutex *mutex_new(void) { cp_mutex *m = calloc(1, sizeof *m); if (m) pthread_mutex_init(&m->m, NULL); return m; }
+void mutex_lock(cp_mutex *m) { pthread_mutex_lock(&m->m); }
+void mutex_unlock(cp_mutex *m) { pthread_mutex_unlock(&m->m); }
+int thread_start(thread_fn fn, void *arg) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, fn, arg)) return -1;
+    pthread_detach(t);
+    return 0;
+}

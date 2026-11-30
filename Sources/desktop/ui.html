@@ -1,0 +1,811 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Card Pull</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root, .dark {
+  --window:#1c1c1e; --bar:#2a2a2d; --barLine:#111113; --side:#252528; --panel:#222224; --text:#f5f5f7; --sub:#a1a1a6;
+  --line:#38383c; --rowLine:#2c2c2e; --accent:#d93a33; --sel:#3d1d1f; --chipOn:#3a3a3d; --field:#2c2c2e; --segBg:#1c1c1e;
+  --segOn:#48484c; --button:#3a3a3d; --buttonLine:#48484c; --recFg:#64b5ff; --recBg:#10304f; --txFg:#e5e5ea; --txBg:#444447;
+  --ok:#30d158; --busy:#ffb340; color-scheme: dark;
+}
+.light {
+  --window:#ffffff; --bar:#f6f6f8; --barLine:#e3e3e8; --side:#f3f3f6; --panel:#fbfbfd; --text:#1d1d1f; --sub:#6e6e73;
+  --line:#e3e3e8; --rowLine:#ececf0; --accent:#c8241b; --sel:#fdecec; --chipOn:#e8e8ed; --field:#ffffff; --segBg:#e8e8ed;
+  --segOn:#ffffff; --button:#ffffff; --buttonLine:#d9d9df; --recFg:#0a64d8; --recBg:#e6f0fd; --txFg:#48484c; --txBg:#e9e9ea;
+  --ok:#28c840; --busy:#b45309; color-scheme: light;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body { font: 13px/1.35 -apple-system, "Segoe UI", system-ui, Inter, Roboto, "Helvetica Neue", Arial, sans-serif; background: var(--window); color: var(--text); overflow: hidden; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:disabled { cursor: default; opacity: .45; }
+input, select { font: inherit; color: var(--text); }
+.mono { font-family: ui-monospace, "Cascadia Mono", Consolas, "DejaVu Sans Mono", Menlo, monospace; }
+#app { display: flex; flex-direction: column; height: 100vh; }
+.topbar { display: flex; align-items: center; gap: 16px; padding: 0 16px; height: 52px; flex: none; background: var(--bar); border-bottom: 1px solid var(--barLine); }
+.brand { font-weight: 600; font-size: 14px; }
+.seg { display: flex; padding: 2px; border-radius: 8px; background: var(--segBg); }
+.seg button { flex: 1; border: 0; border-radius: 6px; height: 28px; padding: 0 12px; background: transparent; color: var(--sub); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.seg button.on { background: var(--segOn); color: var(--text); }
+.search { display: flex; align-items: center; gap: 8px; width: 200px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--window); }
+.search input { border: 0; outline: 0; background: transparent; width: 100%; font-size: 13px; }
+.btn { height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--buttonLine); background: var(--button); font-size: 13px; font-weight: 500; white-space: nowrap; }
+.btn.small { height: 28px; padding: 0 12px; border-radius: 7px; font-size: 12px; }
+.btn.prim { border: 0; background: var(--accent); color: #fff; font-weight: 600; height: 40px; width: 100%; font-size: 14px; }
+.link { border: 0; background: transparent; padding: 0; color: var(--accent); font-size: 12px; font-weight: 500; }
+.body { display: flex; flex: 1; min-height: 0; }
+nav.side { flex: 0 0 240px; background: var(--side); border-right: 1px solid var(--barLine); display: flex; flex-direction: column; min-height: 0; }
+.sidelist { flex: 1; overflow-y: auto; padding: 0 10px 10px; }
+.sidefoot { font-size: 12px; color: var(--sub); padding: 10px 18px; line-height: 1.5; }
+.srow { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: transparent; border-radius: 7px; padding: 6px 8px; margin-top: 1px; text-align: left; font-size: 13px; }
+.srow.head { font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--sub); text-transform: uppercase; margin-top: 8px; }
+.srow.on { background: var(--sel); }
+.srow .chev { width: 10px; font-size: 9px; color: var(--sub); }
+.srow .lab { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srow .r { color: var(--sub); font-size: 12px; font-variant-numeric: tabular-nums; }
+.srow.on .r { color: var(--text); }
+.srow .selc { color: var(--accent); font-size: 12px; }
+main.files { flex: 1 1 auto; min-width: 560px; display: flex; flex-direction: column; min-height: 0; }
+.title { display: flex; align-items: baseline; gap: 12px; padding: 16px 20px 6px; }
+.title h1 { margin: 0; font-size: 20px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.title span { color: var(--sub); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tools { display: flex; align-items: center; gap: 6px; padding: 4px 20px 8px; min-height: 38px; }
+.tools label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--sub); }
+select.field, input.field { height: 32px; border-radius: 7px; padding: 0 8px; border: 1px solid var(--line); background: var(--field); font-size: 13px; width: 100%; }
+select.field.inline { width: auto; height: 30px; }
+input.field.bad { border-color: var(--accent); }
+.cols, .row { display: grid; grid-template-columns: 28px 64px 104px 104px minmax(0, 1fr) 64px 82px 130px 72px; align-items: center; }
+.cols { padding: 0 20px; height: 30px; font-size: 12px; font-weight: 500; color: var(--sub); }
+.cols span:last-child, .row span:last-child { text-align: right; }
+.list { flex: 1; overflow-y: auto; padding: 0 12px 12px; }
+.row { padding: 0 8px; height: 33px; border-top: 1px solid var(--rowLine); cursor: default; user-select: none; }
+.row.on { background: var(--sel); }
+.row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge { justify-self: start; font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 4px; }
+.badge.rec { color: var(--recFg); background: var(--recBg); }
+.badge.tx { color: var(--txFg); background: var(--txBg); }
+.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; color: var(--sub); }
+.empty b { color: var(--text); font-size: 15px; }
+aside.insp { flex: 0 0 290px; border-left: 1px solid var(--barLine); background: var(--panel); padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.panel { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding-right: 2px; }
+.sect { font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--sub); }
+.fld { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--sub); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.check { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text); }
+.check input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+.note { font-size: 12px; color: var(--sub); background: var(--field); border-radius: 8px; padding: 10px; line-height: 1.5; }
+.small { font-size: 11px; color: var(--sub); line-height: 1.5; }
+details > summary { cursor: pointer; font-size: 12px; font-weight: 500; color: var(--sub); list-style: none; }
+details > summary::before { content: "▸ "; font-size: 9px; }
+details[open] > summary::before { content: "▾ "; }
+details > div { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
+.mode { display: flex; gap: 8px; align-items: flex-start; width: 100%; padding: 9px 10px; border-radius: 8px; text-align: left; border: 1px solid var(--line); background: transparent; }
+.mode.on { border-color: var(--accent); }
+.mode .dot { flex: none; width: 14px; height: 14px; margin-top: 2px; border-radius: 7px; border: 1.5px solid var(--sub); }
+.mode.on .dot { border: 4px solid var(--accent); }
+.mode b { display: block; font-weight: 600; font-size: 13px; }
+.mode span { font-size: 11px; color: var(--sub); }
+.hr { height: 1px; background: var(--line); flex: none; }
+.saveto { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.saveto .p { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status { display: flex; align-items: center; gap: 12px; padding: 0 16px; height: 32px; flex: none; border-top: 1px solid var(--barLine); background: var(--bar); font-size: 12px; color: var(--sub); }
+.status .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--ok); flex: none; }
+.status .dot.busy { background: var(--busy); }
+.status .last { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+progress { width: 160px; height: 6px; accent-color: var(--accent); }
+.modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 10; }
+.modal { width: 640px; max-height: 80vh; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+.modal header { padding: 14px 16px 8px; font-weight: 600; font-size: 14px; }
+.modal footer { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid var(--line); }
+.fs { display: flex; min-height: 340px; flex: 1; overflow: hidden; border-top: 1px solid var(--line); }
+.fs .roots { width: 170px; border-right: 1px solid var(--line); overflow-y: auto; padding: 8px; }
+.fs .ents { flex: 1; overflow-y: auto; padding: 8px; }
+.fs .where { padding: 0 16px 8px; display: flex; gap: 8px; align-items: center; }
+.ent { display: flex; gap: 8px; align-items: center; width: 100%; border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; text-align: left; }
+.ent:hover, .ent.on { background: var(--sel); }
+.ent .ic { width: 16px; color: var(--sub); }
+.tag { font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 4px; color: var(--recFg); background: var(--recBg); }
+.logpop { position: fixed; right: 16px; bottom: 40px; width: 660px; height: 320px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: auto; padding: 10px 12px; z-index: 5; white-space: pre-wrap; font-size: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
+/* sync */
+.synclist { flex: 0 0 240px; background: var(--side); border-right: 1px solid var(--barLine); display: flex; flex-direction: column; min-height: 0; }
+.syncmain { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 20px 18px; display: flex; flex-direction: column; gap: 14px; }
+.stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.stat span { font-size: 11px; color: var(--sub); }
+.stat b { font-weight: 500; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+canvas { display: block; width: 100%; }
+.legend { display: flex; gap: 16px; font-size: 12px; color: var(--sub); align-items: center; flex-wrap: wrap; }
+.legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; }
+input[type=range] { accent-color: var(--accent); }
+</style>
+</head>
+<body class="dark">
+<div id="app">
+  <div class="topbar">
+    <div class="brand">Card Pull</div>
+    <div class="seg" id="viewseg" style="width:150px"><button data-act="view" data-v="files">Files</button><button data-act="view" data-v="sync">Sync</button></div>
+    <div style="flex:1"></div>
+    <label class="search"><span style="color:var(--sub)">⌕</span><input id="q" placeholder="Search" aria-label="Search"></label>
+    <button class="btn" data-act="addcard">Add Card…</button>
+    <button class="btn" data-act="find">Find Cards</button>
+  </div>
+  <div class="body" id="files">
+    <nav class="side" aria-label="Library">
+      <div class="seg" style="margin:12px 10px 6px" id="groupseg"><button data-act="group" data-v="date">Date</button><button data-act="group" data-v="card">Card &amp; folder</button></div>
+      <div class="sidelist" id="side"></div>
+      <div class="sidefoot" id="sidefoot"></div>
+    </nav>
+    <main class="files">
+      <div class="title"><h1 id="title"></h1><span id="subtitle"></span></div>
+      <div class="tools" id="tools"></div>
+      <div class="cols"><span></span><span>Source</span><span>Start</span><span>End</span><span>Scene</span><span>Take</span><span>Tracks</span><span>Transmitter</span><span>Length</span></div>
+      <div class="list" id="list"></div>
+    </main>
+    <aside class="insp" aria-label="Panel">
+      <div class="seg" id="tabseg"><button data-act="tab" data-v="convert">Convert</button><button data-act="tab" data-v="conform">Conform</button></div>
+      <div class="panel" id="panel"></div>
+      <div id="foot" style="display:flex;flex-direction:column;gap:12px"></div>
+    </aside>
+  </div>
+  <div class="body" id="sync" hidden>
+    <nav class="synclist" aria-label="Conformed files">
+      <div style="display:flex;padding:14px 18px 8px;font-size:11px;font-weight:600;letter-spacing:.06em;color:var(--sub)"><span style="flex:1">CONFORMED FILES</span><span style="letter-spacing:0;font-weight:500">Latency</span></div>
+      <div class="sidelist" id="synclist"></div>
+      <div style="padding:12px 18px;display:flex;flex-direction:column;gap:8px">
+        <button class="btn small" data-act="openreport">Open Conform Report…</button>
+        <span class="small" id="syncfoot"></span>
+      </div>
+    </nav>
+    <div class="syncmain" id="syncmain"></div>
+  </div>
+  <div class="status">
+    <span class="dot" id="sdot"></span>
+    <span class="last" id="slast">Ready</span>
+    <span id="sprog"></span>
+    <button class="link" style="color:var(--sub)" data-act="log">Log</button>
+    <button class="link" style="color:var(--sub)" data-act="look" id="look"></button>
+    <span>Cards are opened read-only</span>
+  </div>
+</div>
+<div id="modal"></div>
+<div id="logpop" class="logpop mono" hidden></div>
+<script>
+'use strict';
+const TOKEN = new URLSearchParams(location.search).get('t') || '';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const form = (o) => Object.entries(o || {}).flatMap(([k, v]) => Array.isArray(v) ? v.map((x) => [k, x]) : [[k, v]])
+  .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v === true ? 1 : v === false ? 0 : v)).join('&');
+async function api(path, params, raw) {
+  const get = params === undefined;
+  const r = await fetch('/api/' + path + (get ? '' : ''), {
+    method: get ? 'GET' : 'POST',
+    headers: { 'X-Card-Pull-Token': TOKEN, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: get ? undefined : form(params),
+  });
+  if (raw) { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r; }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+async function apiGet(path, q) {
+  const r = await fetch('/api/' + path + (q ? '?' + form(q) : ''), { headers: { 'X-Card-Pull-Token': TOKEN } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+/* ------------------------------------------------------------ state */
+const DEFAULTS = {
+  appearance: 'dark', output: '', format: 'wav', bitrate: 256, layout: 'poly', bits: 24, rate: 0, maxBytes: '0', tcmode: 'normal',
+  tcOffset: 0, force48k: false, skip: false, report: true, sceneNames: false, tracks: 0xFFFFFF, from: '', to: '',
+  conformMode: 'add', align: true, offset: 0, replace: '', matchLevel: true, recSource: 'selected', recFolder: '', conformReport: '',
+  groupBy: 'date', tab: 'convert', view: 'files', measuredOpen: false,
+};
+const S = {
+  set: Object.assign({}, DEFAULTS), platform: '', aac: false, defaultOutput: '',
+  cards: [], takes: [], byId: new Map(), cardsVersion: 0,
+  sel: null, months: new Set(), openCards: new Set(), filter: 'All', query: '', picked: new Set(), anchor: null,
+  job: { running: false }, log: [], logSeq: 0, reportsSeen: 0, measured: [],
+  sync: { rows: [], selected: null, center: -1, ex: null, loadedId: '', before: true, stacked: false, zoom: 75, nudge: 0, loading: false, err: '' },
+};
+let saveTimer = null;
+function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => api('settings', { json: JSON.stringify(S.set) }).catch(() => {}), 400); }
+function setS(k, v) { S.set[k] = v; save(); }
+
+/* ------------------------------------------------------- date helpers */
+const MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+function mkDate(mm, dd, yy) { if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return null; return { key: (2000 + yy) * 10000 + mm * 100 + dd, code: String(mm).padStart(2, '0') + String(dd).padStart(2, '0') + String(yy).padStart(2, '0') }; }
+function fromUB(ub) { if (!/^[0-9]{6}/.test(ub)) return null; return mkDate(+ub.slice(0, 2), +ub.slice(2, 4), +ub.slice(4, 6)); }
+function fromFolder(f) { if (!/^[0-9]{6}/.test(f)) return null; return mkDate(+f.slice(0, 2), +f.slice(2, 4), +f.slice(4, 6)); }
+function dshort(k) { if (k <= 0) return 'No date'; return MON[Math.floor(k / 100) % 100 - 1].slice(0, 3) + ' ' + (k % 100); }
+function dlong(k) { if (k <= 0) return 'No date'; const d = new Date(Math.floor(k / 10000), Math.floor(k / 100) % 100 - 1, k % 100); return DOW[d.getDay()] + ' ' + dshort(k); }
+function dmonth(k) { if (k <= 0) return 'Undated'; return MON[Math.floor(k / 100) % 100 - 1] + ' ' + Math.floor(k / 10000); }
+function dur(s) { s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return h ? h + ':' + String(m).padStart(2, '0') + ':' + String(x).padStart(2, '0') : Math.floor(s / 60) + ':' + String(x).padStart(2, '0'); }
+
+/* ------------------------------------------------------------- takes */
+async function loadTakes() {
+  const j = await apiGet('takes');
+  S.cardsVersion = j.version; S.cards = j.cards;
+  const cardName = new Map(j.cards.map((c) => [c.id, c]));
+  const takes = j.takes.map((t) => {
+    const d = fromUB(t.ub) || (t.tx ? null : fromFolder(t.folderName));
+    const id = t.card + ':' + t.index;
+    return Object.assign(t, { id, dayKey: d ? d.key : -1, dayCode: d ? d.code : '', endSec: t.startSec + t.seconds, coverage: '',
+      folderKey: t.card + '|' + t.folderName, cardName: (cardName.get(t.card) || {}).label || '' });
+  });
+  const tx = takes.filter((t) => t.tx && t.dayKey > 0);
+  for (const r of takes) {
+    if (r.tx || r.dayKey <= 0) continue;
+    const units = [];
+    for (const t of tx) if (t.dayKey === r.dayKey && Math.min(t.endSec, r.endSec) - Math.max(t.startSec, r.startSec) > 1 && !units.includes(t.unit)) units.push(t.unit);
+    r.coverage = units.join(', ');
+  }
+  S.takes = takes; S.byId = new Map(takes.map((t) => [t.id, t]));
+  for (const id of [...S.picked]) if (!S.byId.has(id)) S.picked.delete(id);
+  fixGroup(); renderAll();
+}
+function days() {
+  const g = new Map();
+  for (const t of S.takes) {
+    let d = g.get(t.dayKey); if (!d) { d = { key: t.dayKey, rec: 0, tx: 0, ids: [], code: '' }; g.set(t.dayKey, d); }
+    if (t.tx) d.tx++; else d.rec++;
+    d.ids.push(t.id); if (!d.code) d.code = t.dayCode;
+  }
+  return [...g.values()].sort((a, b) => ((a.key < 0) !== (b.key < 0)) ? (a.key >= 0 ? -1 : 1) : b.key - a.key);
+}
+function fixGroup() {
+  if (S.set.groupBy === 'date') {
+    const ds = days();
+    if (!S.sel || !S.sel.startsWith('date|') || !ds.some((d) => 'date|' + d.key === S.sel)) S.sel = ds.length ? 'date|' + ds[0].key : null;
+  } else if (!S.sel || S.sel.startsWith('date|')) S.sel = S.cards.length ? 'card|' + S.cards[0].id : null;
+}
+function selectedDay() { return S.sel && S.sel.startsWith('date|') ? +S.sel.slice(5) : null; }
+function selectedDayCode() { const d = selectedDay(); if (d == null) return ''; const t = S.takes.find((x) => x.dayKey === d && x.dayCode); return t ? t.dayCode : ''; }
+function groupRows() {
+  if (!S.sel) return S.takes;
+  if (S.sel.startsWith('date|')) { const d = +S.sel.slice(5); return S.takes.filter((t) => t.dayKey === d); }
+  if (S.sel.startsWith('card|')) { const c = +S.sel.slice(5); return S.takes.filter((t) => t.card === c); }
+  return S.takes.filter((t) => t.folderKey === S.sel);
+}
+function visibleTakes() {
+  let rows = groupRows();
+  const f = S.set.groupBy === 'date' ? S.filter : 'All';
+  if (f === 'Recorder') rows = rows.filter((t) => !t.tx);
+  if (f === 'Transmitters') rows = rows.filter((t) => t.tx);
+  const q = S.query.trim().toLowerCase();
+  if (q) rows = rows.filter((t) => [t.scene, t.take, t.folderName, t.unit, t.note, t.tc].some((x) => String(x || '').toLowerCase().includes(q)));
+  rows = rows.slice();
+  if (S.set.groupBy === 'date') rows.sort((a, b) => (a.startSec - b.startSec) || (a.tx - b.tx) || (a.slot - b.slot));
+  else rows.sort((a, b) => (a.card - b.card) || (a.folder - b.folder) || (a.slot - b.slot));
+  return rows;
+}
+
+/* ------------------------------------------------------------ render */
+function renderAll() { renderChrome(); renderSide(); renderMain(); renderPanel(); renderFoot(); renderStatus(); if (S.set.view === 'sync') renderSync(); }
+function segOn(id, v) { for (const b of $(id).children) b.classList.toggle('on', b.dataset.v === v); }
+function renderChrome() {
+  const look = S.set.appearance === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : S.set.appearance;
+  document.body.className = look;
+  $('look').textContent = look === 'dark' ? 'Daylight' : 'Dark';
+  segOn('viewseg', S.set.view); segOn('groupseg', S.set.groupBy); segOn('tabseg', S.set.tab);
+  $('files').hidden = S.set.view === 'sync'; $('sync').hidden = S.set.view !== 'sync';
+}
+function renderSide() {
+  const out = [];
+  if (S.set.groupBy === 'date') {
+    const ds = days();
+    const newest = ds.find((d) => d.key > 0);
+    const byMonth = new Map();
+    for (const d of ds) { const m = d.key > 0 ? Math.floor(d.key / 100) : 0; if (!byMonth.has(m)) byMonth.set(m, []); byMonth.get(m).push(d); }
+    for (const [m, list] of byMonth) {
+      const mk = 'm' + m;
+      const isNewest = newest && Math.floor(newest.key / 100) === m;
+      const open = isNewest !== S.months.has(mk);
+      out.push(`<button class="srow head" data-act="month" data-v="${mk}"><span class="chev">${open ? '▾' : '▸'}</span><span class="lab">${esc(m ? dmonth(m * 100 + 1) : 'Undated')}</span><span class="r">${list.length}</span></button>`);
+      if (!open) continue;
+      for (const d of list) {
+        const on = S.sel === 'date|' + d.key;
+        const sel = d.ids.reduce((n, id) => n + (S.picked.has(id) ? 1 : 0), 0);
+        const counts = [d.rec ? d.rec + ' REC' : '', d.tx ? d.tx + ' TX' : ''].filter(Boolean).join(' / ');
+        out.push(`<button class="srow${on ? ' on' : ''}" data-act="sel" data-v="date|${d.key}"><span class="chev"></span><span class="lab">${esc(dshort(d.key))}</span>${sel ? `<span class="selc">${sel} sel</span>` : ''}<span class="r">${counts}</span></button>`);
+      }
+    }
+    $('sidefoot').textContent = 'Dates come from folder names and transmitter user bits.';
+  } else {
+    for (const c of S.cards) {
+      const open = S.openCards.has(c.id);
+      const on = S.sel === 'card|' + c.id;
+      out.push(`<button class="srow${on ? ' on' : ''}" data-act="card" data-v="${c.id}"><span class="chev">${open ? '▾' : '▸'}</span><span class="lab">${esc(c.label || c.path)}</span><span class="badge ${c.tx ? 'tx' : 'rec'}">${c.tx ? 'TX' : 'REC'}</span></button>`);
+      if (!open) continue;
+      const folders = new Map();
+      for (const t of S.takes) if (t.card === c.id) { if (!folders.has(t.folderKey)) folders.set(t.folderKey, { name: t.folderName, n: 0, idx: t.folder }); folders.get(t.folderKey).n++; }
+      for (const [k, f] of [...folders].sort((a, b) => a[1].idx - b[1].idx)) {
+        out.push(`<button class="srow${S.sel === k ? ' on' : ''}" data-act="sel" data-v="${esc(k)}" style="padding-left:24px"><span class="lab">${esc(f.name)}</span><span class="r">${f.n}</span></button>`);
+      }
+    }
+    $('sidefoot').textContent = 'Cards are opened read-only.';
+  }
+  if (!S.takes.length && !S.cards.length) out.push('<div class="small" style="padding:12px 8px">No cards yet.</div>');
+  $('side').innerHTML = out.join('');
+}
+function renderMain() {
+  const rows = visibleTakes();
+  let title = 'Card Pull';
+  if (S.sel && S.sel.startsWith('date|')) title = dlong(+S.sel.slice(5));
+  else if (S.sel && S.sel.startsWith('card|')) { const c = S.cards.find((x) => 'card|' + x.id === S.sel); title = c ? (c.label || c.path) : title; }
+  else if (S.sel) { const t = S.takes.find((x) => x.folderKey === S.sel); title = t ? t.folderName : title; }
+  $('title').textContent = title;
+  const nRec = rows.filter((t) => !t.tx).length, nTx = rows.length - nRec;
+  $('subtitle').textContent = [nRec ? nRec + ' recorder take' + (nRec === 1 ? '' : 's') : '', nTx ? nTx + ' transmitter take' + (nTx === 1 ? '' : 's') : ''].filter(Boolean).join(' · ') + (S.set.groupBy === 'date' && rows.length ? ', sorted by timecode' : '');
+  const filt = S.set.groupBy === 'date'
+    ? `<label>File Filter<select class="field inline" data-chg="filter">${['All', 'Recorder', 'Transmitters'].map((f) => `<option${f === S.filter ? ' selected' : ''}>${f}</option>`).join('')}</select></label>` : '';
+  $('tools').innerHTML = `${filt}<div style="flex:1"></div><button class="btn small" data-act="selall"${rows.length ? '' : ' disabled'}>Select All</button><button class="btn small" data-act="clear"${S.picked.size ? '' : ' disabled'}>Clear</button>`;
+  if (!S.cards.length) {
+    $('list').innerHTML = `<div class="empty"><div style="font-size:34px">▭</div><b>Insert a recorder or transmitter card</b><span>Cards are read, never written.</span><div style="display:flex;gap:8px"><button class="btn" style="background:var(--accent);color:#fff;border:0" data-act="find">Find Cards</button><button class="btn" data-act="addcard">Add Card…</button></div></div>`;
+    return;
+  }
+  $('list').innerHTML = rows.map((t) => {
+    const on = S.picked.has(t.id);
+    const tx = t.tx ? '' : (t.coverage ? `<span style="font-size:12px">${esc(t.coverage)}</span>` : '<span style="font-size:12px;color:var(--sub)">no transmitter</span>');
+    const scene = t.tx ? t.unit : (t.scene || '—'), take = t.tx ? String(t.slot) : (t.take || '—');
+    return `<div class="row${on ? ' on' : ''}" data-id="${t.id}" title="${esc(t.folderName + (t.names.length ? ' · ' + t.names.join('  ') : ''))}">` +
+      `<span><input type="checkbox" tabindex="-1"${on ? ' checked' : ''} aria-label="Select"></span>` +
+      `<span class="badge ${t.tx ? 'tx' : 'rec'}">${t.tx ? 'TX' : 'REC'}</span>` +
+      `<span class="mono" style="font-size:12px">${esc(t.tc)}</span><span class="mono" style="font-size:12px;color:var(--sub)">${esc(t.tcEnd)}</span>` +
+      `<span style="font-weight:600">${esc(scene)}</span><span style="font-weight:600">${esc(take)}</span>` +
+      `<span style="color:var(--sub)">${t.tracks} track${t.tracks === 1 ? '' : 's'}</span>${tx ? tx : '<span></span>'}<span style="font-variant-numeric:tabular-nums">${dur(t.seconds)}</span></div>`;
+  }).join('') || '<div class="empty">No takes match.</div>';
+}
+
+const sel = (key, opts, v) => `<select class="field" data-chg="${key}">${opts.map(([val, lab]) => `<option value="${esc(val)}"${String(val) === String(v) ? ' selected' : ''}>${esc(lab)}</option>`).join('')}</select>`;
+const chk = (key, label, v) => `<label class="check"><input type="checkbox" data-chg="${key}"${v ? ' checked' : ''}> ${esc(label)}</label>`;
+const seg = (key, opts, v, dis) => `<div class="seg">${opts.map(([val, lab]) => `<button data-act="setseg" data-k="${key}" data-v="${esc(val)}" class="${String(val) === String(v) ? 'on' : ''}"${dis && dis(val) ? ' disabled' : ''}>${esc(lab)}</button>`).join('')}</div>`;
+function validTC(s) { if (!s) return true; const p = s.trim().split(/[:;.]/).map(Number); return p.length === 4 && p.every((x) => Number.isInteger(x) && x >= 0) && p[0] < 24 && p[1] < 60 && p[2] < 60 && p[3] < 31; }
+function trackSummary() { const m = S.set.tracks & 0xFFFFFF; if (m === 0xFFFFFF) return 'All Tracks'; const on = []; for (let i = 0; i < 24; i++) if (m >> i & 1) on.push(i + 1); return on.length ? 'Tracks ' + on.join(',') : 'No Tracks!'; }
+const MODES = [['add', 'Add as New Tracks', 'Recorder file plus a TX track per transmitter'], ['txonly', 'Transmitters Only', 'New polywav matching each recorder file'],
+  ['replace', 'Replace a Track', 'Swap the matching recorder track for its transmitter'], ['merge', 'Merge Transmitters', 'No recorder: one polywav per stretch of timecode']];
+function recorderTrackNames() {
+  const rec = S.takes.filter((t) => !t.tx), selr = rec.filter((t) => S.picked.has(t.id));
+  const out = [];
+  for (const r of (selr.length ? selr : rec)) for (const n of r.names) { const nm = n.includes(':') ? n.slice(n.indexOf(':') + 1) : n; if (nm && !out.includes(nm)) out.push(nm); }
+  return out;
+}
+function renderPanel() {
+  const s = S.set, busy = S.job.running;
+  let h = '';
+  if (s.tab === 'convert') {
+    h += `<div class="sect">OUTPUT</div><div class="fld">Format${seg('format', [['wav', 'WAV'], ['mp3', 'MP3'], ['aac', 'AAC']], s.format, (v) => v === 'aac' && !S.aac)}</div>`;
+    if (s.format !== 'wav') h += `<div class="fld">Bitrate${sel('bitrate', [128, 192, 256, 320].map((b) => [b, b + ' kbps']), s.bitrate)}</div><div class="small">${s.format === 'mp3' ? 'MP3' : 'AAC (.m4a)'} files are mono or stereo: takes with more than two tracks become one file per track.</div>`;
+    h += `<div class="fld">File Type${seg('layout', [['poly', 'Poly'], ['mono', 'Mono'], ['rf64', 'RF64']], s.layout)}</div>`;
+    h += `<div class="grid2"><div class="fld">Bit Depth${sel('bits', [[16, '16-bit'], [24, '24-bit'], [32, '32-bit float']], s.bits)}</div>`;
+    h += `<div class="fld">Sample Rate${sel('rate', [[0, 'Keep'], [32000, '32 kHz'], [44100, '44.1 kHz'], [48000, '48 kHz'], [48048, '48.048 kHz']], s.rate)}</div>`;
+    h += `<div class="fld">Max File Size${sel('maxBytes', [['0', '4 GB'], [String(0xFF000000), '4 GB'], [String(0x7F000000), '2 GB'], [String(0x3F000000), '1 GB'], ['600000000', '660 MB']].filter((x, i) => i !== 1), s.maxBytes)}</div>`;
+    h += `<div class="fld">Timecode${sel('tcmode', [['pullup', 'TC Pullup'], ['normal', 'Normal'], ['pulldown', 'TC Pulldown']], s.tcmode)}</div></div>`;
+    h += `<div class="grid2"><div class="fld">From<input class="field mono${validTC(s.from) ? '' : ' bad'}" placeholder="HH:MM:SS:FF" data-chg="from" value="${esc(s.from)}"></div><div class="fld">To<input class="field mono${validTC(s.to) ? '' : ' bad'}" placeholder="HH:MM:SS:FF" data-chg="to" value="${esc(s.to)}"></div></div>`;
+    h += `<div style="display:flex;flex-direction:column;gap:10px">${chk('report', 'Write Sound Report', s.report)}${chk('sceneNames', 'Name Files by Scene & Take', s.sceneNames)}${chk('skip', 'Skip Existing Files', s.skip)}</div>`;
+    h += `<div class="note">Transmitter takes convert to 48 kHz unless you pick another rate.</div>`;
+    h += `<details${S.moreConvert ? ' open' : ''} data-det="moreConvert"><summary>More Options</summary><div>` +
+      `<label class="check">TC Offset <input class="field mono" style="width:70px;height:28px" data-chg="tcOffset" value="${esc(s.tcOffset)}"> <span style="color:var(--sub)">ms</span></label>` +
+      `${chk('force48k', 'Stamp 47.952/48.048 kHz as 48 kHz', s.force48k)}<div style="display:flex;gap:10px;align-items:center"><button class="btn small" data-act="tracks">Tracks…</button><span class="small">${esc(trackSummary())}</span></div></div></details>`;
+  } else {
+    h += MODES.map(([k, t, d]) => `<button class="mode${s.conformMode === k ? ' on' : ''}" data-act="setseg" data-k="conformMode" data-v="${k}"><span class="dot"></span><span><b>${t}</b><span>${d}</span></span></button>`).join('');
+    if (s.conformMode !== 'merge') {
+      const src = s.recSource;
+      h += `<div class="fld">Recorder Files${sel('recSource', [['selected', 'Selected Recorder Takes'], ['folder', 'Mirror Card or BWF Folder…'], ['report', 'Sound Report…']], src)}` +
+        `<span class="small">${src === 'folder' ? esc(s.recFolder || 'No folder chosen') + ' — every WAV in it is conformed as it is; nothing is written to it.' : src === 'report' ? esc((s.conformReport || '').split('/').pop() || 'No report chosen') + ' — its WAV files must be in the same folder.' : 'The selected recorder takes are converted to poly WAV first.'}</span></div>`;
+    }
+    if (s.conformMode === 'replace') {
+      const names = recorderTrackNames();
+      h += `<div class="fld">Track to Replace${names.length ? sel('replace', [['', 'Matching Track (Automatic)']].concat(names.map((n) => [n, n])), s.replace)
+        : `<input class="field" placeholder="Track name or number (blank = matching track)" data-chg="replace" value="${esc(s.replace)}">`}</div>${chk('matchLevel', "Match the Replaced Track's Level", s.matchLevel)}`;
+    }
+    h += chk('align', 'Measure Latency and Drift', s.align);
+    h += `<details${S.moreConform ? ' open' : ''} data-det="moreConform"><summary>More Options</summary><div>` +
+      (s.conformMode === 'merge' ? `<span class="small">${selectedDay() == null ? 'Merges every day on the transmitter cards. Pick a date in the sidebar to merge just that day.' : 'Merges the day selected in the sidebar.'}</span>` : '') +
+      `<label class="check">${s.align ? 'If Not Measurable' : 'Fixed Offset'} <input class="field mono" style="width:64px;height:28px" data-chg="offset" value="${esc(s.offset)}"> <span style="color:var(--sub)">ms</span></label></div></details>`;
+    if (S.measured.length) {
+      h += `<button class="srow head" style="margin:0;padding:4px 0" data-act="measured"><span class="chev">${s.measuredOpen ? '▾' : '▸'}</span><span class="lab">MEASURED</span><span class="r">${S.measured.length} file${S.measured.length === 1 ? '' : 's'}</span></button>`;
+      if (s.measuredOpen) h += '<div>' + S.measured.slice(-60).map((m) => `<div style="display:flex;gap:8px;padding:8px 0;border-top:1px solid var(--line);font-size:12px"><span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.file)}</span><span style="color:var(--sub)">${esc(m.track)}</span><span class="mono">${esc(m.ms)} ms</span></div>`).join('') + '</div>';
+    }
+  }
+  const panel = $('panel');
+  const top = panel.scrollTop;
+  panel.innerHTML = h;
+  panel.scrollTop = top;
+  for (const el of panel.querySelectorAll('input,select,button')) if (busy && !el.matches('[data-det] summary')) el.disabled = true;
+}
+function outShort(p) { if (!p) return 'Not Chosen'; return p.replace(/^[A-Za-z]:\/Users\/[^/]+\//, '').replace(/^\/home\/[^/]+\//, '').replace(/^\/Users\/[^/]+\//, '').split('/').join(' › '); }
+function coverageNote() {
+  const day = selectedDay(); if (day == null) return '';
+  const rec = S.takes.filter((t) => !t.tx && t.dayKey === day); if (!rec.length) return '';
+  const none = rec.filter((t) => !t.coverage).length;
+  const units = [...new Set(S.takes.filter((t) => t.tx && t.dayKey === day).map((t) => t.unit))];
+  if (!units.length) return 'No transmitter takes on this day';
+  return none ? `${none} of ${rec.length} have no transmitter coverage` : `Every recorder take has ${units.join(', ')} coverage`;
+}
+function renderFoot() {
+  const s = S.set, conform = s.tab === 'conform', busy = S.job.running;
+  const picked = [...S.picked].map((id) => S.byId.get(id)).filter(Boolean);
+  let label;
+  if (!s.output) label = 'Choose Output Folder…';
+  else if (!conform) label = picked.length ? `Convert ${picked.length} Take${picked.length === 1 ? '' : 's'}` : 'Convert';
+  else if (s.conformMode === 'merge') label = selectedDay() == null ? 'Merge Transmitters' : 'Merge This Day';
+  else if (s.recSource === 'folder' && s.recFolder) label = 'Conform Folder';
+  else if (s.recSource === 'report' && s.conformReport) label = 'Conform Sound Report';
+  else { const n = picked.filter((t) => !t.tx).length; label = n ? `Conform ${n} File${n === 1 ? '' : 's'}` : 'Conform'; }
+  const hasTx = S.cards.some((c) => c.tx);
+  const dis = busy || (s.output && (conform ? !hasTx : !picked.length));
+  const suffix = conform ? (s.conformMode === 'merge' ? 'Merged_<date>' : '<folder>_Conformed') : '';
+  const note = conform && s.conformMode !== 'merge' ? coverageNote() : '';
+  $('foot').innerHTML = `<div class="hr"></div><div class="fld">Save To<div class="saveto"><span class="p" title="${esc(s.output)}">${esc(outShort(s.output))}</span><button class="btn small" data-act="output">${s.output ? 'Change…' : 'Choose…'}</button></div>${suffix && s.output ? `<span class="small">Results go in ${esc(suffix)}</span>` : ''}</div>` +
+    `<button class="btn prim" data-act="primary"${dis ? ' disabled' : ''}>${esc(label)}</button>${note ? `<div class="small" style="text-align:center">${esc(note)}</div>` : ''}`;
+}
+function durationText(sec) { const t = Math.max(1, Math.round(sec)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60; return h ? `${h} h ${m} min` : m ? (m >= 10 ? `${m} min` : `${m} min ${s} s`) : `${s} s`; }
+function renderStatus() {
+  const j = S.job;
+  $('sdot').classList.toggle('busy', !!j.running);
+  const last = S.log.length ? S.log[S.log.length - 1].replace(/^\S+\s+/, '') : 'Ready';
+  $('slast').textContent = last;
+  if (j.running) {
+    const f = j.phaseFraction || 0, el = (j.phaseElapsedMs || 0) / 1000;
+    const eta = f > 0.01 && f < 1 && el > 3 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
+    $('sprog').innerHTML = `<span style="display:inline-flex;gap:12px;align-items:center"><progress max="1" value="${j.progress || 0}"></progress><span style="color:var(--text);min-width:128px">${esc(j.phase ? j.phase + ': ' : '')}${Math.floor(f * 100)}%</span><span style="min-width:104px">${esc(eta)}</span>${j.label ? `<span>${esc(j.label)}</span>` : ''}<button class="link" data-act="stop">Stop</button></span>`;
+  } else $('sprog').innerHTML = '';
+  if (!$('logpop').hidden) { const lp = $('logpop'); const atEnd = lp.scrollTop + lp.clientHeight >= lp.scrollHeight - 4; lp.textContent = S.log.join('\n'); if (atEnd) lp.scrollTop = lp.scrollHeight; }
+}
+
+/* ------------------------------------------------------------ events */
+document.addEventListener('click', async (e) => {
+  const row = e.target.closest('.row');
+  if (row) { clickRow(row.dataset.id, e.shiftKey); return; }
+  const b = e.target.closest('[data-act]');
+  if (!b || b.disabled) return;
+  const a = b.dataset.act, v = b.dataset.v;
+  try {
+    switch (a) {
+    case 'view': setS('view', v); renderChrome(); if (v === 'sync') renderSync(); break;
+    case 'group': setS('groupBy', v); S.sel = null; fixGroup(); renderAll(); break;
+    case 'tab': setS('tab', v); renderChrome(); renderPanel(); renderFoot(); break;
+    case 'month': if (S.months.has(v)) S.months.delete(v); else S.months.add(v); renderSide(); break;
+    case 'sel': S.sel = v; renderSide(); renderMain(); renderPanel(); renderFoot(); break;
+    case 'card': { const id = +v; if (S.openCards.has(id)) S.openCards.delete(id); else S.openCards.add(id); S.sel = 'card|' + id; renderSide(); renderMain(); break; }
+    case 'selall': for (const t of visibleTakes()) S.picked.add(t.id); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
+    case 'clear': S.picked.clear(); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
+    case 'setseg': { const k = b.dataset.k; setS(k, /^\d+$/.test(v) && k !== 'maxBytes' ? +v : v); renderPanel(); renderFoot(); break; }
+    case 'measured': setS('measuredOpen', !S.set.measuredOpen); renderPanel(); break;
+    case 'addcard': { const p = await pickPath({ title: 'Add a card — choose the card, its ZFILES folder, or a transmitter unit folder', mode: 'dir', cards: true }); if (p) { await api('cards/add', { path: p }); await loadTakes(); } break; }
+    case 'find': { const r = await api('cards/find', {}); if (r.mirrors && r.mirrors.length && !S.set.recFolder) { setS('recFolder', r.mirrors[0]); setS('recSource', 'folder'); log('Mirror card ' + r.mirrors[0] + ': set as the recorder files for Conform'); } await loadTakes(); break; }
+    case 'output': { const p = await pickPath({ title: 'Choose the output folder', mode: 'dir', start: S.set.output || S.defaultOutput, create: true }); if (p) { setS('output', p); renderFoot(); } break; }
+    case 'tracks': trackDialog(); break;
+    case 'primary': await primary(); break;
+    case 'stop': await api('stop', {}); break;
+    case 'log': $('logpop').hidden = !$('logpop').hidden; renderStatus(); $('logpop').scrollTop = 1e9; break;
+    case 'look': setS('appearance', document.body.className === 'dark' ? 'light' : 'dark'); renderChrome(); if (S.set.view === 'sync') renderSync(); break;
+    case 'openreport': { const p = await pickPath({ title: 'Choose a ConformReport.csv', mode: 'file', ext: '.csv' }); if (p) await addSyncReport(p); break; }
+    case 'syncrow': if (S.sync.selected !== v) { S.sync.selected = v; S.sync.center = -1; S.sync.nudge = 0; stopAudio(); } renderSync(); loadSync(); break;
+    case 'sy': syncAction(b.dataset.k, v); break;
+    }
+  } catch (err) { log(err.message); }
+});
+document.addEventListener('change', async (e) => {
+  const el = e.target.closest('[data-chg]');
+  if (!el) return;
+  const k = el.dataset.chg;
+  if (k === 'filter') { S.filter = el.value; renderMain(); return; }
+  let v = el.type === 'checkbox' ? el.checked : el.value;
+  if (['bits', 'rate', 'bitrate', 'tcOffset'].includes(k)) v = parseInt(v, 10) || 0;
+  if (k === 'offset') v = parseFloat(v) || 0;
+  if (k === 'recSource') {
+    if (v === 'folder') { const p = await pickPath({ title: "Choose the recorder's mirror card, or a folder of BWF files", mode: 'dir', start: S.set.recFolder }); if (!p) { renderPanel(); return; } setS('recFolder', p); }
+    if (v === 'report') { const p = await pickPath({ title: 'Choose a sound report CSV; its WAV files must be in the same folder', mode: 'file', ext: '.csv', start: S.set.conformReport }); if (!p) { renderPanel(); return; } setS('conformReport', p); }
+  }
+  setS(k, v); renderPanel(); renderFoot();
+});
+document.addEventListener('toggle', (e) => { const d = e.target; if (d.dataset && d.dataset.det) S[d.dataset.det] = d.open; }, true);
+$('q').addEventListener('input', (e) => { S.query = e.target.value; renderMain(); });
+function clickRow(id, shift) {
+  const rows = visibleTakes();
+  if (shift && S.anchor) {
+    const i = rows.findIndex((t) => t.id === S.anchor), j = rows.findIndex((t) => t.id === id);
+    if (i >= 0 && j >= 0) { for (let k = Math.min(i, j); k <= Math.max(i, j); k++) S.picked.add(rows[k].id); }
+  } else if (S.picked.has(id)) S.picked.delete(id); else S.picked.add(id);
+  S.anchor = id;
+  renderSide(); renderMain(); renderPanel(); renderFoot();
+}
+function log(msg) { const d = new Date(); S.log.push(d.toTimeString().slice(0, 8) + '  ' + msg); renderStatus(); }
+
+async function primary() {
+  const s = S.set;
+  if (!s.output) { const p = await pickPath({ title: 'Choose the output folder', mode: 'dir', start: S.defaultOutput, create: true }); if (p) { setS('output', p); renderFoot(); } return; }
+  const picked = [...S.picked].map((id) => S.byId.get(id)).filter(Boolean)
+    .sort((a, b) => (a.card - b.card) || (a.folder - b.folder) || (a.slot - b.slot));
+  const common = { out: s.output, layout: s.layout, bits: s.bits, tracks: s.tracks, sceneNames: s.sceneNames, tcmode: s.tcmode, tcOffset: s.tcOffset,
+    force48k: s.force48k, skip: s.skip, rate: s.rate, maxBytes: s.maxBytes, from: s.from.trim(), to: s.to.trim(), format: s.format, bitrate: s.bitrate, report: s.report };
+  if (s.tab === 'convert') {
+    await api('convert', Object.assign({ take: picked.map((t) => t.id) }, common));
+  } else {
+    S.measured = [];
+    const recs = picked.filter((t) => !t.tx).map((t) => t.id);
+    const p = Object.assign({ take: recs, mode: s.conformMode, align: s.align, offset: s.offset, matchLevel: s.matchLevel, replace: s.conformMode === 'replace' ? s.replace : '',
+      outRate: s.rate || 48000, day: s.conformMode === 'merge' ? selectedDayCode() : '' }, common);
+    if (s.conformMode !== 'merge' && s.recSource === 'folder' && s.recFolder) p.recdir = s.recFolder;
+    if (s.conformMode !== 'merge' && s.recSource === 'report' && s.conformReport) p.report = s.conformReport;
+    await api('conform', p);
+  }
+  S.job.running = true; renderPanel(); renderFoot(); renderStatus();
+}
+
+/* ------------------------------------------------------------ polling */
+let lastCardsVersion = 0;
+async function poll() {
+  try {
+    const st = await apiGet('status', { since: S.logSeq, reports: S.reportsSeen });
+    const wasRunning = S.job.running;
+    S.job = st.job;
+    if (st.log.length) {
+      for (const line of st.log) {
+        S.log.push(line);
+        const m = measuredRow(line.replace(/^\S+\s+/, '').trim());
+        if (m) S.measured.push(m);
+      }
+      if (S.log.length > 3000) S.log.splice(0, S.log.length - 3000);
+      if (S.set.tab === 'conform' && S.measured.length) renderPanel();
+    }
+    S.logSeq = st.logSeq;
+    for (const r of st.reports) await addSyncReport(r, true);
+    S.reportsSeen = st.reportsCount;
+    if (st.cardsVersion !== lastCardsVersion) { lastCardsVersion = st.cardsVersion; await loadTakes(); }
+    if (wasRunning && !S.job.running) { renderPanel(); renderFoot(); if (S.set.view === 'sync' && !S.sync.ex) loadSync(); }
+    renderStatus();
+  } catch (e) { /* the app has quit */ }
+  setTimeout(poll, S.job.running ? 400 : 900);
+}
+function measuredRow(line) {
+  const a = line.indexOf(' ← '); if (a < 0) return null;
+  const file = line.slice(0, a), rest = line.slice(a + 3);
+  const tm = /matches ([^,]+)/.exec(rest), lm = /latency (-?[0-9.]+)/.exec(rest) || /used (-?[0-9.]+)/.exec(rest);
+  return { file, track: tm ? tm[1] : '—', ms: lm ? lm[1] : '—' };
+}
+
+/* ------------------------------------------------------- folder picker */
+function pickPath(opt) {
+  return new Promise((resolve) => {
+    let cur = opt.start || '', chosen = '', data = null;
+    const close = (v) => { $('modal').innerHTML = ''; document.removeEventListener('keydown', key); resolve(v); };
+    const key = (e) => { if (e.key === 'Escape') close(''); };
+    document.addEventListener('keydown', key);
+    async function go(p) {
+      try { data = await api('fs', { path: p, ext: opt.ext || '' }); cur = data.path; chosen = ''; }
+      catch (e) { data = data || { roots: [], entries: [], path: p }; }
+      draw();
+    }
+    function draw() {
+      const ents = data.entries.slice().sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+      $('modal').innerHTML = `<div class="modal-bg"><div class="modal" role="dialog" aria-label="${esc(opt.title)}"><header>${esc(opt.title)}</header>` +
+        `<div class="fs where"><button class="btn small" data-fs="up"${data.parent ? '' : ' disabled'}>↑</button><input class="field mono" id="fspath" value="${esc(cur)}" style="height:28px"></div>` +
+        `<div class="fs"><div class="roots">${data.roots.map((r) => `<button class="ent" data-fs="go" data-p="${esc(r.path)}"><span class="ic">▤</span>${esc(r.label === 'Drive' ? r.path : r.label)}</button>`).join('')}</div>` +
+        `<div class="ents">${ents.map((x) => `<button class="ent${chosen === x.name ? ' on' : ''}" data-fs="${x.dir ? 'dir' : 'file'}" data-n="${esc(x.name)}"><span class="ic">${x.dir ? '▸' : '·'}</span><span style="flex:1">${esc(x.name)}</span>${x.card ? '<span class="tag">CARD</span>' : ''}</button>`).join('') || '<div class="small" style="padding:8px">Empty folder</div>'}</div></div>` +
+        `<footer>${opt.create ? '<button class="btn small" data-fs="mk" style="margin-right:auto">New Folder…</button>' : ''}<button class="btn small" data-fs="cancel">Cancel</button><button class="btn small" data-fs="ok" style="background:var(--accent);color:#fff;border:0">${opt.mode === 'file' ? 'Open' : 'Choose This Folder'}</button></footer></div></div>`;
+      const m = $('modal');
+      m.querySelector('#fspath').addEventListener('change', (e) => go(e.target.value));
+      m.onclick = (e) => {
+        const b = e.target.closest('[data-fs]'); if (!b) { if (e.target.classList.contains('modal-bg')) close(''); return; }
+        const join = (n) => cur.replace(/\/$/, '') + '/' + n;
+        switch (b.dataset.fs) {
+        case 'up': go(data.parent); break;
+        case 'go': go(b.dataset.p); break;
+        case 'dir': if (e.detail >= 2 || chosen === b.dataset.n) go(join(b.dataset.n)); else { chosen = b.dataset.n; draw(); } break;
+        case 'file': if (e.detail >= 2) close(join(b.dataset.n)); else { chosen = b.dataset.n; draw(); } break;
+        case 'cancel': close(''); break;
+        case 'mk': { const n = prompt('New folder name'); if (n) { const p = join(n); api('mkdir', { path: p }).then(() => go(p)).catch((err) => alert(err.message)); } break; }
+        case 'ok':
+          if (opt.mode === 'file') { if (chosen) close(join(chosen)); }
+          else close(chosen && opt.cards ? join(chosen) : (chosen ? join(chosen) : cur));
+          break;
+        }
+      };
+    }
+    go(cur);
+  });
+}
+
+function trackDialog() {
+  let m = S.set.tracks & 0xFFFFFF;
+  const draw = () => {
+    $('modal').innerHTML = `<div class="modal-bg"><div class="modal" style="width:520px"><header>Source Tracks to Convert</header><div style="display:grid;grid-template-columns:repeat(8,1fr);gap:8px;padding:12px 16px">` +
+      Array.from({ length: 24 }, (_, i) => `<label class="check"><input type="checkbox" data-tr="${i}"${m >> i & 1 ? ' checked' : ''}> ${i + 1}</label>`).join('') +
+      `</div><footer><button class="btn small" data-tk="all" style="margin-right:auto">Select All</button><button class="btn small" data-tk="none">Deselect All</button><button class="btn small" data-tk="done" style="background:var(--accent);color:#fff;border:0">Done</button></footer></div></div>`;
+  };
+  draw();
+  $('modal').onclick = (e) => {
+    const t = e.target.closest('[data-tr]'); if (t) { m ^= 1 << +t.dataset.tr; return; }
+    const b = e.target.closest('[data-tk]'); if (!b) return;
+    if (b.dataset.tk === 'all') { m = 0xFFFFFF; draw(); } else if (b.dataset.tk === 'none') { m = 0; draw(); }
+    else { setS('tracks', m); $('modal').innerHTML = ''; $('modal').onclick = null; renderPanel(); }
+  };
+}
+
+/* ---------------------------------------------------------------- sync */
+function csvFields(line) {
+  const out = []; let cur = '', q = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) { if (c === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true; else if (c === ',') { out.push(cur); cur = ''; } else cur += c;
+  }
+  out.push(cur); return out;
+}
+async function addSyncReport(path, quiet) {
+  let text;
+  try { const r = await api('file', { path }, true); text = await r.text(); } catch (e) { if (!quiet) log(e.message); return; }
+  const lines = text.split(/\r?\n/).filter(Boolean);
+  if (!lines.length) return;
+  const h = csvFields(lines[0]), col = (n) => h.indexOf(n);
+  const dir = path.slice(0, path.lastIndexOf('/'));
+  const fallback = dir.endsWith('_Conformed') ? dir.slice(0, -10) : dir;
+  const rows = [];
+  lines.slice(1).forEach((l, i) => {
+    const f = csvFields(l), v = (c) => (c >= 0 && c < f.length ? f[c] : '');
+    const rec = v(col('RecorderFile')), out = v(col('OutputFile')), take = parseInt(v(col('TransmitterTake')), 10) || 0, note = v(col('Notes'));
+    if (!rec || !out || !take || note === 'merged by timecode') return;
+    rows.push({ id: path + '#' + i, report: path, recorderFile: rec, recorderPath: v(col('RecorderPath')) || fallback + '/' + rec, outputPath: dir + '/' + out,
+      unit: v(col('Transmitter')), take, track: v(col('MatchedTrack')), corr: +v(col('Correlation')) || 0, lat0: +v(col('LatencyStartMs')) || 0,
+      lat1: +v(col('LatencyEndMs')) || 0, drift: +v(col('DriftPpm')) || 0 });
+  });
+  S.sync.rows = S.sync.rows.filter((r) => r.report !== path).concat(rows);
+  if (!rows.length && !quiet) log('No conformed recorder files to compare in ' + path);
+  if (S.set.view === 'sync') { renderSync(); if (!S.sync.ex) loadSync(); }
+}
+function syncLabel(r) { const n = r.recorderFile.split('/').pop(); const m = /^(.+?)_T([^_]+)_/.exec(n); return m ? m[1] + ' / ' + m[2] : n.replace(/\.[^.]+$/, ''); }
+function curSync() { return S.sync.rows.find((r) => r.id === S.sync.selected) || S.sync.rows[0]; }
+let syncReq = 0;
+async function loadSync() {
+  const r = curSync(); if (!r) return;
+  const my = ++syncReq;
+  S.sync.loading = true; S.sync.err = ''; renderSync();
+  try {
+    const meta = await api('sync/load', { rec: r.recorderPath, track: r.track, conf: r.outputPath, unit: r.unit, take: r.take, center: S.sync.center });
+    const pcm = async (w) => new Float32Array(await (await api('sync/pcm', { which: w }, true)).arrayBuffer());
+    const ex = Object.assign(meta, { rec: await pcm('rec'), tx: meta.hasTx ? await pcm('tx') : null, conf: meta.hasConf ? await pcm('conf') : null });
+    if (my !== syncReq) return;
+    S.sync.ex = ex; S.sync.loadedId = r.id;
+    if (!meta.cardLoaded) S.sync.err = `Load the ${r.unit} card to compare before conform.`;
+  } catch (e) { if (my === syncReq) { S.sync.err = e.message; S.sync.ex = null; } }
+  if (my === syncReq) { S.sync.loading = false; renderSync(); }
+}
+function mmss(s) { const m = Math.floor(s / 60); return m + ':' + (s - m * 60).toFixed(1).padStart(4, '0'); }
+const signedMs = (v) => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2) + ' ms';
+function txSamples(ex, before, shiftMs) {
+  if (!before) return ex.conf;
+  if (!ex.tx) return null;
+  const sh = Math.round(shiftMs * ex.rate / 1000), out = new Float32Array(ex.rec.length);
+  for (let i = 0; i < out.length; i++) { const j = i + ex.txMargin - sh; if (j >= 0 && j < ex.tx.length) out[i] = ex.tx[j]; }
+  return out;
+}
+function syncAction(k, v) {
+  const sy = S.sync;
+  if (k === 'before') sy.before = v === '1';
+  if (k === 'stacked') sy.stacked = v === '1';
+  if (k === 'zoom') sy.zoom = +v;
+  if (k === 'snap') { const r = curSync(); if (r) sy.nudge = r.lat0; }
+  if (k === 'reset') sy.nudge = 0;
+  if (k === 'onset') { sy.center = -1; loadSync(); }
+  if (k === 'play') play(v);
+  if (k !== 'play') renderSync();
+}
+let audioCtx = null, audioSrc = null;
+function stopAudio() { try { if (audioSrc) audioSrc.stop(); } catch (e) { /* already stopped */ } audioSrc = null; }
+function play(which) {
+  const ex = S.sync.ex; if (!ex) return;
+  const tx = txSamples(ex, S.sync.before, S.sync.nudge);
+  const L = ex.rec, R = which === 'rec' ? ex.rec : tx; if (!R) return;
+  const left = which === 'tx' ? tx : L;
+  audioCtx = audioCtx || new AudioContext();
+  stopAudio();
+  const n = Math.min(left.length, R.length), b = audioCtx.createBuffer(2, n, ex.rate);
+  const gain = (v) => { let p = 0; for (let i = 0; i < v.length; i++) p = Math.max(p, Math.abs(v[i])); return p > 1e-6 ? Math.min(0.5 / p, 100) : 1; };
+  const gl = gain(left), gr = gain(R), a = b.getChannelData(0), c = b.getChannelData(1);
+  for (let i = 0; i < n; i++) { a[i] = left[i] * gl; c[i] = R[i] * gr; }
+  audioSrc = audioCtx.createBufferSource(); audioSrc.buffer = b; audioSrc.connect(audioCtx.destination); audioSrc.start();
+}
+function css(v) { return getComputedStyle(document.body).getPropertyValue(v).trim(); }
+function renderSync() {
+  const sy = S.sync, rows = sy.rows, r = curSync();
+  $('synclist').innerHTML = rows.map((x) => `<button class="srow${r && x.id === r.id ? ' on' : ''}" data-act="syncrow" data-v="${esc(x.id)}" title="${esc(x.recorderPath)}" style="padding:8px 10px"><span class="lab" style="display:flex;flex-direction:column;gap:2px"><b style="font-weight:600">${esc(syncLabel(x))}</b><span class="small">${esc(x.unit)} take ${x.take} · ${esc(x.track || 'no match')}</span></span><span class="mono" style="font-size:12px">${x.lat0.toFixed(1)} ms</span></button>`).join('');
+  const folders = [...new Set(rows.map((x) => x.report.split('/').slice(-2, -1)[0]))];
+  $('syncfoot').textContent = rows.length ? 'From ' + folders.join(', ') : 'Conform files, or open a ConformReport.csv from an earlier run.';
+  const m = $('syncmain');
+  if (!r) { m.innerHTML = `<div class="empty"><div style="font-size:34px">∿</div><b>Nothing to compare yet</b><span>Conformed files show up here, or open a ConformReport.csv.</span><button class="btn" data-act="openreport">Open Conform Report…</button></div>`; return; }
+  if (!sy.ex && !sy.loading && !sy.err) loadSync();
+  const ex = sy.ex && sy.loadedId === r.id ? sy.ex : null;
+  const stats = [['Transmitter', `${r.unit} take ${r.take}`], ['Matched track', r.track || '—'], ['Latency (start → end)', `${r.lat0.toFixed(2)} → ${r.lat1.toFixed(2)} ms`],
+    ['Transmitter clock', (r.drift >= 0 ? '+' : '−') + Math.abs(r.drift).toFixed(2) + ' ppm'], ['Correlation', r.corr.toFixed(3)]];
+  let h = `<div class="title" style="padding:0"><h1>${esc(syncLabel(r))}</h1><span>${esc(r.recorderFile.split('/').pop())}${ex ? ' · ' + mmss(ex.length) : ''}</span>${sy.loading ? '<span>loading…</span>' : ''}</div>` +
+    `<div class="stats">${stats.map(([a, b]) => `<div class="stat"><span>${esc(a)}</span><b class="mono">${esc(b)}</b></div>`).join('')}</div>`;
+  if (ex) {
+    const txv = txSamples(ex, sy.before, sy.before ? sy.nudge : 0);
+    const verdict = !sy.before ? (ex.conf ? 'After conform the transmitter track should sit on the recorder track.' : 'The conformed file has no transmitter track to compare.')
+      : !ex.tx ? `Load the ${r.unit} card to see the transmitter before conform.`
+      : Math.abs(sy.nudge - ex.peakMs) < 1 ? `Lined up: shifting the transmitter ${signedMs(sy.nudge)} matches the recorder.`
+      : `The transmitter card is ${Math.abs(ex.peakMs).toFixed(1)} ms ${ex.peakMs >= 0 ? 'early' : 'late'} at its stamped timecode. Drag the slider or snap to the measured latency.`;
+    const top = Math.max(50, Math.ceil(Math.max(r.lat0, r.lat1) + 10));
+    const txLabel = sy.before ? `${r.unit} card at its stamped timecode${sy.nudge ? ', shifted ' + signedMs(sy.nudge) : ''}` : `TX ${r.unit} track in the conformed file`;
+    h += `<div style="display:flex;flex-direction:column;gap:4px"><div style="display:flex;font-size:12px;color:var(--sub);gap:8px"><span style="flex:1">Whole file · ${esc(r.track)} — click to look somewhere else</span><span>${sy.center < 0 ? 'Loudest onset at ' : 'At '}${mmss(ex.onset)}</span>${sy.center >= 0 ? '<button class="link" data-act="sy" data-k="onset">Loudest Onset</button>' : ''}</div><canvas id="ov" height="44" class="card" style="padding:0;height:44px;cursor:pointer"></canvas></div>` +
+      `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg"><button data-act="sy" data-k="before" data-v="1" class="${sy.before ? 'on' : ''}">Before conform</button><button data-act="sy" data-k="before" data-v="0" class="${sy.before ? '' : 'on'}">After conform</button></div>` +
+      `<div class="seg"><button data-act="sy" data-k="stacked" data-v="0" class="${sy.stacked ? '' : 'on'}">Overlay</button><button data-act="sy" data-k="stacked" data-v="1" class="${sy.stacked ? 'on' : ''}">Stacked</button></div>` +
+      `<div class="seg">${[10, 25, 75].map((z) => `<button data-act="sy" data-k="zoom" data-v="${z}" class="${sy.zoom === z ? 'on' : ''}">±${z} ms</button>`).join('')}</div><div style="flex:1"></div>` +
+      `<button class="btn small" data-act="sy" data-k="play" data-v="rec">▶ Recorder</button><button class="btn small" data-act="sy" data-k="play" data-v="tx"${txv ? '' : ' disabled'}>▶ Transmitter</button><button class="btn small" data-act="sy" data-k="play" data-v="both" title="Recorder in the left ear, transmitter in the right"${txv ? '' : ' disabled'}>▶ Both</button></div>` +
+      `<div class="card"><div class="legend"><span><i style="background:var(--recFg)"></i>Recorder · ${esc(r.track)}</span><span><i style="background:${sy.before ? 'var(--text)' : 'var(--accent)'}"></i>${esc(txv ? txLabel : (sy.before ? `Load the ${r.unit} card to see it before conform` : 'No transmitter track in the conformed file'))}</span><span style="flex:1"></span><span>±${sy.zoom} ms around ${sy.center < 0 ? 'the loudest onset' : 'the chosen point'}</span></div><canvas id="wv" height="${sy.stacked ? 278 : 238}" style="height:${sy.stacked ? 278 : 238}px"></canvas></div>` +
+      (sy.before && ex.tx ? `<div style="display:flex;gap:12px;align-items:center"><span>Shift transmitter</span><input type="range" id="nudge" min="-10" max="${top}" step="0.25" value="${sy.nudge}" style="flex:1"><span class="mono" style="width:90px;text-align:right" id="nudgeval">${signedMs(sy.nudge)}</span><button class="btn small" data-act="sy" data-k="snap">Snap to Measured</button><button class="btn small" data-act="sy" data-k="reset">Reset</button></div>` : '') +
+      `<div style="display:grid;grid-template-columns:360px minmax(0,1fr);gap:14px"><div class="card" style="display:flex;flex-direction:column;gap:6px"><div style="display:flex;font-size:12px;color:var(--sub)"><span style="flex:1">Cross-correlation</span><span>${ex.cc.length ? 'peak ' + signedMs(ex.peakMs) : '—'}</span></div><canvas id="cc" height="110" style="height:110px"></canvas><div class="mono" style="display:flex;font-size:11px;color:var(--sub)"><span style="flex:1">−40 ms</span><span style="flex:1;text-align:center">0</span><span>+40 ms</span></div></div>` +
+      `<div class="note" style="font-size:13px;color:var(--text);display:flex;flex-direction:column;gap:8px"><b>${esc(verdict)}</b><span style="color:var(--sub)">Latency is how much later the recorder's copy of this mic (through the wireless receiver) arrives than the transmitter's own recording, placed at the timecode the transmitter stamped. Conform measures it per transmitter take and removes it.</span></div></div>`;
+  }
+  if (sy.err) h += `<div class="small">${esc(sy.err)}</div>`;
+  m.innerHTML = h;
+  if (ex) drawSync(ex, r);
+}
+function sizeCanvas(c) { const w = c.clientWidth, h = c.clientHeight, d = devicePixelRatio || 1; c.width = Math.round(w * d); c.height = Math.round(h * d); const g = c.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); return [g, w, h]; }
+function drawSync(ex, r) {
+  const sy = S.sync, rec = css('--recFg'), acc = css('--accent'), text = css('--text'), line = css('--line'), sub = css('--sub');
+  { const c = $('ov'), [g, w, h] = sizeCanvas(c), n = ex.overview.length;
+    g.strokeStyle = rec; g.globalAlpha = 0.7; g.lineWidth = Math.max(1, w / n * 0.8); g.beginPath();
+    for (let i = 0; i < n; i++) { const x = (i + 0.5) / n * w, a = ex.overview[i] * (h / 2 - 2); g.moveTo(x, h / 2 - a); g.lineTo(x, h / 2 + a); }
+    g.stroke(); g.globalAlpha = 1; g.fillStyle = acc; g.fillRect(ex.length ? ex.onset / ex.length * w - 2 : 0, 0, 4, h);
+    c.onclick = (e) => { const b = c.getBoundingClientRect(); sy.center = Math.max(0, Math.min(ex.length, (e.clientX - b.left) / b.width * ex.length)); stopAudio(); loadSync(); }; }
+  { const c = $('wv'), [g, w, h] = sizeCanvas(c), z = sy.zoom, frames = z * ex.rate / 1000, half = ex.rec.length / 2, x0 = half - frames, plotH = h - 18;
+    const txv = txSamples(ex, sy.before, sy.before ? sy.nudge : 0);
+    g.strokeStyle = line; g.lineWidth = 1; g.beginPath();
+    const step = z <= 10 ? 5 : z <= 25 ? 10 : 25;
+    g.fillStyle = sub; g.font = '10px ui-monospace, Consolas, monospace'; g.textAlign = 'center';
+    for (let t = -Math.floor(z / step) * step; t <= z; t += step) { const x = (t + z) / (2 * z) * w; g.moveTo(x, 0); g.lineTo(x, plotH); g.textAlign = x < 30 ? 'left' : x > w - 30 ? 'right' : 'center'; g.fillText((t > 0 ? '+' : '') + t + ' ms', x, h - 3); }
+    g.moveTo(0, plotH / 2); g.lineTo(w, plotH / 2); g.stroke();
+    g.setLineDash([3, 4]); g.strokeStyle = sub; g.beginPath(); g.moveTo(w / 2, 0); g.lineTo(w / 2, plotH); g.stroke(); g.setLineDash([]);
+    const wave = (v, mid, amp, color, alpha) => {
+      const lo = Math.max(0, Math.floor(x0)), hi = Math.min(v.length - 1, Math.ceil(x0 + 2 * frames)); if (hi <= lo) return;
+      let p = 0; for (let i = lo; i <= hi; i++) p = Math.max(p, Math.abs(v[i])); const k = p > 1e-9 ? 1 / p : 1;
+      g.strokeStyle = color; g.globalAlpha = alpha; g.lineWidth = 1.3; g.beginPath();
+      for (let i = lo; i <= hi; i++) { const x = (i - x0) / (2 * frames) * w, y = mid - v[i] * k * amp; if (i === lo) g.moveTo(x, y); else g.lineTo(x, y); }
+      g.stroke(); g.globalAlpha = 1;
+    };
+    const txc = sy.before ? text : acc;
+    if (sy.stacked) { wave(ex.rec, plotH * 0.25, plotH * 0.22, rec, 1); if (txv) wave(txv, plotH * 0.75, plotH * 0.22, txc, 1); }
+    else { wave(ex.rec, plotH / 2, plotH * 0.45, rec, 1); if (txv) wave(txv, plotH / 2, plotH * 0.45, txc, 0.85); } }
+  { const c = $('cc'), [g, w, h] = sizeCanvas(c);
+    g.strokeStyle = line; g.lineWidth = 1; g.beginPath(); g.moveTo(0, h / 2); g.lineTo(w, h / 2); g.moveTo(w / 2, 0); g.lineTo(w / 2, h); g.stroke();
+    if (ex.cc.length > 1) {
+      const half = Math.floor(ex.cc.length / 2), X = (ms) => (ms + 40) / 80 * w;
+      g.strokeStyle = text; g.globalAlpha = 0.8; g.beginPath();
+      ex.cc.forEach((v, i) => { const x = X((i - half) * 1000 / ex.rate), y = h / 2 - v * (h / 2 - 4); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
+      g.stroke(); g.globalAlpha = 1;
+      g.fillStyle = acc; g.fillRect(X(ex.peakMs) - 1, 0, 2, h);
+      if (sy.before) { g.fillStyle = rec; g.fillRect(X(Math.max(-40, Math.min(40, sy.nudge))) - 1, 0, 2, h); }
+    } }
+  const nd = $('nudge');
+  if (nd) nd.oninput = () => { sy.nudge = parseFloat(nd.value) || 0; $('nudgeval').textContent = signedMs(sy.nudge); drawSync(ex, r); };
+  if (nd) nd.onchange = () => renderSync();
+}
+window.addEventListener('resize', () => { if (S.set.view === 'sync' && S.sync.ex) renderSync(); });
+window.addEventListener('pagehide', () => { navigator.sendBeacon && fetch('/api/bye', { method: 'POST', keepalive: true, headers: { 'X-Card-Pull-Token': TOKEN } }).catch(() => {}); });
+
+/* ---------------------------------------------------------------- start */
+(async function start() {
+  try {
+    const st = await apiGet('state');
+    S.platform = st.platform; S.aac = st.aac; S.defaultOutput = st.defaultOutput;
+    S.set = Object.assign({}, DEFAULTS, st.settings || {});
+    if (!S.aac && S.set.format === 'aac') S.set.format = 'mp3';
+    document.title = 'Card Pull';
+  } catch (e) { document.body.innerHTML = '<p style="padding:40px">Card Pull isn’t running. Start it again from its app icon.</p>'; return; }
+  fixGroup(); renderAll();
+  poll();
+})();
+</script>
+</body>
+</html>
