@@ -788,6 +788,7 @@ struct ConformPanel: View {
     @Environment(\.theme) var t
     let selectedDayCode: String?
     @State var more = false
+    @State var measuredOpen = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -831,7 +832,21 @@ struct ConformPanel: View {
                 Text("More options").font(.system(size: 12, weight: .medium)).foregroundColor(t.sub)
             }
             if !model.conformMeasured.isEmpty {
-                sectionLabel("Measured", t).padding(.top, 4)
+                Button { measuredOpen.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: measuredOpen ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .bold)).frame(width: 10)
+                        Text("MEASURED").font(.system(size: 11, weight: .semibold)).tracking(0.6)
+                        Spacer()
+                        Text("\(model.conformMeasured.count) file\(model.conformMeasured.count == 1 ? "" : "s")")
+                            .font(.system(size: 11))
+                    }
+                    .foregroundColor(t.sub)
+                    .padding(.top, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if measuredOpen {
                 VStack(spacing: 0) {
                     ForEach(model.conformMeasured.suffix(60)) { m in
                         HStack(spacing: 8) {
@@ -844,6 +859,7 @@ struct ConformPanel: View {
                         .padding(.vertical, 8)
                         .overlay(alignment: .top) { Rectangle().fill(t.line).frame(height: 1) }
                     }
+                }
                 }
             }
         }
