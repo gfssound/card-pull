@@ -653,6 +653,8 @@ struct InspectorView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if tab == "conform" {
+                Rectangle().fill(t.line).frame(height: 1)
+                saveTo(suffix: model.conformMode == .merge ? "Merged_<date>" : "<folder>_Conformed")
                 Button(conformButtonTitle) { model.outputFolder == nil ? model.chooseOutput() : model.conform(dayCode: selectedDayCode) }
                     .buttonStyle(ThemedButtonStyle(prominent: true, height: 40, fullWidth: true))
                     .disabled(model.isConverting || model.transmitterCards.isEmpty)
@@ -661,15 +663,7 @@ struct InspectorView: View {
                 }
             } else {
                 Rectangle().fill(t.line).frame(height: 1)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Save to").font(.system(size: 12)).foregroundColor(t.sub)
-                    HStack(spacing: 8) {
-                        Text(model.outputFolder.map { Self.short($0) } ?? "Not chosen").font(.system(size: 13))
-                            .lineLimit(1).truncationMode(.middle).help(model.outputFolder?.path ?? "")
-                        Spacer()
-                        Button("Change…") { model.chooseOutput() }.buttonStyle(ThemedButtonStyle(height: 30))
-                    }
-                }
+                saveTo(suffix: nil)
                 Button(convertButtonTitle) { model.convertSelected() }
                     .buttonStyle(ThemedButtonStyle(prominent: true, height: 40, fullWidth: true))
                     .keyboardShortcut(.return, modifiers: .command)
@@ -677,6 +671,23 @@ struct InspectorView: View {
             }
         }
         .padding(16)
+    }
+
+    private func saveTo(suffix: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Save to").font(.system(size: 12)).foregroundColor(t.sub)
+            HStack(spacing: 8) {
+                Text(model.outputFolder.map { Self.short($0) } ?? "Not chosen").font(.system(size: 13))
+                    .foregroundColor(model.outputFolder == nil ? t.sub : t.text)
+                    .lineLimit(1).truncationMode(.middle).help(model.outputFolder?.path ?? "")
+                Spacer()
+                Button(model.outputFolder == nil ? "Choose…" : "Change…") { model.chooseOutput() }
+                    .buttonStyle(ThemedButtonStyle(height: 30))
+            }
+            if let suffix, model.outputFolder != nil {
+                Text("Results go in \(suffix)").font(.system(size: 11)).foregroundColor(t.sub)
+            }
+        }
     }
 
     static func short(_ u: URL) -> String {
