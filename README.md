@@ -1,7 +1,8 @@
 # CardPull
 
 A Mac app and command-line tool that converts recordings on Zaxcom **Deva / Nova / Maxx-style** recorder media
-(`ZFILES/ZDIR.ZZZ` + `ZBLK####.ZAX`) into Broadcast WAV files, with the same layout and metadata that ZaxConvert produces.
+(`ZFILES/ZDIR.ZZZ` + `ZBLK####.ZAX`) and Zaxcom **wireless-transmitter (TRX / ZFR) cards** (`<unit>/ZDIR.ZZZ`)
+into Broadcast WAV files, with the same layout and metadata that ZaxConvert produces.
 It's an independent reimplementation: it contains no code, artwork, or names from the original app.
 
 ## Build
@@ -37,6 +38,7 @@ right-click → **Open** the first time if Gatekeeper blocks it.
 ## The app
 
 1. **Add Card…** (pick the card root, its `ZFILES` folder, or `ZDIR.ZZZ`), or **Find Cards** to scan `/Volumes`.
+   Recorder and transmitter cards can be loaded together.
 2. Pick a card or a folder in the sidebar. Each loaded card is a collapsible group: click the card to see all of its
    takes, or one of its folders (the first folder is shown by default; **All Takes** shows every card). Select takes
    (click, ⌘-click / shift-click, **Select All**, or filter by scene/note/track name). Each folder keeps its own
@@ -58,6 +60,16 @@ scene/take file-name prefix; TC pull-up / pull-down and a timecode offset (appli
   real recordings within −111 to −134 dBFS of SoX's high-quality resampler. Samples that overshoot full scale after
   resampling are clipped.
 
+### Transmitter (TRX / ZFR) cards
+
+Transmitter cards record a circular buffer of 32 kHz audio in Zaxcom's sub-band codec. CardPull lists each recorded
+segment as a take (named after the transmitter, e.g. `LAV02`), decodes it, and converts to 48 kHz by default (or 44.1,
+48.048 or native 32 kHz with the sample-rate option). Files are named like ZaxConvert's: `<userbits>_<HHMMSS>_<name>_<###>.WAV`.
+Bit depth, timecode range, max file size (splits at the card's internal sync points), pull-up/down, timecode offset,
+RF64 and sound reports all work. Segments partly recorded over by the circular buffer are trimmed to the audio that's
+still there; a segment left open (transmitter switched off or battery died mid-recording) is recovered up to where its
+audio stops.
+
 ## Command line
 
 ```sh
@@ -67,6 +79,7 @@ cardpull convert /Volumes/PRIMARY128G -o ~/Desktop/Out --folder 083126 --take 2 
 cardpull convert /Volumes/PRIMARY128G -o ~/Desktop/Out --tracks 1,4 --scene-names
 cardpull convert /Volumes/PRIMARY128G -o ~/Desktop/Out --rate 44100 --bits 16 --max-size 2G
 cardpull convert /Volumes/PRIMARY128G -o ~/Desktop/Out --from 10:45:40:00 --to 10:46:00:00
+cardpull convert /Volumes/ZAXCOMSD -o ~/Desktop/Out                          # transmitter card → 48 kHz BWF
 ```
 Run `cardpull` with no arguments for all options.
 
@@ -87,6 +100,11 @@ pull-down, timecode offset and RF64. All 88 runs produced byte-identical WAV fil
 (`--compat-zaxconvert` mode). Split parts were checked to concatenate to exactly the unsplit audio, and trimmed ranges to
 be exact sample slices with correct time references.
 
+Transmitter cards were checked the same way on a real card (31 segments, 23.976/24/29.97DF): every segment converted
+byte-identical to ZaxConvert, plus 16-bit, 32-bit float, 32/44.1/48.048 kHz output, pull-up, pull-down, positive and
+negative timecode offsets, RF64, timecode ranges and sound reports. The decoder and 32 kHz → 48 kHz filter reproduce
+ZaxConvert's arithmetic exactly, including the fused multiply-adds of its Apple-silicon build.
+
 ## Differences from ZaxConvert
 
 * **Correct recording dates.** ZaxConvert decodes the user-bits date incorrectly (each two-digit BCD value is masked to
@@ -99,5 +117,5 @@ be exact sample slices with correct time references.
 
 ## Not supported (yet)
 
-* TRX / ZFR wireless-transmitter SD cards (a different directory format with compressed audio) and Emergency Recover.
+* Emergency Recover for recorder media, and the transmitter cards' battery log.
 * MP3 output (needs an MP3 encoder library, e.g. LAME).

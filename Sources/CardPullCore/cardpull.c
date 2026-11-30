@@ -13,6 +13,7 @@
  */
 #define _FILE_OFFSET_BITS 64
 #include "cardpull.h"
+#include "cp_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +22,7 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <dirent.h>
 
 #define SECTOR          512
 #define CLUSTER_SECT    128
@@ -38,13 +40,13 @@ static void wr16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v
 static void wr32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static void wr64(uint8_t *p, uint64_t v) { wr32(p, (uint32_t)v); wr32(p + 4, (uint32_t)(v >> 32)); }
 
-static void copy_str(char *dst, const uint8_t *src, size_t n) {
+void cp__copy_str(char *dst, const uint8_t *src, size_t n) {
     size_t i = 0;
     for (; i < n && src[i]; i++) dst[i] = (char)src[i];
     dst[i] = 0;
 }
 static int popcount24(uint32_t m) { int c = 0; for (int i = 0; i < 24; i++) c += (m >> i) & 1; return c; }
-static void seterr(char *err, size_t n, const char *fmt, const char *a) {
+void cp__seterr(char *err, size_t n, const char *fmt, const char *a) {
     if (err && n) snprintf(err, n, fmt, a ? a : "");
 }
 static int file_exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
@@ -52,20 +54,7 @@ static int dir_exists(const char *p) { struct stat st; return stat(p, &st) == 0 
 
 /* ------------------------------------------------------------------ card */
 
-struct cp_card {
-    char     zdir[1024];          /* folder containing ZDIR.ZZZ and ZBLK files */
-    FILE    *dirf;
-    uint32_t dir_base, folder_base, audio_base;
-    uint64_t capacity_sectors;
-    char     label[64];
-    uint64_t file_sectors;        /* sectors per ZBLK file */
-    int      nfiles;
-    int      ntakes, cap;
-    cp_take *takes;
-    /* open audio file cache */
-    FILE    *af;
-    int      af_num;
-};
+
 
 static int read_dir_record(cp_card *c, uint64_t rec, int copy, uint8_t *buf) {
     uint64_t off = (rec + (uint64_t)copy * DIR_COPY_SECT) * SECTOR;
@@ -107,7 +96,7 @@ static void parse_take(cp_take *t, const uint8_t *r) {
     t->chunks_per_cluster = (uint16_t)per;
 }
 
-static int add_take(cp_card *c, const cp_take *t) {
+int cp__add_take(cp_card *c, const cp_take *t) {
     if (c->ntakes == c->cap) {
         int nc = c->cap ? c->cap * 2 : 256;
         cp_take *nt = realloc(c->takes, (size_t)nc * sizeof *nt);
@@ -129,7 +118,19 @@ cp_card *cp_card_open(const char *path, char *err, size_t errlen) {
     } else {
         snprintf(p, sizeof p, "%s/ZFILES/ZDIR.ZZZ", path);
         if (file_exists(p)) snprintf(c->zdir, sizeof c->zdir, "%s/ZFILES", path);
-        else snprintf(c->zdir, sizeof c->zdir, "%s", path);
+        else {
+            snprintf(c->zdir, sizeof c->zdir, "%s", path);
+            /* transmitter cards: <card>/<unit name>/ZDIR.ZZZ */
+            snprintf(p, sizeof p, "%s/ZDIR.ZZZ", path);
+            DIR *dp = file_exists(p) ? NULL : opendir(path);
+            struct dirent *de;
+            while (dp && (de = readdir(dp)) != NULL) {
+                if (de->d_name[0] == '.') continue;
+                snprintf(p, sizeof p, "%s/%s/ZDIR.ZZZ", path, de->d_name);
+                if (file_exists(p)) { snprintf(c->zdir, sizeof c->zdir, "%s/%s", path, de->d_name); break; }
+            }
+            if (dp) closedir(dp);
+        }
     }
     snprintf(p, sizeof p, "%s/ZDIR.ZZZ", c->zdir);
     c->dirf = fopen(p, "rb");
@@ -140,11 +141,8 @@ cp_card *cp_card_open(const char *path, char *err, size_t errlen) {
         seterr(err, errlen, "Can't read disk info sector of %s", p); cp_card_close(c); return NULL;
     }
     uint16_t magic = rd16(r);
-    if (magic == 0x8899 || magic == 0x9988) {
-        seterr(err, errlen, "%s is a TRX/ZFR-style card; this version reads Deva/Nova/Maxx-style media only", c->zdir);
-        cp_card_close(c); return NULL;
-    }
-    if (magic != 0x6677) {
+    int trx = (r[0] == 0x88 && r[1] == 0x99);
+    if (!trx && magic != 0x6677) {
         seterr(err, errlen, "%s: unrecognised directory format", p); cp_card_close(c); return NULL;
     }
     c->capacity_sectors = rd32(r + 0x0c);
@@ -164,6 +162,11 @@ cp_card *cp_card_open(const char *path, char *err, size_t errlen) {
     }
     if (c->nfiles == 0 || c->file_sectors == 0) {
         seterr(err, errlen, "No ZBLK####.ZAX audio files found in %s", c->zdir); cp_card_close(c); return NULL;
+    }
+    if (trx) {
+        c->label[0] = 0;
+        if (cp__trx_open(c, r, err, errlen) != 0) { cp_card_close(c); return NULL; }
+        return c;
     }
 
     /* Folders and their takes. */
@@ -207,7 +210,7 @@ const char *cp_card_label(const cp_card *c) { return c ? c->label : ""; }
 uint64_t cp_card_capacity_bytes(const cp_card *c) { return c ? c->capacity_sectors * SECTOR : 0; }
 
 /* Read `n` sectors at card-absolute LBA. Returns sectors read, <0 on error. */
-static int read_audio(cp_card *c, uint64_t lba, int n, uint8_t *buf) {
+int cp__read_audio(cp_card *c, uint64_t lba, int n, uint8_t *buf) {
     if (lba < c->audio_base) return -1;
     uint64_t rel = lba - c->audio_base;
     int fnum = (int)(rel / c->file_sectors);
@@ -251,8 +254,8 @@ int cp_tracks_selected(const cp_take *t, uint32_t select) {
 /* ------------------------------------------------------------ strings */
 
 static const char *FPS_LABEL[7] = { "23.98", "24", "25", "29.97NDF", "29.97DF", "30NDF", "30DF" };
-static const char *FPS_BEXT[7]  = { "23.976FF", "24", "25", "29.97FF", "29.97DF", "30FF", "30DF" };
-static const char *FPS_IXML[7]  = { "24000/1001", "24/1", "25/1", "30000/1001", "30000/1001", "30/1", "30/1" };
+const char *const cp__FPS_BEXT[7]  = { "23.976FF", "24", "25", "29.97FF", "29.97DF", "30FF", "30DF" };
+const char *const cp__FPS_IXML[7]  = { "24000/1001", "24/1", "25/1", "30000/1001", "30000/1001", "30/1", "30/1" };
 static const float FPS_VAL[7]   = { 23.976f, 24.0f, 25.0f, 29.97f, 29.97f, 30.0f, 30.0f };
 
 const char *cp_fps_label(int i) { return (i >= 0 && i < 7) ? FPS_LABEL[i] : "?"; }
@@ -311,7 +314,7 @@ static int ub_digit2(uint32_t ub, int shift, int compat) {
     if (compat) return (int)(((ub >> shift) + 10u * (ub >> (shift + 4))) & 0xf);
     return hi * 10 + lo;
 }
-static int ub_date(uint32_t ub, int compat, int *y, int *m, int *d) {
+int cp__ub_date(uint32_t ub, int compat, int *y, int *m, int *d) {
     int yy = ub_digit2(ub, 8, compat), dd = ub_digit2(ub, 16, compat), mm = ub_digit2(ub, 24, compat);
     int ok;
     if (compat) {
@@ -519,7 +522,7 @@ static void pack_samples(const int32_t *src, int src_stride, size_t n, uint8_t *
     }
 }
 
-static int mkdir_p(const char *path) {
+int cp__mkdir_p(const char *path) {
     char tmp[1100]; snprintf(tmp, sizeof tmp, "%s", path);
     for (char *p = tmp + 1; *p; p++) if (*p == '/') { *p = 0; mkdir(tmp, 0755); *p = '/'; }
     return (mkdir(tmp, 0755) == 0 || errno == EEXIST) ? 0 : -1;
@@ -737,6 +740,7 @@ static int writer_put(wctx *x, writer *w, const int32_t *buf, int nch, size_t n,
 
 int cp_convert_take(cp_card *c, const cp_take *t, const cp_options *o,
                     cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
+    if (t->source == CP_SOURCE_TRANSMITTER) return cp__trx_convert(c, t, o, progress, ctx, err, errlen);
     if (o->bits != 16 && o->bits != 24 && o->bits != 32) { seterr(err, errlen, "unsupported bit depth%s", NULL); return -1; }
     const int bps = o->bits / 8;
     const int nsel = cp_tracks_selected(t, o->track_select);
@@ -900,7 +904,8 @@ int cp_write_sound_report(const cp_card *c, int folder, const int *idx, int n,
         if (!t || t->folder != folder) continue;
         char fname[256], tc[16];
         cp_options po = *o; po.layout = CP_POLY;
-        cp_make_filename(fname, sizeof fname, t, &po, -1);
+        if (t->source == CP_SOURCE_TRANSMITTER) cp__trx_report_name(fname, sizeof fname, t);
+        else cp_make_filename(fname, sizeof fname, t, &po, -1);
         cp_timecode_string(tc, t->tc_samples, t->sample_rate, t->fps_index, ':');
         int64_t secs = (int64_t)(((t->samples >> 5) * 32) / (t->sample_rate ? t->sample_rate : 1));
         fprintf(f, "%d,\"%s\",%d,%s,%s,\"%08X\",\"%1.1fm\",%d,%s,%s,%s,",

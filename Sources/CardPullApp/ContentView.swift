@@ -64,7 +64,7 @@ struct ContentView: View {
         HStack(spacing: 8) {
             Button { chooseCard() } label: { Label("Add Card…", systemImage: "sdcard") }
             Button { model.findCards() } label: { Label("Find Cards", systemImage: "magnifyingglass") }
-                .help("Look in /Volumes for Zaxcom media (ZFILES/ZDIR.ZZZ)")
+                .help("Look in /Volumes for Zaxcom recorder and transmitter cards")
             Button("Remove All") { model.removeAllCards() }.disabled(model.cards.isEmpty)
             Divider().frame(height: 18)
             Button("Select All") { model.select(visibleTakes.map(\.id)) }

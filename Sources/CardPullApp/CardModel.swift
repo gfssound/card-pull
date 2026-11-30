@@ -170,15 +170,24 @@ final class CardModel: ObservableObject {
         cards.removeAll(); takes.removeAll(); selection.removeAll(); folders.removeAll()
     }
 
-    /// Scan mounted volumes for Zaxcom media (ZFILES/ZDIR.ZZZ).
+    /// Scan mounted volumes for Zaxcom media: recorder cards (ZFILES/ZDIR.ZZZ) and
+    /// transmitter cards (<unit>/ZDIR.ZZZ).
     func findCards() {
         let fm = FileManager.default
         let vols = (try? fm.contentsOfDirectory(atPath: "/Volumes")) ?? []
         var found = 0
         for v in vols {
             let root = URL(fileURLWithPath: "/Volumes").appendingPathComponent(v)
-            if fm.fileExists(atPath: root.appendingPathComponent("ZFILES/ZDIR.ZZZ").path) {
+            if fm.fileExists(atPath: root.appendingPathComponent("ZFILES/ZDIR.ZZZ").path)
+                || fm.fileExists(atPath: root.appendingPathComponent("ZDIR.ZZZ").path) {
                 addCard(root); found += 1
+                continue
+            }
+            // Transmitter cards keep ZDIR.ZZZ in a folder named after the unit (e.g. BOOM01).
+            let subs = (try? fm.contentsOfDirectory(atPath: root.path)) ?? []
+            for sub in subs.sorted() where !sub.hasPrefix(".") {
+                let d = root.appendingPathComponent(sub)
+                if fm.fileExists(atPath: d.appendingPathComponent("ZDIR.ZZZ").path) { addCard(d); found += 1 }
             }
         }
         if found == 0 { append("No Zaxcom cards found in /Volumes") }

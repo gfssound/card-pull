@@ -1,6 +1,7 @@
 /*
  * CardPull core — reads Zaxcom Deva/Nova/Maxx-style recorder media
- * (ZFILES/ZDIR.ZZZ + ZBLK####.ZAX) and converts takes to Broadcast WAV.
+ * (ZFILES/ZDIR.ZZZ + ZBLK####.ZAX) and Zaxcom transmitter (TRX/ZFR) cards,
+ * and converts takes to Broadcast WAV.
  *
  * Clean-room-style reimplementation written for interoperability; no code
  * from the original application is included.
@@ -42,7 +43,17 @@ typedef struct {
     uint32_t mix_mask;            /* tracks flagged for default mix               */
     uint8_t  mix_level;
     uint16_t chunks_per_cluster;
+    /* Source of the take. Transmitter (TRX/ZFR) takes are one or two tracks of
+       32 kHz audio in Zaxcom's sub-band codec; they convert to 48 kHz by default. */
+    uint8_t  source;              /* CP_SOURCE_RECORDER or CP_SOURCE_TRANSMITTER  */
+    uint8_t  trx_channel;         /* transmitter channel index (iXML CHANNEL_INDEX) */
+    uint8_t  trx_recovered;       /* segment was left open (e.g. battery died) and was recovered */
+    uint16_t trx_blk_sector;      /* codec blocks per audio sector                */
+    uint16_t trx_blk_group;       /* codec blocks per 512-sector group            */
+    uint32_t trx_seq;             /* recording sequence number                    */
 } cp_take;
+
+enum { CP_SOURCE_RECORDER = 0, CP_SOURCE_TRANSMITTER = 1 };
 
 typedef struct cp_card cp_card;
 
@@ -59,7 +70,7 @@ typedef struct {
     int         pullup, pulldown; /* timecode pull-up / pull-down adjustment of BWF time ref */
     int         tc_offset_ms;     /* timecode offset applied to BWF time reference */
     int         force48k;         /* stamp 47.952/48.048 kHz files as 48 kHz      */
-    uint32_t    out_rate;         /* sample-rate conversion target (0 = keep)     */
+    uint32_t    out_rate;         /* sample-rate conversion target (0 = keep; transmitter takes: 48 kHz) */
     const char *tc_start;         /* only convert from this timecode "HH:MM:SS:FF" (NULL/"" = take start) */
     const char *tc_end;           /* ... up to this timecode (NULL/"" = take end) */
     uint64_t    max_file_bytes;   /* split files above this size (0 = 4 GB for WAV, unlimited for RF64) */
@@ -68,6 +79,8 @@ typedef struct {
     const char *history_tag;      /* T= field in coding history                   */
     /* Reproduce ZaxConvert's user-bits date decoding bug (byte-exact testing only). */
     int         compat_ub_date_bug;
+    /* Write ZaxConvert's own metadata strings (originator etc.) — testing only. */
+    int         compat_zaxconvert;
 } cp_options;
 
 typedef int (*cp_progress_fn)(void *ctx, uint64_t done, uint64_t total, const char *what);

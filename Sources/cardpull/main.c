@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
             else o.max_file_bytes = strtoull(v, NULL, 10);
         }
         else if (!strcmp(a, "--no-report")) report = 0;
-        else if (!strcmp(a, "--compat-zaxconvert")) { o.originator = "Zaxcom ZaxConvert"; o.history_tag = "ZaxConvert"; o.compat_ub_date_bug = 1; }
+        else if (!strcmp(a, "--compat-zaxconvert")) { o.originator = "Zaxcom ZaxConvert"; o.history_tag = "ZaxConvert"; o.compat_ub_date_bug = 1; o.compat_zaxconvert = 1; }
         else { fprintf(stderr, "unknown option %s\n", a); usage(); return 2; }
     }
     if (o.out_rate && o.out_rate != 32000 && o.out_rate != 44100 && o.out_rate != 48000 && o.out_rate != 48048 &&

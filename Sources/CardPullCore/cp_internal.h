@@ -1,0 +1,54 @@
+/* Private to the CardPull core: shared between cardpull.c and trx.c. */
+#ifndef CP_INTERNAL_H
+#define CP_INTERNAL_H
+#include "cardpull.h"
+#include <stdio.h>
+
+enum { CP_KIND_DEVA = 0, CP_KIND_TRX = 1 };
+
+struct cp_card {
+    int      kind;                /* CP_KIND_* */
+    /* transmitter (TRX/ZFR) cards */
+    uint32_t trx_wrap;            /* sectors in the circular audio area */
+    int      trx_nmax;            /* directory slots */
+    int      trx_group;           /* sectors per directory group (512) */
+    char     zdir[1024];          /* folder containing ZDIR.ZZZ and ZBLK files */
+    FILE    *dirf;
+    uint32_t dir_base, folder_base, audio_base;
+    uint64_t capacity_sectors;
+    char     label[64];
+    uint64_t file_sectors;        /* sectors per ZBLK file */
+    int      nfiles;
+    int      ntakes, cap;
+    cp_take *takes;
+    /* open audio file cache */
+    FILE    *af;
+    int      af_num;
+};
+
+#define copy_str     cp__copy_str
+#define seterr       cp__seterr
+#define add_take     cp__add_take
+#define read_audio   cp__read_audio
+#define ub_date      cp__ub_date
+#define mkdir_p      cp__mkdir_p
+#define FPS_BEXT     cp__FPS_BEXT
+#define FPS_IXML     cp__FPS_IXML
+
+void cp__copy_str(char *dst, const uint8_t *src, size_t n);
+void cp__seterr(char *err, size_t n, const char *fmt, const char *a);
+int  cp__add_take(cp_card *c, const cp_take *t);
+int  cp__read_audio(cp_card *c, uint64_t lba, int n, uint8_t *buf);
+int  cp__ub_date(uint32_t ub, int compat, int *y, int *m, int *d);
+int  cp__mkdir_p(const char *path);
+extern const char *const cp__FPS_BEXT[7];
+extern const char *const cp__FPS_IXML[7];
+
+/* trx.c */
+int  cp__trx_open(cp_card *c, const uint8_t *diskinfo, char *err, size_t errlen);
+int  cp__trx_convert(cp_card *c, const cp_take *t, const cp_options *o,
+                     cp_progress_fn progress, void *ctx, char *err, size_t errlen);
+void cp__trx_report_name(char *dst, size_t n, const cp_take *t);
+extern int cp__trx_fma;          /* reproduce the arm64 build's fused multiply-adds */
+
+#endif
