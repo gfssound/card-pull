@@ -729,10 +729,18 @@ int main(int argc, char **argv) {
     if (server_start(&g_port)) { fprintf(stderr, "Card Pull couldn't start its window server.\n"); return 1; }
     g_last_request = now_ms();
     app_log("Card Pull %s ready", CARD_PULL_VERSION);
-    for (int i = 1; i < argc; i++) if (argv[i][0] != '-') add_card(argv[i], 0);   /* cards dropped on the app */
+    for (int i = 1; i < argc; i++) {                                         /* cards dropped on the app */
+        if (!strcmp(argv[i], "--url-file")) { i++; continue; }
+        if (argv[i][0] != '-') add_card(argv[i], 0);
+    }
     char url[256]; snprintf(url, sizeof url, "http://127.0.0.1:%d/?t=%s", g_port, g_token);
     int no_window = 0;
-    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--no-window")) no_window = 1;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--no-window")) no_window = 1;
+        if (!strcmp(argv[i], "--url-file") && i + 1 < argc) {      /* tests: where to find the window's address */
+            FILE *f = fopen(argv[++i], "w"); if (f) { fprintf(f, "%s\n", url); fclose(f); }
+        }
+    }
     if (no_window) { printf("%s\n", url); fflush(stdout); }
     else open_app_window(url);
     server_loop(handler, idle);

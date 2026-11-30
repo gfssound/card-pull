@@ -23,6 +23,15 @@ jobs:
         run: |
           make cardpull
           make desktop
+      - name: Smoke test
+        run: |
+          ./build/card-pull --no-window --url-file url.txt > /dev/null &
+          for i in $(seq 1 40); do [ -s url.txt ] && break; sleep 0.25; done
+          URL=$(head -1 url.txt); T=${URL##*t=}; BASE=${URL%%/?t=*}
+          curl -fsS -H "X-Card-Pull-Token: $T" "$BASE/api/state" | grep -q '"platform":"linux"'
+          curl -fsS "$URL" | grep -q 'CONFORMED FILES'
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/state")" = 403
+          kill %1
       - name: Package AppImage
         run: |
           set -e
@@ -59,6 +68,21 @@ jobs:
         run: |
           make desktop
           make cardpull CFLAGS="-O2 -Wall -std=gnu11" FRAMEWORKS="-static"
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath build/CardPull.exe -ArgumentList '--no-window','--url-file','url.txt' -PassThru
+          for ($i = 0; $i -lt 40 -and -not (Test-Path url.txt); $i++) { Start-Sleep -Milliseconds 250 }
+          $url = (Get-Content url.txt -First 1).Trim(); $token = ($url -split '\?t=')[1]; $base = ($url -split '/\?t=')[0]
+          $state = Invoke-RestMethod -Uri "$base/api/state" -Headers @{ 'X-Card-Pull-Token' = $token }
+          if ($state.platform -ne 'windows') { throw "unexpected state: $($state | ConvertTo-Json)" }
+          $page = Invoke-WebRequest -Uri $url -UseBasicParsing
+          if ($page.Content -notmatch 'CONFORMED FILES') { throw 'window page missing' }
+          $fs = Invoke-RestMethod -Uri "$base/api/fs" -Method Post -Headers @{ 'X-Card-Pull-Token' = $token } -Body 'path=C:/'
+          if ($fs.entries.Count -lt 1) { throw 'folder listing failed' }
+          try { Invoke-WebRequest -Uri "$base/api/state" -UseBasicParsing | Out-Null; throw 'no token accepted' } catch { if ($_.Exception.Response.StatusCode.value__ -ne 403) { throw } }
+          Write-Host "Card Pull answered on $base; $($fs.entries.Count) entries in C:/"
+          Stop-Process -Id $p.Id
       - name: Package
         run: |
           set -e
