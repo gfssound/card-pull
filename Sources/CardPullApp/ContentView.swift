@@ -881,8 +881,8 @@ struct ConformPanel: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach([ConformMode.add, .txOnly, .replace, .merge]) { m in modeCard(m) }
             }
-            if model.conformMode == .replace { replaceTrackPicker(t) }
             if model.conformMode != .merge { recorderSource(t) }
+            if model.conformMode == .replace { replaceTrackPicker(t) }
             CheckRow(title: "Measure Latency and Drift", isOn: $model.conformAlign)
             DisclosureGroup(isExpanded: $more) {
                 VStack(alignment: .leading, spacing: 10) {
