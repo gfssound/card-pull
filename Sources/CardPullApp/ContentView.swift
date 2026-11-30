@@ -53,7 +53,7 @@ struct DayGroup: Identifiable {
 }
 
 enum ShowFilter: String, CaseIterable, Identifiable {
-    case all = "All", recorder = "Recorder", transmitter = "Transmitter", needsTX = "Needs a transmitter"
+    case all = "All", recorder = "Recorder", transmitter = "Transmitters"
     var id: String { rawValue }
 }
 
@@ -279,11 +279,11 @@ struct ContentView: View {
 
     private var visibleTakes: [TakeRow] {
         var rows = groupRows
-        switch show {
+        // The file filter applies only to the date view; a card view shows the whole card.
+        switch groupBy == "date" ? show : .all {
         case .all: break
         case .recorder: rows = rows.filter { !$0.isTX }
         case .transmitter: rows = rows.filter { $0.isTX }
-        case .needsTX: rows = rows.filter { !$0.isTX && $0.coverage.isEmpty }
         }
         if !filter.isEmpty {
             let f = filter.lowercased()
@@ -494,6 +494,30 @@ struct ContentView: View {
         return parts.isEmpty ? "" : parts.joined(separator: " · ") + (groupBy == "date" ? ", sorted by timecode" : "")
     }
 
+    private func fileFilter(_ t: Theme) -> some View {
+        HStack(spacing: 6) {
+            Text("File Filter").font(.system(size: 12)).foregroundColor(t.sub)
+            Menu {
+                ForEach(ShowFilter.allCases) { f in Button(f.rawValue) { show = f } }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(show.rawValue).foregroundColor(t.text).lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundColor(t.sub)
+                }
+                .font(.system(size: 13))
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: 7).fill(t.field))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(t.line))
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("File Filter")
+        }
+    }
+
     private func mainArea(_ t: Theme) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -503,16 +527,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 6)
             HStack(spacing: 6) {
-                ForEach(ShowFilter.allCases) { f in
-                    Button { show = f } label: {
-                        Text(f.rawValue).font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 12).frame(height: 30)
-                            .background(Capsule().fill(show == f ? t.chipOn : Color.clear))
-                            .overlay(Capsule().stroke(t.line))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
+                if groupBy == "date" { fileFilter(t) }
                 Spacer()
                 Button("Select All") { model.select(visibleTakes.map(\.id)) }
                     .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundColor(t.accent)
@@ -521,6 +536,7 @@ struct ContentView: View {
                     .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundColor(t.accent)
                     .disabled(model.selection.isEmpty)
             }
+            .frame(height: 30)
             .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 8)
             takeList(t)
         }
