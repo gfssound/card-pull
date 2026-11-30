@@ -38,7 +38,7 @@ final class PlaybackEngine: ObservableObject {
     private var startFrame: Int64 = 0
     private var nextFrame: Int64 = 0
     private var gen = 0
-    private var peaks: [Int64: [Float]] = [:]   // per 1024-frame block, per track
+    private var blockPeaks: [Int64: [Float]] = [:]   // meters: per 1024-frame block, per track
     private var timer: Timer? = nil
     private(set) var loadGen = 0
 
@@ -121,7 +121,7 @@ final class PlaybackEngine: ObservableObject {
         let g = gen
         startFrame = Int64(position)
         nextFrame = startFrame
-        peaks = [:]
+        blockPeaks = [:]
         for _ in 0..<5 { scheduleNext(g) }
         applyGains()
         let start = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.1))
@@ -214,7 +214,7 @@ final class PlaybackEngine: ObservableObject {
             let e = min(n, b + 1024)
             var pk = [Float](repeating: 0, count: used)
             for k in b..<e { for c in 0..<used { pk[c] = max(pk[c], abs(inter[k * ch + c])) } }
-            peaks[(nextFrame + Int64(b)) / 1024] = pk
+            blockPeaks[(nextFrame + Int64(b)) / 1024] = pk
             b = e
         }
         for c in 0..<used {
@@ -242,14 +242,14 @@ final class PlaybackEngine: ObservableObject {
         let f = currentFrame()
         position = f
         if f >= Double(i.frames) { stop(rewind: false); position = Double(i.frames); return }
-        let pk = peaks[Int64(f) / 1024] ?? []
+        let pk = blockPeaks[Int64(f) / 1024] ?? []
         levels = (0..<levels.count).map { c in
             let v = c < pk.count ? pk[c] : 0
             return v > 0 ? Float(max(0, (20 * log10(Double(v)) + 60) / 60)) : 0
         }
         // Forget blocks already played.
         let done = Int64(f) / 1024 - 8
-        if done > 0 { peaks = peaks.filter { $0.key >= done } }
+        if done > 0 { blockPeaks = blockPeaks.filter { $0.key >= done } }
     }
 }
 

@@ -122,7 +122,7 @@ enum Updater {
                     alert("Card Pull is busy.", "Updating restarts Card Pull. Let the current job finish, then choose Card Pull ▸ Check for Updates…")
                     return
                 }
-                UpdateInstaller.shared.run(latest: latest)
+                Task { @MainActor in UpdateInstaller.shared.run(latest: latest) }
             }
             guard known else { offer([]); return }
             fetchJSON("https://api.github.com/repos/\(repo)/compare/\(mine)...\(latest)") { c in
