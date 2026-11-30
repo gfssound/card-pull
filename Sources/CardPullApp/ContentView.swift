@@ -526,7 +526,7 @@ struct ContentView: View {
         }
     }
 
-    private enum Col { static let check: CGFloat = 28, source: CGFloat = 64, tc: CGFloat = 112, tracks: CGFloat = 82, tx: CGFloat = 130, len: CGFloat = 72 }
+    private enum Col { static let check: CGFloat = 28, source: CGFloat = 64, tc: CGFloat = 104, tracks: CGFloat = 82, tx: CGFloat = 130, len: CGFloat = 72 }
 
     private func takeList(_ t: Theme) -> some View {
         let rows = visibleTakes
@@ -534,7 +534,8 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 Text("").frame(width: Col.check)
                 Text("Source").frame(width: Col.source, alignment: .leading)
-                Text("Timecode").frame(width: Col.tc, alignment: .leading)
+                Text("Start").frame(width: Col.tc, alignment: .leading)
+                Text("End").frame(width: Col.tc, alignment: .leading)
                 Text("Take").frame(maxWidth: .infinity, alignment: .leading)
                 Text("Tracks").frame(width: Col.tracks, alignment: .leading)
                 Text("Transmitter").frame(width: Col.tx, alignment: .leading)
@@ -573,6 +574,8 @@ struct ContentView: View {
                 .frame(width: Col.check, alignment: .leading)
             Badge(isTX: r.isTX).frame(width: Col.source, alignment: .leading)
             Text(r.timecode).font(.system(size: 12, design: .monospaced)).frame(width: Col.tc, alignment: .leading)
+            Text(r.endTimecode).font(.system(size: 12, design: .monospaced)).foregroundColor(t.sub)
+                .frame(width: Col.tc, alignment: .leading)
             Text(r.takeLabel).fontWeight(.semibold).foregroundColor(t.text).lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text("\(r.tracks) track\(r.tracks == 1 ? "" : "s")").foregroundColor(t.sub).frame(width: Col.tracks, alignment: .leading)

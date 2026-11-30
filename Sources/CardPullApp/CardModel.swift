@@ -38,6 +38,8 @@ struct TakeRow: Identifiable, Hashable {
     let take: String
     let note: String
     let timecode: String
+    /// Timecode at the end of the take.
+    let endTimecode: String
     let fps: String
     let rate: Int
     let tracks: Int
@@ -336,6 +338,14 @@ final class CardModel: ObservableObject {
                 let p = t.pointee
                 var tc = [CChar](repeating: 0, count: 16)
                 cp_timecode_string(&tc, p.tc_samples, p.sample_rate, Int32(p.fps_index), 58 /* ':' */)
+                // Timecode runs 0.1% slow at 23.976/29.97, so a take spans samples/1.001 of timecode.
+                let tcPull = (p.fps_index == 0 || p.fps_index == 3) ? 1.001 : 1.0
+                let day = UInt64(p.sample_rate) * 86400
+                var endTC = [CChar](repeating: 0, count: 16)
+                if day > 0 {
+                    let endSamples = (p.tc_samples + UInt64((Double(p.samples) / tcPull).rounded())) % day
+                    cp_timecode_string(&endTC, endSamples, p.sample_rate, Int32(p.fps_index), 58)
+                }
                 var names: [String] = []
                 for s in 0..<Int32(CP_MAX_TRACKS) where (p.track_mask >> UInt32(s)) & 1 == 1 {
                     let nm = String(cString: cp_take_track_name(t, s))
@@ -355,6 +365,7 @@ final class CardModel: ObservableObject {
                     take: String(cString: cp_take_take(t)),
                     note: String(cString: cp_take_note(t)),
                     timecode: String(cString: tc),
+                    endTimecode: String(cString: endTC),
                     fps: String(cString: cp_fps_label(Int32(p.fps_index))),
                     rate: Int(p.sample_rate),
                     tracks: Int(p.ntracks),
