@@ -38,18 +38,18 @@ input, select { font: inherit; color: var(--text); }
 .btn.prim { border: 0; background: var(--accent); color: #fff; font-weight: 600; height: 40px; width: 100%; font-size: 14px; }
 .link { border: 0; background: transparent; padding: 0; color: var(--accent); font-size: 12px; font-weight: 500; }
 .body { display: flex; flex: 1; min-height: 0; }
-nav.side { flex: 0 0 240px; background: var(--side); border-right: 1px solid var(--barLine); display: flex; flex-direction: column; min-height: 0; }
+nav.side { flex: 0 0 240px; width: 240px; min-width: 0; background: var(--side); border-right: 1px solid var(--barLine); display: flex; flex-direction: column; min-height: 0; }
 .sidelist { flex: 1; overflow-y: auto; padding: 0 10px 10px; }
 .sidefoot { font-size: 12px; color: var(--sub); padding: 10px 18px; line-height: 1.5; }
 .srow { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: transparent; border-radius: 7px; padding: 6px 8px; margin-top: 1px; text-align: left; font-size: 13px; }
 .srow.head { font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--sub); text-transform: uppercase; margin-top: 8px; }
 .srow.on { background: var(--sel); }
 .srow .chev { width: 10px; font-size: 9px; color: var(--sub); }
-.srow .lab { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.srow .r { color: var(--sub); font-size: 12px; font-variant-numeric: tabular-nums; }
+.srow .lab { flex: 1; min-width: 3.6em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srow .r { color: var(--sub); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .srow.on .r { color: var(--text); }
-.srow .selc { color: var(--accent); font-size: 12px; }
-main.files { flex: 1 1 auto; min-width: 560px; display: flex; flex-direction: column; min-height: 0; }
+.srow .selc { color: var(--accent); font-size: 12px; white-space: nowrap; }
+main.files { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .title { display: flex; align-items: baseline; gap: 12px; padding: 16px 20px 6px; }
 .title h1 { margin: 0; font-size: 20px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .title span { color: var(--sub); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -58,7 +58,7 @@ main.files { flex: 1 1 auto; min-width: 560px; display: flex; flex-direction: co
 select.field, input.field { height: 32px; border-radius: 7px; padding: 0 8px; border: 1px solid var(--line); background: var(--field); font-size: 13px; width: 100%; }
 select.field.inline { width: auto; height: 30px; }
 input.field.bad { border-color: var(--accent); }
-.cols, .row { display: grid; grid-template-columns: 28px 64px 104px 104px minmax(0, 1fr) 64px 82px 130px 72px; align-items: center; }
+.cols, .row { display: grid; grid-template-columns: 28px 64px 104px 104px minmax(70px, 1fr) 64px 82px 130px 72px; align-items: center; }
 .cols { padding: 0 20px; height: 30px; font-size: 12px; font-weight: 500; color: var(--sub); }
 .cols span:last-child, .row span:last-child { text-align: right; }
 .list { flex: 1; overflow-y: auto; padding: 0 12px 12px; }
@@ -71,7 +71,7 @@ input.field.bad { border-color: var(--accent); }
 .badge.wav { color: var(--sub); background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; color: var(--sub); }
 .empty b { color: var(--text); font-size: 15px; }
-aside.insp { flex: 0 0 290px; border-left: 1px solid var(--barLine); background: var(--panel); padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+aside.insp { flex: 0 0 290px; width: 290px; min-width: 0; border-left: 1px solid var(--barLine); background: var(--panel); padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 .panel { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding-right: 2px; }
 .sect { font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--sub); }
 .fld { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--sub); }
@@ -91,8 +91,8 @@ details > div { display: flex; flex-direction: column; gap: 10px; padding-top: 1
 .mode b { display: block; font-weight: 600; font-size: 13px; }
 .mode span { font-size: 11px; color: var(--sub); }
 .hr { height: 1px; background: var(--line); flex: none; }
-.saveto { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-.saveto .p { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saveto { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+.saveto .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status { display: flex; align-items: center; gap: 12px; padding: 0 16px; height: 32px; flex: none; border-top: 1px solid var(--barLine); background: var(--bar); font-size: 12px; color: var(--sub); }
 .status .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--ok); flex: none; }
 .status .dot.busy { background: var(--busy); }
@@ -105,14 +105,14 @@ progress { width: 160px; height: 6px; accent-color: var(--accent); }
 .fs { display: flex; min-height: 340px; flex: 1; overflow: hidden; border-top: 1px solid var(--line); }
 .fs .roots { width: 170px; border-right: 1px solid var(--line); overflow-y: auto; padding: 8px; }
 .fs .ents { flex: 1; overflow-y: auto; padding: 8px; }
-.fs .where { padding: 0 16px 8px; display: flex; gap: 8px; align-items: center; }
+.where { padding: 0 16px 10px; display: flex; gap: 8px; align-items: center; }
 .ent { display: flex; gap: 8px; align-items: center; width: 100%; border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; text-align: left; }
 .ent:hover, .ent.on { background: var(--sel); }
 .ent .ic { width: 16px; color: var(--sub); }
 .tag { font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 4px; color: var(--recFg); background: var(--recBg); }
 .logpop { position: fixed; right: 16px; bottom: 40px; width: 660px; height: 320px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: auto; padding: 10px 12px; z-index: 5; white-space: pre-wrap; font-size: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
 /* sync */
-.synclist { flex: 0 0 240px; background: var(--side); border-right: 1px solid var(--barLine); display: flex; flex-direction: column; min-height: 0; }
+.synclist { flex: 0 0 240px; width: 240px; min-width: 0; background: var(--side); border-right: 1px solid var(--barLine); display: flex; flex-direction: column; min-height: 0; }
 .syncmain { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 20px 18px; display: flex; flex-direction: column; gap: 14px; }
 .stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
 .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -316,7 +316,7 @@ function renderSide() {
         const on = S.sel === 'date|' + d.key;
         const sel = d.ids.reduce((n, id) => n + (S.picked.has(id) ? 1 : 0), 0);
         const counts = [d.rec ? d.rec + ' REC' : '', d.tx ? d.tx + ' TX' : '', d.wav ? d.wav + ' WAV' : ''].filter(Boolean).join(' / ');
-        out.push(`<button class="srow${on ? ' on' : ''}" data-act="sel" data-v="date|${d.key}"><span class="chev"></span><span class="lab">${esc(dshort(d.key))}</span>${sel ? `<span class="selc">${sel} sel</span>` : ''}<span class="r">${counts}</span></button>`);
+        out.push(`<button class="srow${on ? ' on' : ''}" data-act="sel" data-v="date|${d.key}"><span class="chev"></span><span class="lab">${esc(dshort(d.key))}</span>${sel ? `<span class="selc" title="${sel} selected">${sel}</span>` : ''}<span class="r">${counts}</span></button>`);
       }
     }
     $('sidefoot').textContent = 'Dates come from folder names and transmitter user bits.';
@@ -597,7 +597,7 @@ function pickPath(opt) {
     function draw() {
       const ents = data.entries.slice().sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, undefined, { numeric: true }));
       $('modal').innerHTML = `<div class="modal-bg"><div class="modal" role="dialog" aria-label="${esc(opt.title)}"><header>${esc(opt.title)}</header>` +
-        `<div class="fs where"><button class="btn small" data-fs="up"${data.parent ? '' : ' disabled'}>↑</button><input class="field mono" id="fspath" value="${esc(cur)}" style="height:28px"></div>` +
+        `<div class="where"><button class="btn small" data-fs="up"${data.parent ? '' : ' disabled'}>↑</button><input class="field mono" id="fspath" value="${esc(cur)}" style="height:28px"></div>` +
         `<div class="fs"><div class="roots">${data.roots.map((r) => `<button class="ent" data-fs="go" data-p="${esc(r.path)}"><span class="ic">▤</span>${esc(r.label === 'Drive' ? r.path : r.label)}</button>`).join('')}</div>` +
         `<div class="ents">${ents.map((x) => `<button class="ent${chosen === x.name ? ' on' : ''}" data-fs="${x.dir ? 'dir' : 'file'}" data-n="${esc(x.name)}"><span class="ic">${x.dir ? '▸' : '·'}</span><span style="flex:1">${esc(x.name)}</span>${x.card ? '<span class="tag">CARD</span>' : ''}</button>`).join('') || '<div class="small" style="padding:8px">Empty folder</div>'}</div></div>` +
         `<footer>${opt.create ? '<button class="btn small" data-fs="mk" style="margin-right:auto">New Folder…</button>' : ''}<button class="btn small" data-fs="cancel">Cancel</button><button class="btn small" data-fs="ok" style="background:var(--accent);color:#fff;border:0">${opt.mode === 'file' ? 'Open' : opt.mode === 'import' ? 'Import' : 'Choose This Folder'}</button></footer></div></div>`;
