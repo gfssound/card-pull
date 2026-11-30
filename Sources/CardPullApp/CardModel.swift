@@ -67,6 +67,9 @@ struct TakeRow: Identifiable, Hashable {
         return take.isEmpty ? scene : "\(scene) / \(take)"
     }
     var endSec: Double { startSec + seconds }
+    /// List columns. Transmitter takes show the unit as the scene and the card's take number as the take.
+    var sceneColumn: String { isTX ? unit : (scene.isEmpty ? "—" : scene) }
+    var takeColumn: String { isTX ? "\(slot)" : (take.isEmpty ? "—" : take) }
 
     var duration: String {
         let s = Int(seconds)

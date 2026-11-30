@@ -526,7 +526,7 @@ struct ContentView: View {
         }
     }
 
-    private enum Col { static let check: CGFloat = 28, source: CGFloat = 64, tc: CGFloat = 104, tracks: CGFloat = 82, tx: CGFloat = 130, len: CGFloat = 72 }
+    private enum Col { static let check: CGFloat = 28, source: CGFloat = 64, tc: CGFloat = 104, take: CGFloat = 64, tracks: CGFloat = 82, tx: CGFloat = 130, len: CGFloat = 72 }
 
     private func takeList(_ t: Theme) -> some View {
         let rows = visibleTakes
@@ -536,7 +536,8 @@ struct ContentView: View {
                 Text("Source").frame(width: Col.source, alignment: .leading)
                 Text("Start").frame(width: Col.tc, alignment: .leading)
                 Text("End").frame(width: Col.tc, alignment: .leading)
-                Text("Take").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Scene").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Take").frame(width: Col.take, alignment: .leading)
                 Text("Tracks").frame(width: Col.tracks, alignment: .leading)
                 Text("Transmitter").frame(width: Col.tx, alignment: .leading)
                 Text("Length").frame(width: Col.len, alignment: .trailing)
@@ -576,8 +577,10 @@ struct ContentView: View {
             Text(r.timecode).font(.system(size: 12, design: .monospaced)).frame(width: Col.tc, alignment: .leading)
             Text(r.endTimecode).font(.system(size: 12, design: .monospaced)).foregroundColor(t.sub)
                 .frame(width: Col.tc, alignment: .leading)
-            Text(r.takeLabel).fontWeight(.semibold).foregroundColor(t.text).lineLimit(1)
+            Text(r.sceneColumn).fontWeight(.semibold).foregroundColor(t.text).lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            Text(r.takeColumn).fontWeight(.semibold).foregroundColor(t.text).lineLimit(1)
+                .frame(width: Col.take, alignment: .leading)
             Text("\(r.tracks) track\(r.tracks == 1 ? "" : "s")").foregroundColor(t.sub).frame(width: Col.tracks, alignment: .leading)
             Group {
                 if r.isTX { Text("") }
