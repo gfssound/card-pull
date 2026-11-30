@@ -19,19 +19,19 @@ struct Theme {
     static let dark = Theme(
         window: Color(hex: 0x1C1C1E), bar: Color(hex: 0x2A2A2D), barLine: Color(hex: 0x111113), side: Color(hex: 0x252528),
         panel: Color(hex: 0x222224), text: Color(hex: 0xF5F5F7), sub: Color(hex: 0xA1A1A6), line: Color(hex: 0x38383C),
-        rowLine: Color(hex: 0x2C2C2E), accent: Color(hex: 0xD93A33), sel: Color(hex: 0x3D1D1F), txRow: Color(hex: 0x1D1828),
+        rowLine: Color(hex: 0x2C2C2E), accent: Color(hex: 0xD93A33), sel: Color(hex: 0x3D1D1F), txRow: Color(hex: 0x1C1C1E),
         chipOn: Color(hex: 0x3A3A3D), field: Color(hex: 0x2C2C2E), segBg: Color(hex: 0x1C1C1E), segOn: Color(hex: 0x48484C),
-        button: Color(hex: 0x3A3A3D), buttonLine: Color(hex: 0x48484C), orange: Color(hex: 0xB79CFF),
-        recFg: Color(hex: 0x64B5FF), recBg: Color(hex: 0x10304F), txFg: Color(hex: 0xB79CFF), txBg: Color(hex: 0x2B2145),
+        button: Color(hex: 0x3A3A3D), buttonLine: Color(hex: 0x48484C), orange: Color(hex: 0xFFB340),
+        recFg: Color(hex: 0x64B5FF), recBg: Color(hex: 0x10304F), txFg: Color(hex: 0x4CD07D), txBg: Color(hex: 0x133322),
         ok: Color(hex: 0x30D158))
 
     static let light = Theme(
         window: Color(hex: 0xFFFFFF), bar: Color(hex: 0xF6F6F8), barLine: Color(hex: 0xE3E3E8), side: Color(hex: 0xF3F3F6),
         panel: Color(hex: 0xFBFBFD), text: Color(hex: 0x1D1D1F), sub: Color(hex: 0x6E6E73), line: Color(hex: 0xE3E3E8),
-        rowLine: Color(hex: 0xECECF0), accent: Color(hex: 0xC8241B), sel: Color(hex: 0xFDECEC), txRow: Color(hex: 0xF5F2FD),
+        rowLine: Color(hex: 0xECECF0), accent: Color(hex: 0xC8241B), sel: Color(hex: 0xFDECEC), txRow: Color(hex: 0xFFFFFF),
         chipOn: Color(hex: 0xE8E8ED), field: Color(hex: 0xFFFFFF), segBg: Color(hex: 0xE8E8ED), segOn: Color(hex: 0xFFFFFF),
-        button: Color(hex: 0xFFFFFF), buttonLine: Color(hex: 0xD9D9DF), orange: Color(hex: 0x6D3FD1),
-        recFg: Color(hex: 0x0A64D8), recBg: Color(hex: 0xE6F0FD), txFg: Color(hex: 0x6D3FD1), txBg: Color(hex: 0xECE6FB),
+        button: Color(hex: 0xFFFFFF), buttonLine: Color(hex: 0xD9D9DF), orange: Color(hex: 0xB45309),
+        recFg: Color(hex: 0x0A64D8), recBg: Color(hex: 0xE6F0FD), txFg: Color(hex: 0x1E7A3E), txBg: Color(hex: 0xE3F5EA),
         ok: Color(hex: 0x28C840))
 }
 
@@ -418,7 +418,7 @@ struct ContentView: View {
             Spacer()
             if sel > 0 { Text("\(sel) sel").foregroundColor(on ? .white : t.accent) }
             if d.rec > 0 { Text("\(d.rec) rec").foregroundColor(on ? .white : t.sub) }
-            if d.tx > 0 { Text("\(d.tx) TX").foregroundColor(on ? .white : t.orange) }
+            if d.tx > 0 { Text("\(d.tx) TX").foregroundColor(on ? .white : t.sub) }
         }
         .monospacedDigit()
         .contextMenu {
@@ -444,7 +444,7 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 sideRow(t, selected: selectedGroup == key, indent: 4, action: { selectedGroup = key }) {
                     Image(systemName: isTX ? "antenna.radiowaves.left.and.right" : "sdcard")
-                        .foregroundColor(selectedGroup == key ? .white : (isTX ? t.orange : t.recFg))
+                        .foregroundColor(selectedGroup == key ? .white : t.sub)
                     Text(card.displayName).fontWeight(.semibold).lineLimit(1)
                     Spacer()
                     Badge(isTX: isTX)
@@ -573,13 +573,13 @@ struct ContentView: View {
                 .frame(width: Col.check, alignment: .leading)
             Badge(isTX: r.isTX).frame(width: Col.source, alignment: .leading)
             Text(r.timecode).font(.system(size: 12, design: .monospaced)).frame(width: Col.tc, alignment: .leading)
-            Text(r.takeLabel).fontWeight(.semibold).foregroundColor(r.isTX ? t.orange : t.text).lineLimit(1)
+            Text(r.takeLabel).fontWeight(.semibold).foregroundColor(t.text).lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text("\(r.tracks) track\(r.tracks == 1 ? "" : "s")").foregroundColor(t.sub).frame(width: Col.tracks, alignment: .leading)
             Group {
                 if r.isTX { Text("") }
                 else if r.coverage.isEmpty { Text("no transmitter").foregroundColor(t.sub) }
-                else { Text("● " + r.coverage).foregroundColor(t.orange) }
+                else { Text(r.coverage).foregroundColor(t.text) }
             }
             .font(.system(size: 12)).lineLimit(1).frame(width: Col.tx, alignment: .leading)
             Text(r.duration).monospacedDigit().frame(width: Col.len, alignment: .trailing)
@@ -587,7 +587,7 @@ struct ContentView: View {
         .font(.system(size: 13))
         .padding(.horizontal, 8)
         .frame(height: 33)
-        .background(on ? t.sel : (r.isTX ? t.txRow : Color.clear))
+        .background(on ? t.sel : Color.clear)
         .overlay(alignment: .top) { Rectangle().fill(t.rowLine).frame(height: 1) }
         .contentShape(Rectangle())
         .onTapGesture { click(r, rows: rows) }
