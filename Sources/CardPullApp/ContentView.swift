@@ -19,19 +19,19 @@ struct Theme {
     static let dark = Theme(
         window: Color(hex: 0x1C1C1E), bar: Color(hex: 0x2A2A2D), barLine: Color(hex: 0x111113), side: Color(hex: 0x252528),
         panel: Color(hex: 0x222224), text: Color(hex: 0xF5F5F7), sub: Color(hex: 0xA1A1A6), line: Color(hex: 0x38383C),
-        rowLine: Color(hex: 0x2C2C2E), accent: Color(hex: 0xD93A33), sel: Color(hex: 0x3D1D1F), txRow: Color(hex: 0x122220),
+        rowLine: Color(hex: 0x2C2C2E), accent: Color(hex: 0xD93A33), sel: Color(hex: 0x3D1D1F), txRow: Color(hex: 0x1D1828),
         chipOn: Color(hex: 0x3A3A3D), field: Color(hex: 0x2C2C2E), segBg: Color(hex: 0x1C1C1E), segOn: Color(hex: 0x48484C),
-        button: Color(hex: 0x3A3A3D), buttonLine: Color(hex: 0x48484C), orange: Color(hex: 0x40C8B4),
-        recFg: Color(hex: 0x64B5FF), recBg: Color(hex: 0x10304F), txFg: Color(hex: 0x40C8B4), txBg: Color(hex: 0x0E2E2A),
+        button: Color(hex: 0x3A3A3D), buttonLine: Color(hex: 0x48484C), orange: Color(hex: 0xB79CFF),
+        recFg: Color(hex: 0x64B5FF), recBg: Color(hex: 0x10304F), txFg: Color(hex: 0xB79CFF), txBg: Color(hex: 0x2B2145),
         ok: Color(hex: 0x30D158))
 
     static let light = Theme(
         window: Color(hex: 0xFFFFFF), bar: Color(hex: 0xF6F6F8), barLine: Color(hex: 0xE3E3E8), side: Color(hex: 0xF3F3F6),
         panel: Color(hex: 0xFBFBFD), text: Color(hex: 0x1D1D1F), sub: Color(hex: 0x6E6E73), line: Color(hex: 0xE3E3E8),
-        rowLine: Color(hex: 0xECECF0), accent: Color(hex: 0xC8241B), sel: Color(hex: 0xFDECEC), txRow: Color(hex: 0xEEF8F6),
+        rowLine: Color(hex: 0xECECF0), accent: Color(hex: 0xC8241B), sel: Color(hex: 0xFDECEC), txRow: Color(hex: 0xF5F2FD),
         chipOn: Color(hex: 0xE8E8ED), field: Color(hex: 0xFFFFFF), segBg: Color(hex: 0xE8E8ED), segOn: Color(hex: 0xFFFFFF),
-        button: Color(hex: 0xFFFFFF), buttonLine: Color(hex: 0xD9D9DF), orange: Color(hex: 0x0F766E),
-        recFg: Color(hex: 0x0A64D8), recBg: Color(hex: 0xE6F0FD), txFg: Color(hex: 0x0F766E), txBg: Color(hex: 0xDDF4F0),
+        button: Color(hex: 0xFFFFFF), buttonLine: Color(hex: 0xD9D9DF), orange: Color(hex: 0x6D3FD1),
+        recFg: Color(hex: 0x0A64D8), recBg: Color(hex: 0xE6F0FD), txFg: Color(hex: 0x6D3FD1), txBg: Color(hex: 0xECE6FB),
         ok: Color(hex: 0x28C840))
 }
 
