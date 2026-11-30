@@ -1,6 +1,6 @@
 # Card Pull User Manual
 
-Card Pull 0.1.0 turns Zaxcom recorder cards (Deva, Nova) and transmitter cards (TRX, ZFR) into Broadcast WAV files, lines transmitter audio up with the recorder, and shows you the offset it removed. It runs on macOS 13 or later, Windows 10/11 and Linux. Cards are only ever read, never written to.
+Card Pull turns Zaxcom recorder cards (Deva, Nova) and transmitter cards (TRX, ZFR) into Broadcast WAV files, lines transmitter audio up with the recorder, and shows you the offset it removed. It runs on macOS 13 or later, Windows 10/11 and Linux. Cards are only ever read, never written to.
 
 The photos in this manual come from Card Pull 0.1.0 with a real day of cards loaded (Nov 12, scene 101 onward, transmitter LAV02). The Mac, Windows and Linux versions share the same window, so they apply to all three.
 
