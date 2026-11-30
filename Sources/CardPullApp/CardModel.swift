@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import AppKit
 import CardPullCore
 
 /// One card opened from disk. Owns the C handle.
@@ -111,7 +112,7 @@ enum RecDate {
     }
     static func long(_ key: Int) -> String {
         guard key > 0, let d = date(key) else { return "No date" }
-        let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("EEEE MMM d yyyy"); return f.string(from: d)
+        let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("EEEE MMM d"); return f.string(from: d)
     }
     static func month(_ key: Int) -> String {
         guard key > 0, let d = date(key) else { return "Undated" }
@@ -221,6 +222,7 @@ final class CardModel: ObservableObject {
     @Published var conformMatchLevel = true { didSet { save(conformMatchLevel, "conformMatchLevel") } }
     @Published var conformReport: URL? = nil
     @Published var conformResults: [String] = []
+    @Published var conformMeasured: [MeasuredRow] = []
     @Published var isConforming = false
 
     var transmitterCards: [LoadedCard] { cards.filter { cp_card_is_transmitter($0.handle) != 0 } }
@@ -267,6 +269,25 @@ final class CardModel: ObservableObject {
         let n = cp_card_take_count(h)
         append("Loaded \(card.displayName): \(n) takes")
         rebuildTakes()
+    }
+
+    func chooseCard() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = true
+        p.allowsMultipleSelection = true
+        p.message = "Choose a Zaxcom recorder or transmitter card, its ZFILES folder, or ZDIR.ZZZ"
+        p.prompt = "Add"
+        if p.runModal() == .OK { p.urls.forEach { addCard($0) } }
+    }
+
+    func chooseOutput() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = false
+        p.canCreateDirectories = true
+        p.prompt = "Choose"
+        if p.runModal() == .OK, let u = p.url { outputFolder = u }
     }
 
     func removeAllCards() {
@@ -511,7 +532,7 @@ final class CardModel: ObservableObject {
         let flag = CancelFlag(); cancelFlag = flag
         let givenReports = reportPaths, recTakes = recRows
         isConforming = true; isConverting = true; progress = 0
-        conformResults = []
+        conformResults = []; conformMeasured = []
         append("Conforming with \(tx.map(\.label).joined(separator: ", "))")
         Task.detached(priority: .userInitiated) {
             var reports = givenReports
@@ -534,7 +555,10 @@ final class CardModel: ObservableObject {
                     let f = all > 0 ? Double(done) / Double(all) : 1
                     Task { @MainActor in self.progress = base + share * (Double(n) + f); self.progressText = "conforming" }
                 }
-                let logBox = LogBox { line in Task { @MainActor in self.conformResults.append(line); self.append(line) } }
+                let logBox = LogBox { line in Task { @MainActor in
+                    self.conformResults.append(line); self.append(line)
+                    if let m = MeasuredRow(line: line) { self.conformMeasured.append(m) }
+                } }
                 var err = [CChar](repeating: 0, count: 512)
                 let r: Int32 = withExtendedLifetime((box, logBox)) {
                     settings.withCOptions(report: job.csv, outDir: job.out, log: logBox) { o in
@@ -584,6 +608,32 @@ final class ProgressBox {
         let pct = total > 0 ? Int(done * 200 / total) : 200
         if pct != last { last = pct; update(done, total) }
         return flag.cancelled ? 1 : 0
+    }
+}
+
+/// One line of conform results, for the "Measured" list.
+struct MeasuredRow: Identifiable {
+    let id = UUID()
+    let file: String
+    let track: String
+    let ms: String
+
+    /// Parses "<file> ← <unit> take N: matches TRACK, latency A → B ms, …"
+    init?(line: String) {
+        guard let arrow = line.range(of: " ← ") else { return nil }
+        file = String(line[..<arrow.lowerBound])
+        let rest = line[arrow.upperBound...]
+        if let m = rest.range(of: "matches ") {
+            let after = rest[m.upperBound...]
+            track = String(after.prefix { $0 != "," })
+        } else { track = "—" }
+        if let l = rest.range(of: "latency ") {
+            let after = rest[l.upperBound...]
+            let num = after.prefix { $0 == "." || $0 == "-" || $0.isNumber }
+            ms = num.isEmpty ? "—" : String(num)
+        } else if let u = rest.range(of: "used ") {
+            ms = String(rest[u.upperBound...].prefix { $0 == "." || $0 == "-" || $0.isNumber })
+        } else { ms = "—" }
     }
 }
 

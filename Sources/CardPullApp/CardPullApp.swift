@@ -11,13 +11,18 @@ struct CardPullApp: App {
             ContentView().environmentObject(model)
         }
         .defaultSize(width: 1320, height: 840)
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About CardPull") { Updater.showAbout() }
                 Button("Check for Updates…") { Updater.checkForUpdates() }
             }
             CommandGroup(replacing: .newItem) {
+                Button("Add Card…") { model.chooseCard() }.keyboardShortcut("o", modifiers: .command)
                 Button("Find Cards") { model.findCards() }.keyboardShortcut("f", modifiers: [.command, .shift])
+                Divider()
+                Button("Choose Output Folder…") { model.chooseOutput() }
+                Button("Remove All Cards") { model.removeAllCards() }
             }
             CommandGroup(after: .sidebar) {
                 Picker("Appearance", selection: $model.appearance) {

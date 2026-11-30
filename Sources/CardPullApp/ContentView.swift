@@ -3,6 +3,46 @@ import AppKit
 import UniformTypeIdentifiers
 import CardPullCore
 
+// MARK: - Theme (matches the A8 design: dark, and a daylight palette from A)
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(.sRGB, red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
+                  blue: Double(hex & 0xFF) / 255, opacity: 1)
+    }
+}
+
+struct Theme {
+    let window, bar, barLine, side, panel, text, sub, line, rowLine, accent, sel, txRow: Color
+    let chipOn, field, segBg, segOn, button, buttonLine, orange, recFg, recBg, txFg, txBg, ok: Color
+
+    static let dark = Theme(
+        window: Color(hex: 0x1C1C1E), bar: Color(hex: 0x2A2A2D), barLine: Color(hex: 0x111113), side: Color(hex: 0x252528),
+        panel: Color(hex: 0x222224), text: Color(hex: 0xF5F5F7), sub: Color(hex: 0xA1A1A6), line: Color(hex: 0x38383C),
+        rowLine: Color(hex: 0x2C2C2E), accent: Color(hex: 0x0A84FF), sel: Color(hex: 0x13304F), txRow: Color(hex: 0x201A12),
+        chipOn: Color(hex: 0x3A3A3D), field: Color(hex: 0x2C2C2E), segBg: Color(hex: 0x1C1C1E), segOn: Color(hex: 0x48484C),
+        button: Color(hex: 0x3A3A3D), buttonLine: Color(hex: 0x48484C), orange: Color(hex: 0xFFB340),
+        recFg: Color(hex: 0x64B5FF), recBg: Color(hex: 0x10304F), txFg: Color(hex: 0xFFB340), txBg: Color(hex: 0x3D2A0C),
+        ok: Color(hex: 0x30D158))
+
+    static let light = Theme(
+        window: Color(hex: 0xFFFFFF), bar: Color(hex: 0xF6F6F8), barLine: Color(hex: 0xE3E3E8), side: Color(hex: 0xF3F3F6),
+        panel: Color(hex: 0xFBFBFD), text: Color(hex: 0x1D1D1F), sub: Color(hex: 0x6E6E73), line: Color(hex: 0xE3E3E8),
+        rowLine: Color(hex: 0xECECF0), accent: Color(hex: 0x0A64D8), sel: Color(hex: 0xEAF2FD), txRow: Color(hex: 0xFDF6EC),
+        chipOn: Color(hex: 0xE8E8ED), field: Color(hex: 0xFFFFFF), segBg: Color(hex: 0xE8E8ED), segOn: Color(hex: 0xFFFFFF),
+        button: Color(hex: 0xFFFFFF), buttonLine: Color(hex: 0xD9D9DF), orange: Color(hex: 0xB45309),
+        recFg: Color(hex: 0x0A64D8), recBg: Color(hex: 0xE6F0FD), txFg: Color(hex: 0x92400E), txBg: Color(hex: 0xFDF0E1),
+        ok: Color(hex: 0x28C840))
+}
+
+private struct ThemeKey: EnvironmentKey { static let defaultValue = Theme.dark }
+extension EnvironmentValues {
+    var theme: Theme {
+        get { self[ThemeKey.self] }
+        set { self[ThemeKey.self] = newValue }
+    }
+}
+
 /// A day in the date sidebar.
 struct DayGroup: Identifiable {
     let key: Int
@@ -17,20 +57,189 @@ enum ShowFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+// MARK: - small controls
+
+struct SegControl<T: Hashable>: View {
+    @Environment(\.theme) var t
+    let items: [(T, String)]
+    @Binding var selection: T
+    var height: CGFloat = 28
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(items.indices, id: \.self) { i in
+                let item = items[i]
+                Button { selection = item.0 } label: {
+                    Text(item.1)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                        .foregroundColor(selection == item.0 ? t.text : t.sub)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: height)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(selection == item.0 ? t.segOn : Color.clear))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8).fill(t.segBg))
+    }
+}
+
+struct ThemedButtonStyle: ButtonStyle {
+    @Environment(\.theme) var t
+    var prominent = false
+    var height: CGFloat = 32
+    var fullWidth = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: prominent ? .semibold : .medium))
+            .foregroundColor(prominent ? .white : t.text)
+            .padding(.horizontal, 14)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .frame(height: height)
+            .background(RoundedRectangle(cornerRadius: 8).fill(prominent ? t.accent : t.button))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(prominent ? Color.clear : t.buttonLine))
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .contentShape(Rectangle())
+    }
+}
+
+struct Badge: View {
+    @Environment(\.theme) var t
+    let isTX: Bool
+    var body: some View {
+        Text(isTX ? "TX" : "REC")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundColor(isTX ? t.txFg : t.recFg)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 4).fill(isTX ? t.txBg : t.recBg))
+    }
+}
+
+struct FieldMenu<T: Hashable>: View {
+    @Environment(\.theme) var t
+    let label: String
+    let options: [(T, String)]
+    @Binding var selection: T
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(.system(size: 12)).foregroundColor(t.sub)
+            Menu {
+                ForEach(options.indices, id: \.self) { i in Button(options[i].1) { selection = options[i].0 } }
+            } label: {
+                HStack {
+                    Text(options.first { $0.0 == selection }?.1 ?? "").foregroundColor(t.text).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundColor(t.sub)
+                }
+                .font(.system(size: 13))
+                .padding(.horizontal, 8)
+                .frame(height: 32)
+                .background(RoundedRectangle(cornerRadius: 7).fill(t.field))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(t.line))
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+        }
+    }
+}
+
+struct ThemedField: View {
+    @Environment(\.theme) var t
+    let placeholder: String
+    @Binding var text: String
+    var mono = false
+    var invalid = false
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .textFieldStyle(.plain)
+            .font(mono ? .system(size: 13, design: .monospaced) : .system(size: 13))
+            .foregroundColor(invalid ? .red : t.text)
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 7).fill(t.field))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(t.line))
+    }
+}
+
+struct CheckRow: View {
+    @Environment(\.theme) var t
+    let title: String
+    @Binding var isOn: Bool
+    var body: some View {
+        Toggle(isOn: $isOn) { Text(title).font(.system(size: 13)).foregroundColor(t.text) }
+            .toggleStyle(.checkbox)
+    }
+}
+
+private func sectionLabel(_ s: String, _ t: Theme) -> some View {
+    Text(s.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(0.6).foregroundColor(t.sub)
+}
+
+// MARK: - window
+
 struct ContentView: View {
     @EnvironmentObject var model: CardModel
-    @State private var sortOrder = [KeyPathComparator(\TakeRow.dayKey), KeyPathComparator(\TakeRow.startSec)]
+    @Environment(\.colorScheme) private var systemScheme
     @State private var filter = ""
     @State private var show: ShowFilter = .all
     @State private var showTracks = false
     @State private var showLog = false
     @State private var selectedGroup: String? = nil
-    @State private var collapsedCards = Set<UUID>()
+    @State private var expandedCards = Set<UUID>()        // cards start collapsed
+    @State private var toggledMonths = Set<String>()      // newest month starts open, others closed
+    @State private var anchorID: TakeRow.ID? = nil
     @AppStorage("groupBy") private var groupBy = "date"
     @AppStorage("inspectorTab") private var inspectorTab = "convert"
     private static let allKey = "__all__"
     private static let cardPrefix = "card|"
     private static let datePrefix = "date|"
+
+    private var theme: Theme {
+        switch model.appearance {
+        case .dark: return .dark
+        case .light: return .light
+        case .system: return systemScheme == .dark ? .dark : .light
+        }
+    }
+    private var colorScheme: ColorScheme? {
+        switch model.appearance { case .system: return nil; case .dark: return .dark; case .light: return .light }
+    }
+
+    var body: some View {
+        let t = theme
+        VStack(spacing: 0) {
+            topBar(t)
+            Rectangle().fill(t.barLine).frame(height: 1)
+            HStack(spacing: 0) {
+                sidebar(t).frame(width: 240)
+                Rectangle().fill(t.barLine).frame(width: 1)
+                mainArea(t).frame(minWidth: 560, maxWidth: .infinity)
+                Rectangle().fill(t.barLine).frame(width: 1)
+                InspectorView(tab: $inspectorTab, showTracks: $showTracks, selectedDayCode: selectedDayCode,
+                              coverageNote: coverageNote)
+                    .frame(width: 290)
+                    .background(t.panel)
+            }
+            Rectangle().fill(t.barLine).frame(height: 1)
+            statusBar(t)
+        }
+        .background(t.window)
+        .environment(\.theme, t)
+        .foregroundColor(t.text)
+        .frame(minWidth: 1180, minHeight: 720)
+        .ignoresSafeArea(.container, edges: .top)
+        .preferredColorScheme(colorScheme)
+        .onChange(of: model.takes.map(\.id)) { _ in fixSelectionGroup() }
+        .onChange(of: groupBy) { _ in selectedGroup = nil; fixSelectionGroup() }
+        .onAppear { fixSelectionGroup() }
+        .sheet(isPresented: $showTracks) { TrackSelectView().environmentObject(model) }
+    }
+
+    // MARK: data
 
     private var days: [DayGroup] {
         var g: [Int: DayGroup] = [:]
@@ -52,6 +261,12 @@ struct ContentView: View {
         return Int(k.dropFirst(Self.datePrefix.count))
     }
 
+    private var selectedDayCode: String? {
+        guard let d = selectedDay else { return nil }
+        let code = model.takes.first { $0.dayKey == d && !$0.dayCode.isEmpty }?.dayCode ?? ""
+        return code.isEmpty ? nil : code
+    }
+
     private var groupRows: [TakeRow] {
         guard let key = selectedGroup, key != Self.allKey else { return model.takes }
         if let d = selectedDay { return model.takes.filter { $0.dayKey == d } }
@@ -70,49 +285,29 @@ struct ContentView: View {
         case .transmitter: rows = rows.filter { $0.isTX }
         case .needsTX: rows = rows.filter { !$0.isTX && $0.coverage.isEmpty }
         }
-        guard !filter.isEmpty else { return rows }
-        let f = filter.lowercased()
-        return rows.filter {
-            $0.folder.lowercased().contains(f) || $0.scene.lowercased().contains(f) ||
-            $0.note.lowercased().contains(f) || $0.trackNames.lowercased().contains(f) ||
-            $0.unit.lowercased().contains(f)
-        }
-    }
-
-    private var colorScheme: ColorScheme? {
-        switch model.appearance { case .system: return nil; case .dark: return .dark; case .light: return .light }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            topBar
-            Divider()
-            HSplitView {
-                sidebar
-                    .frame(minWidth: 190, idealWidth: 230, maxWidth: 340)
-                mainArea
-                    .frame(minWidth: 560)
-                InspectorView(tab: $inspectorTab, showTracks: $showTracks, selectedDayCode: selectedDayCode)
-                    .frame(minWidth: 280, idealWidth: 300, maxWidth: 360)
+        if !filter.isEmpty {
+            let f = filter.lowercased()
+            rows = rows.filter {
+                $0.folder.lowercased().contains(f) || $0.scene.lowercased().contains(f) ||
+                $0.note.lowercased().contains(f) || $0.trackNames.lowercased().contains(f) ||
+                $0.unit.lowercased().contains(f)
             }
-            Divider()
-            statusBar
         }
-        .frame(minWidth: 1100, minHeight: 700)
-        .preferredColorScheme(colorScheme)
-        .onChange(of: model.takes.map(\.id)) { _ in fixSelectionGroup() }
-        .onChange(of: groupBy) { _ in selectedGroup = nil; fixSelectionGroup() }
-        .onAppear { fixSelectionGroup() }
-        .sheet(isPresented: $showTracks) { TrackSelectView().environmentObject(model) }
+        if groupBy == "date" || selectedDay != nil {
+            rows.sort { ($0.dayKey, $0.startSec) < ($1.dayKey, $1.startSec) }
+        }
+        return rows
     }
 
-    private var selectedDayCode: String? {
-        guard let d = selectedDay else { return nil }
-        let code = model.takes.first { $0.dayKey == d && !$0.dayCode.isEmpty }?.dayCode ?? ""
-        return code.isEmpty ? nil : code
+    /// "2 of 27 have no LAV02 coverage" for the current day/folder.
+    private var coverageNote: String {
+        let rec = groupRows.filter { !$0.isTX }
+        let units = Set(model.takes.filter(\.isTX).map(\.unit)).sorted().joined(separator: ", ")
+        guard !rec.isEmpty, !units.isEmpty else { return "" }
+        let none = rec.filter { $0.coverage.isEmpty }.count
+        return none == 0 ? "Every recorder take has \(units) coverage" : "\(none) of \(rec.count) have no \(units) coverage"
     }
 
-    /// Default to the newest day (or first folder); keep the current choice while it exists.
     private func fixSelectionGroup() {
         if let cur = selectedGroup {
             if cur == Self.allKey { return }
@@ -126,123 +321,153 @@ struct ContentView: View {
 
     // MARK: top bar
 
-    private var topBar: some View {
-        HStack(spacing: 10) {
-            Text("CardPull").font(.headline)
-            Button { chooseCard() } label: { Label("Add Card…", systemImage: "sdcard") }
-            Button { model.findCards() } label: { Label("Find Cards", systemImage: "magnifyingglass") }
-                .help("Look in /Volumes for Zaxcom recorder and transmitter cards")
-            Button("Remove All") { model.removeAllCards() }.disabled(model.cards.isEmpty || model.isConverting)
+    private func topBar(_ t: Theme) -> some View {
+        HStack(spacing: 16) {
+            Color.clear.frame(width: 62)          // traffic lights
+            Text("CardPull").font(.system(size: 14, weight: .semibold))
             Spacer()
-            TextField("Search scene, note, track…", text: $filter)
-                .textFieldStyle(.roundedBorder).frame(width: 230)
-            Picker("Appearance", selection: $model.appearance) {
-                Label("System", systemImage: "circle.lefthalf.filled").tag(AppAppearance.system)
-                Label("Dark", systemImage: "moon").tag(AppAppearance.dark)
-                Label("Daylight", systemImage: "sun.max").tag(AppAppearance.light)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundColor(t.sub)
+                TextField("Search", text: $filter).textFieldStyle(.plain).font(.system(size: 13))
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 210)
-            .help("Appearance: follow macOS, dark, or daylight (light)")
+            .padding(.horizontal, 10)
+            .frame(width: 200, height: 32)
+            .background(RoundedRectangle(cornerRadius: 8).fill(t.window))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.line))
+            Button("Find Cards") { model.findCards() }
+                .buttonStyle(ThemedButtonStyle())
+                .help("Look in /Volumes for Zaxcom recorder and transmitter cards (File ▸ Add Card… to pick one)")
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.leading, 16).padding(.trailing, 16)
+        .frame(height: 52)
+        .background(t.bar)
     }
 
     // MARK: sidebar
 
-    private var sidebar: some View {
-        VStack(spacing: 0) {
-            Picker("Group by", selection: $groupBy) {
-                Text("Date").tag("date")
-                Text("Card & folder").tag("card")
-            }
-            .pickerStyle(.segmented).labelsHidden()
-            .padding(8)
-            List(selection: $selectedGroup) {
-                if groupBy == "date" { dateList } else { cardList }
-            }
-            .listStyle(.sidebar)
-            Text(groupBy == "date" ? "Dates come from user bits and folder names." : "\(model.cards.count) card(s), read-only")
-                .font(.caption).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
-        }
-    }
-
-    @ViewBuilder private var dateList: some View {
-        if !model.takes.isEmpty {
-            countRow(name: "All Takes", icon: "tray.full", ids: model.takes.map(\.id)).tag(Self.allKey)
-        }
-        let groups = Dictionary(grouping: days, by: { RecDate.month($0.key) })
-        let order = days.reduce(into: [String]()) { acc, d in let m = RecDate.month(d.key); if !acc.contains(m) { acc.append(m) } }
-        ForEach(order, id: \.self) { month in
-            Section(month) {
-                ForEach(groups[month] ?? []) { d in
-                    dayRow(d).tag(Self.datePrefix + String(d.key))
-                        .contextMenu {
-                            Button("Select All Takes on \(RecDate.short(d.key))") { model.select(d.ids) }
-                            Button("Deselect Takes on \(RecDate.short(d.key))") { model.deselect(d.ids) }
-                        }
+    private func sidebar(_ t: Theme) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SegControl(items: [("date", "Date"), ("card", "Card & folder")], selection: $groupBy, height: 30)
+                .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 6)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    if groupBy == "date" { dateList(t) } else { cardList(t) }
                 }
+                .padding(.horizontal, 10).padding(.bottom, 10)
+            }
+            Text(groupBy == "date" ? "Dates come from folder names and transmitter user bits." : "Cards are opened read-only.")
+                .font(.system(size: 12)).foregroundColor(t.sub)
+                .lineSpacing(3)
+                .padding(.horizontal, 18).padding(.vertical, 10)
+        }
+        .background(t.side)
+    }
+
+    private func sideRow<C: View>(_ t: Theme, selected: Bool, indent: CGFloat = 8, action: @escaping () -> Void,
+                                  @ViewBuilder content: () -> C) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) { content() }
+                .font(.system(size: 13))
+                .foregroundColor(selected ? .white : t.text)
+                .padding(.leading, indent).padding(.trailing, 8)
+                .frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: 6).fill(selected ? t.accent : Color.clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder private func dateList(_ t: Theme) -> some View {
+        let all = days
+        let months = all.reduce(into: [String]()) { acc, d in let m = RecDate.month(d.key); if !acc.contains(m) { acc.append(m) } }
+        ForEach(months, id: \.self) { month in
+            let open = (month == months.first) != toggledMonths.contains(month)
+            let monthDays = all.filter { RecDate.month($0.key) == month }
+            Button {
+                if toggledMonths.contains(month) { toggledMonths.remove(month) } else { toggledMonths.insert(month) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .bold)).frame(width: 10)
+                    Text(month.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(0.6)
+                    Spacer()
+                    if !open {
+                        Text("\(monthDays.count) day\(monthDays.count == 1 ? "" : "s")").font(.system(size: 11))
+                    }
+                }
+                .foregroundColor(t.sub)
+                .padding(.horizontal, 8).padding(.top, 14).padding(.bottom, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                ForEach(monthDays) { d in dayRow(t, d) }
             }
         }
     }
 
-    private func dayRow(_ d: DayGroup) -> some View {
+    private func dayRow(_ t: Theme, _ d: DayGroup) -> some View {
+        let key = Self.datePrefix + String(d.key)
+        let on = selectedGroup == key
         let sel = d.ids.reduce(0) { $0 + (model.selection.contains($1) ? 1 : 0) }
-        return HStack(spacing: 6) {
-            Text(RecDate.short(d.key)).lineLimit(1)
+        return sideRow(t, selected: on, action: { selectedGroup = key }) {
+            Text(RecDate.short(d.key))
             Spacer()
-            if sel > 0 { Text("\(sel)✓").font(.caption).foregroundStyle(Color.accentColor) }
-            if d.rec > 0 { Text("\(d.rec) rec").font(.caption).foregroundStyle(.secondary) }
-            if d.tx > 0 { Text("\(d.tx) TX").font(.caption).foregroundStyle(Color.orange) }
+            if sel > 0 { Text("\(sel) sel").foregroundColor(on ? .white : t.accent) }
+            if d.rec > 0 { Text("\(d.rec) rec").foregroundColor(on ? .white : t.sub) }
+            if d.tx > 0 { Text("\(d.tx) TX").foregroundColor(on ? .white : t.orange) }
         }
         .monospacedDigit()
+        .contextMenu {
+            Button("Select All Takes on \(RecDate.short(d.key))") { model.select(d.ids) }
+            Button("Deselect Takes on \(RecDate.short(d.key))") { model.deselect(d.ids) }
+        }
     }
 
-    @ViewBuilder private var cardList: some View {
-        if !model.folders.isEmpty {
-            countRow(name: "All Takes", icon: "tray.full", ids: model.takes.map(\.id)).tag(Self.allKey)
-        }
-        Section("Cards") {
-            ForEach(model.cards) { card in
-                DisclosureGroup(isExpanded: Binding(
-                    get: { !collapsedCards.contains(card.id) },
-                    set: { open in if open { collapsedCards.remove(card.id) } else { collapsedCards.insert(card.id) } })
-                ) {
-                    ForEach(model.folders.filter { $0.cardID == card.id }) { f in
-                        countRow(name: f.name, icon: "folder", ids: f.takeIDs)
-                            .tag(f.id)
-                            .contextMenu {
-                                Button("Select All Takes in \(f.name)") { model.select(f.takeIDs) }
-                                Button("Deselect Takes in \(f.name)") { model.deselect(f.takeIDs) }
-                            }
-                    }
+    @ViewBuilder private func cardList(_ t: Theme) -> some View {
+        ForEach(model.cards) { card in
+            let isTX = cp_card_is_transmitter(card.handle) != 0
+            let open = expandedCards.contains(card.id)
+            let ids = model.takes.filter { $0.cardID == card.id }.map(\.id)
+            let key = Self.cardPrefix + card.id.uuidString
+            HStack(spacing: 0) {
+                Button {
+                    if open { expandedCards.remove(card.id) } else { expandedCards.insert(card.id) }
                 } label: {
-                    let ids = model.takes.filter { $0.cardID == card.id }.map(\.id)
-                    let isTX = cp_card_is_transmitter(card.handle) != 0
-                    countRow(name: card.displayName, icon: isTX ? "antenna.radiowaves.left.and.right" : "sdcard.fill", ids: ids)
-                        .fontWeight(.semibold)
-                        .tag(Self.cardPrefix + card.id.uuidString)
-                        .help(card.url.path)
-                        .contextMenu {
-                            Button("Select All Takes on This Card") { model.select(ids) }
-                            Button("Deselect Takes on This Card") { model.deselect(ids) }
-                        }
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .bold)).foregroundColor(t.sub)
+                        .frame(width: 18, height: 30).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                sideRow(t, selected: selectedGroup == key, indent: 4, action: { selectedGroup = key }) {
+                    Image(systemName: isTX ? "antenna.radiowaves.left.and.right" : "sdcard")
+                        .foregroundColor(selectedGroup == key ? .white : (isTX ? t.orange : t.recFg))
+                    Text(card.displayName).fontWeight(.semibold).lineLimit(1)
+                    Spacer()
+                    Badge(isTX: isTX)
                 }
             }
-        }
-    }
-
-    private func countRow(name: String, icon: String, ids: [TakeRow.ID]) -> some View {
-        let sel = ids.reduce(0) { $0 + (model.selection.contains($1) ? 1 : 0) }
-        return HStack {
-            Label(name, systemImage: icon).lineLimit(1)
-            Spacer()
-            Text(sel > 0 ? "\(sel)/\(ids.count)" : "\(ids.count)")
-                .font(.caption).monospacedDigit()
-                .foregroundStyle(sel > 0 ? Color.accentColor : Color.secondary)
+            .help(card.url.path)
+            .contextMenu {
+                Button("Select All Takes on This Card") { model.select(ids) }
+                Button("Deselect Takes on This Card") { model.deselect(ids) }
+            }
+            if open {
+                ForEach(model.folders.filter { $0.cardID == card.id }) { f in
+                    let sel = f.takeIDs.reduce(0) { $0 + (model.selection.contains($1) ? 1 : 0) }
+                    sideRow(t, selected: selectedGroup == f.id, indent: 36, action: { selectedGroup = f.id }) {
+                        Text(f.name).lineLimit(1)
+                        Spacer()
+                        Text(sel > 0 ? "\(sel) / \(f.takeIDs.count)" : "\(f.takeIDs.count)")
+                            .foregroundColor(selectedGroup == f.id ? .white : (sel > 0 ? t.accent : t.sub))
+                    }
+                    .monospacedDigit()
+                    .contextMenu {
+                        Button("Select All Takes in \(f.name)") { model.select(f.takeIDs) }
+                        Button("Deselect Takes in \(f.name)") { model.deselect(f.takeIDs) }
+                    }
+                }
+            }
         }
     }
 
@@ -259,124 +484,148 @@ struct ContentView: View {
 
     private var subtitle: String {
         let rows = groupRows
-        let rec = rows.filter { !$0.isTX }, tx = rows.count - rec.count
+        let rec = rows.filter { !$0.isTX }.count, tx = rows.count - rec
         var parts: [String] = []
-        if !rec.isEmpty { parts.append("\(rec.count) recorder take\(rec.count == 1 ? "" : "s")") }
+        if rec > 0 { parts.append("\(rec) recorder take\(rec == 1 ? "" : "s")") }
         if tx > 0 { parts.append("\(tx) transmitter take\(tx == 1 ? "" : "s")") }
-        let covered = rec.filter { !$0.coverage.isEmpty }.count
-        if tx > 0 && !rec.isEmpty { parts.append("transmitters cover \(covered) of \(rec.count)") }
-        return parts.joined(separator: " · ")
+        return parts.isEmpty ? "" : parts.joined(separator: " · ") + (groupBy == "date" ? ", sorted by timecode" : "")
     }
 
-    private var mainArea: some View {
+    private func mainArea(_ t: Theme) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(title).font(.title2.weight(.bold)).lineLimit(1)
-                Text(subtitle).foregroundStyle(.secondary).lineLimit(1)
+                Text(title).font(.system(size: 20, weight: .bold)).lineLimit(1)
+                Text(subtitle).font(.system(size: 13)).foregroundColor(t.sub).lineLimit(1)
                 Spacer()
             }
-            .padding(.horizontal, 16).padding(.top, 12)
-            HStack(spacing: 8) {
-                Picker("Show", selection: $show) {
-                    ForEach(ShowFilter.allCases) { Text($0.rawValue).tag($0) }
+            .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 6)
+            HStack(spacing: 6) {
+                ForEach(ShowFilter.allCases) { f in
+                    Button { show = f } label: {
+                        Text(f.rawValue).font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 12).frame(height: 30)
+                            .background(Capsule().fill(show == f ? t.chipOn : Color.clear))
+                            .overlay(Capsule().stroke(t.line))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 480)
                 Spacer()
-                Button("Select All") { model.select(visibleTakes.map(\.id)) }.disabled(visibleTakes.isEmpty)
-                Button("Deselect All") { model.clearSelection() }.disabled(model.selection.isEmpty)
+                Button("Select All") { model.select(visibleTakes.map(\.id)) }
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundColor(t.recFg)
+                    .disabled(visibleTakes.isEmpty)
+                Button("Clear") { model.clearSelection() }
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundColor(t.recFg)
+                    .disabled(model.selection.isEmpty)
             }
-            .padding(.horizontal, 16).padding(.vertical, 8)
-            takeTable
+            .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 8)
+            takeList(t)
         }
     }
 
-    /// Selection as seen by the table: only the visible rows. Changes made in the
-    /// table leave selections elsewhere untouched.
-    private var tableSelection: Binding<Set<TakeRow.ID>> {
-        Binding(
-            get: { model.selection.intersection(visibleTakes.map(\.id)) },
-            set: { newValue in
-                let visible = Set(visibleTakes.map(\.id))
-                model.selection = model.selection.subtracting(visible).union(newValue)
-            })
-    }
+    private enum Col { static let check: CGFloat = 28, source: CGFloat = 64, tc: CGFloat = 112, tracks: CGFloat = 82, tx: CGFloat = 130, len: CGFloat = 64 }
 
-    private var takeTable: some View {
-        Table(visibleTakes, selection: tableSelection, sortOrder: $sortOrder) {
-            TableColumn("Source", value: \.source) { SourceBadge(isTX: $0.isTX) }.width(58)
-            TableColumn("Timecode", value: \.startSec) { Text($0.timecode).monospacedDigit() }.width(92)
-            TableColumn("Take", value: \.takeLabel) { r in
-                Text(r.takeLabel).fontWeight(.semibold).foregroundStyle(r.isTX ? Color.orange : Color.primary)
+    private func takeList(_ t: Theme) -> some View {
+        let rows = visibleTakes
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text("").frame(width: Col.check)
+                Text("Source").frame(width: Col.source, alignment: .leading)
+                Text("Timecode").frame(width: Col.tc, alignment: .leading)
+                Text("Take").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Tracks").frame(width: Col.tracks, alignment: .leading)
+                Text("Transmitter").frame(width: Col.tx, alignment: .leading)
+                Text("Length").frame(width: Col.len, alignment: .trailing)
             }
-            TableColumn("Note", value: \.note)
-            TableColumn("Trk", value: \.tracks) { Text("\($0.tracks)").monospacedDigit() }.width(32)
-            TableColumn("Transmitter", value: \.coverage) { r in
-                if r.isTX { Text("—").foregroundStyle(.secondary) }
-                else if r.coverage.isEmpty { Text("none").foregroundStyle(.secondary) }
-                else { Text("● " + r.coverage).foregroundStyle(Color.orange) }
-            }.width(110)
-            TableColumn("Length", value: \.seconds) { Text($0.duration).monospacedDigit() }.width(70)
-            TableColumn("Folder", value: \.folder) { r in Text(r.folder).foregroundStyle(.secondary).help(r.card) }
-            TableColumn("Tracks", value: \.trackNames) { r in Text(r.trackNames).foregroundStyle(.secondary).lineLimit(1).help(r.trackNames) }
-        }
-        .onChange(of: sortOrder) { order in model.takes.sort(using: order) }
-        .overlay {
-            if model.takes.isEmpty {
-                VStack(spacing: 6) {
-                    Image(systemName: "sdcard").font(.system(size: 36)).foregroundStyle(.secondary)
-                    Text("Add a recorder or transmitter card").font(.headline)
-                    Text("Choose the card (or its ZFILES folder), or click Find Cards.")
-                        .foregroundStyle(.secondary)
+            .font(.system(size: 12, weight: .medium)).foregroundColor(t.sub)
+            .padding(.horizontal, 20).frame(height: 30)
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(rows) { r in row(t, r, rows: rows) }
+                }
+                .padding(.horizontal, 12)
+            }
+            .overlay {
+                if model.takes.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "sdcard").font(.system(size: 34)).foregroundColor(t.sub)
+                        Text("Insert a recorder or transmitter card").font(.system(size: 15, weight: .semibold))
+                        Text("Cards are read, never written.").font(.system(size: 13)).foregroundColor(t.sub)
+                        HStack {
+                            Button("Find Cards") { model.findCards() }.buttonStyle(ThemedButtonStyle(prominent: true))
+                            Button("Add Card…") { model.chooseCard() }.buttonStyle(ThemedButtonStyle())
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private func row(_ t: Theme, _ r: TakeRow, rows: [TakeRow]) -> some View {
+        let on = model.selection.contains(r.id)
+        return HStack(spacing: 0) {
+            Toggle("", isOn: Binding(get: { model.selection.contains(r.id) },
+                                     set: { v in if v { model.selection.insert(r.id) } else { model.selection.remove(r.id) }; anchorID = r.id }))
+                .toggleStyle(.checkbox).labelsHidden()
+                .frame(width: Col.check, alignment: .leading)
+            Badge(isTX: r.isTX).frame(width: Col.source, alignment: .leading)
+            Text(r.timecode).font(.system(size: 12, design: .monospaced)).frame(width: Col.tc, alignment: .leading)
+            Text(r.takeLabel).fontWeight(.semibold).foregroundColor(r.isTX ? t.orange : t.text).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("\(r.tracks) track\(r.tracks == 1 ? "" : "s")").foregroundColor(t.sub).frame(width: Col.tracks, alignment: .leading)
+            Group {
+                if r.isTX { Text("") }
+                else if r.coverage.isEmpty { Text("no transmitter").foregroundColor(t.sub) }
+                else { Text("● " + r.coverage).foregroundColor(t.orange) }
+            }
+            .font(.system(size: 12)).lineLimit(1).frame(width: Col.tx, alignment: .leading)
+            Text(r.duration).monospacedDigit().frame(width: Col.len, alignment: .trailing)
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 8)
+        .frame(height: 33)
+        .background(on ? t.sel : (r.isTX ? t.txRow : Color.clear))
+        .overlay(alignment: .top) { Rectangle().fill(t.rowLine).frame(height: 1) }
+        .contentShape(Rectangle())
+        .onTapGesture { click(r, rows: rows) }
+        .help(r.trackNames.isEmpty ? r.folder : "\(r.folder) · \(r.trackNames)")
+    }
+
+    /// Click toggles a take; shift-click selects the range from the last click.
+    private func click(_ r: TakeRow, rows: [TakeRow]) {
+        if NSEvent.modifierFlags.contains(.shift), let a = anchorID,
+           let i = rows.firstIndex(where: { $0.id == a }), let j = rows.firstIndex(where: { $0.id == r.id }) {
+            model.select(rows[min(i, j)...max(i, j)].map(\.id))
+        } else if model.selection.contains(r.id) {
+            model.selection.remove(r.id)
+        } else {
+            model.selection.insert(r.id)
+        }
+        anchorID = r.id
     }
 
     // MARK: status
 
-    private var statusBar: some View {
-        HStack(spacing: 10) {
-            Circle().fill(model.isConverting ? Color.orange : Color.green).frame(width: 8, height: 8)
-            Text(statusText).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+    private func statusBar(_ t: Theme) -> some View {
+        HStack(spacing: 12) {
+            Circle().fill(model.isConverting ? t.orange : t.ok).frame(width: 8, height: 8)
+            Text(model.log.last.map { String($0.drop { $0 != " " }).trimmingCharacters(in: .whitespaces) } ?? "Ready")
+                .lineLimit(1).truncationMode(.middle)
             Spacer()
             if model.isConverting {
-                ProgressView(value: model.progress).frame(width: 200)
-                Text(model.progressText).font(.callout).monospacedDigit().frame(width: 120, alignment: .leading).lineLimit(1)
-                Button("Stop") { model.stop() }
+                ProgressView(value: model.progress).frame(width: 180)
+                Text(model.progressText).monospacedDigit().frame(width: 110, alignment: .leading).lineLimit(1)
+                Button("Stop") { model.stop() }.buttonStyle(.plain).foregroundColor(t.recFg)
             }
-            Button { showLog.toggle() } label: { Label("Log", systemImage: "text.alignleft") }
+            Button("Log") { showLog.toggle() }.buttonStyle(.plain).foregroundColor(t.sub)
                 .popover(isPresented: $showLog, arrowEdge: .top) {
                     LogView().environmentObject(model).frame(width: 640, height: 320)
                 }
-            Text("Cards are opened read-only").font(.callout).foregroundStyle(.secondary)
+            Text("Cards are opened read-only")
         }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-    }
-
-    private var statusText: String {
-        if let last = model.log.last { return last }
-        return "Ready"
-    }
-
-    private func chooseCard() {
-        let p = NSOpenPanel()
-        p.canChooseDirectories = true
-        p.canChooseFiles = true
-        p.allowsMultipleSelection = true
-        p.message = "Choose a Zaxcom recorder or transmitter card, its ZFILES folder, or ZDIR.ZZZ"
-        p.prompt = "Add"
-        if p.runModal() == .OK { p.urls.forEach { model.addCard($0) } }
-    }
-}
-
-struct SourceBadge: View {
-    let isTX: Bool
-    var body: some View {
-        Text(isTX ? "TX" : "REC")
-            .font(.caption2.weight(.bold))
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .foregroundStyle(isTX ? Color.orange : Color.blue)
-            .background((isTX ? Color.orange : Color.blue).opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+        .font(.system(size: 12)).foregroundColor(t.sub)
+        .padding(.horizontal, 16).frame(height: 32)
+        .background(t.bar)
     }
 }
 
@@ -384,39 +633,53 @@ struct SourceBadge: View {
 
 struct InspectorView: View {
     @EnvironmentObject var model: CardModel
+    @Environment(\.theme) var t
     @Binding var tab: String
     @Binding var showTracks: Bool
     let selectedDayCode: String?
+    let coverageNote: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("Panel", selection: $tab) {
-                Text("Convert").tag("convert")
-                Text("Conform").tag("conform")
-            }
-            .pickerStyle(.segmented).labelsHidden()
+            SegControl(items: [("convert", "Convert"), ("conform", "Conform")], selection: $tab, height: 30)
             ScrollView {
-                if tab == "conform" { ConformPanel(selectedDayCode: selectedDayCode) }
-                else { ConvertPanel(showTracks: $showTracks) }
+                Group {
+                    if tab == "conform" { ConformPanel(selectedDayCode: selectedDayCode) }
+                    else { ConvertPanel(showTracks: $showTracks) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Divider()
-            SaveToRow()
             if tab == "conform" {
-                Button { model.conform(dayCode: selectedDayCode) } label: {
-                    Text(conformButtonTitle).frame(maxWidth: .infinity)
+                Button(conformButtonTitle) { model.outputFolder == nil ? model.chooseOutput() : model.conform(dayCode: selectedDayCode) }
+                    .buttonStyle(ThemedButtonStyle(prominent: true, height: 40, fullWidth: true))
+                    .disabled(model.isConverting || model.transmitterCards.isEmpty)
+                if !coverageNote.isEmpty && model.conformMode != .merge {
+                    Text(coverageNote).font(.system(size: 11)).foregroundColor(t.sub).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(model.isConverting || model.outputFolder == nil || model.transmitterCards.isEmpty)
             } else {
-                Button { model.convertSelected() } label: {
-                    Text(convertButtonTitle).frame(maxWidth: .infinity)
+                Rectangle().fill(t.line).frame(height: 1)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Save to").font(.system(size: 12)).foregroundColor(t.sub)
+                    HStack(spacing: 8) {
+                        Text(model.outputFolder.map { Self.short($0) } ?? "Not chosen").font(.system(size: 13))
+                            .lineLimit(1).truncationMode(.middle).help(model.outputFolder?.path ?? "")
+                        Spacer()
+                        Button("Change…") { model.chooseOutput() }.buttonStyle(ThemedButtonStyle(height: 30))
+                    }
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(model.isConverting || model.selection.isEmpty || model.outputFolder == nil)
+                Button(convertButtonTitle) { model.convertSelected() }
+                    .buttonStyle(ThemedButtonStyle(prominent: true, height: 40, fullWidth: true))
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(model.isConverting || model.selection.isEmpty || model.outputFolder == nil)
             }
         }
-        .padding(14)
+        .padding(16)
+    }
+
+    static func short(_ u: URL) -> String {
+        let parts = u.path.split(separator: "/").map(String.init)
+        if parts.count >= 3, parts[0] == "Users" { return parts.dropFirst(2).joined(separator: " › ") }
+        return u.path
     }
 
     private var convertButtonTitle: String {
@@ -425,84 +688,77 @@ struct InspectorView: View {
     }
 
     private var conformButtonTitle: String {
+        if model.outputFolder == nil { return "Choose Output Folder…" }
         if model.conformMode == .merge { return selectedDayCode == nil ? "Merge Transmitters" : "Merge This Day" }
         if model.conformReport != nil { return "Conform Sound Report" }
         let n = model.takes.filter { model.selection.contains($0.id) && !$0.isTX }.count
-        return n == 0 ? "Conform" : "Conform \(n) Recorder Take\(n == 1 ? "" : "s")"
-    }
-}
-
-struct SaveToRow: View {
-    @EnvironmentObject var model: CardModel
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Save to").font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Text(model.outputFolder?.path ?? "Not chosen")
-                    .foregroundStyle(model.outputFolder == nil ? Color.secondary : Color.primary)
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer()
-                Button("Change…") { choose() }
-            }
-        }
-    }
-    private func choose() {
-        let p = NSOpenPanel()
-        p.canChooseDirectories = true
-        p.canChooseFiles = false
-        p.canCreateDirectories = true
-        p.prompt = "Choose"
-        if p.runModal() == .OK, let u = p.url { model.outputFolder = u }
+        return n == 0 ? "Conform" : "Conform \(n) File\(n == 1 ? "" : "s")"
     }
 }
 
 struct ConvertPanel: View {
     @EnvironmentObject var model: CardModel
+    @Environment(\.theme) var t
     @Binding var showTracks: Bool
+    @State var more = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Picker("File type", selection: $model.outputType) {
-                ForEach(OutputType.allCases) { Text($0.rawValue).tag($0) }
+        VStack(alignment: .leading, spacing: 16) {
+            sectionLabel("Output", t)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("File type").font(.system(size: 12)).foregroundColor(t.sub)
+                SegControl(items: [(OutputType.bwfPoly, "Poly"), (OutputType.bwfMono, "Mono"), (OutputType.rf64, "RF64")], selection: $model.outputType, height: 30)
             }
-            Picker("Bit depth", selection: $model.bitDepth) {
-                ForEach(BitDepth.allCases) { Text($0.label).tag($0) }
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], alignment: .leading, spacing: 10) {
+                FieldMenu(label: "Bit depth", options: BitDepth.allCases.map { ($0, $0.label) }, selection: $model.bitDepth)
+                FieldMenu(label: "Sample rate", options: OutputRate.allCases.map { ($0, $0 == .keep ? "Keep" : $0.label) }, selection: $model.outputRate)
+                FieldMenu(label: "Max file size", options: MaxFileSize.allCases.map { ($0, $0 == .none ? "4 GB" : $0.label) }, selection: $model.maxFileSize)
+                FieldMenu(label: "Timecode", options: TimecodeMode.allCases.map { ($0, $0.rawValue) }, selection: $model.timecodeMode)
             }
-            Picker("Sample rate", selection: $model.outputRate) {
-                ForEach(OutputRate.allCases) { Text($0.label).tag($0) }
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("From").font(.system(size: 12)).foregroundColor(t.sub)
+                    ThemedField(placeholder: "HH:MM:SS:FF", text: $model.tcFrom, mono: true,
+                                invalid: !(model.tcFrom.isEmpty || CardModel.isValidTimecode(model.tcFrom)))
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("To").font(.system(size: 12)).foregroundColor(t.sub)
+                    ThemedField(placeholder: "HH:MM:SS:FF", text: $model.tcTo, mono: true,
+                                invalid: !(model.tcTo.isEmpty || CardModel.isValidTimecode(model.tcTo)))
+                }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                CheckRow(title: "Write sound report", isOn: $model.soundReport)
+                CheckRow(title: "Name files by scene & take", isOn: $model.sceneTakeNames)
+                CheckRow(title: "Skip existing files", isOn: $model.skipExisting)
             }
             Text("Transmitter takes convert to 48 kHz unless you pick another rate.")
-                .font(.caption).foregroundStyle(.secondary)
-            Picker("Max file size", selection: $model.maxFileSize) {
-                ForEach(MaxFileSize.allCases) { Text($0.label).tag($0) }
-            }
-            Picker("Timecode", selection: $model.timecodeMode) {
-                ForEach(TimecodeMode.allCases) { Text($0.rawValue).tag($0) }
-            }
-            HStack {
-                Text("TC offset")
-                TextField("0", value: $model.tcOffsetMs, format: .number).frame(width: 70)
-                Text("ms").foregroundStyle(.secondary)
-            }
-            Text("Only convert timecode range").font(.caption).foregroundStyle(.secondary)
-            HStack {
-                TextField("From HH:MM:SS:FF", text: $model.tcFrom)
-                    .foregroundStyle(model.tcFrom.isEmpty || CardModel.isValidTimecode(model.tcFrom) ? Color.primary : Color.red)
-                Text("to")
-                TextField("To HH:MM:SS:FF", text: $model.tcTo)
-                    .foregroundStyle(model.tcTo.isEmpty || CardModel.isValidTimecode(model.tcTo) ? Color.primary : Color.red)
-            }
-            Toggle("Write sound report (CSV)", isOn: $model.soundReport)
-            Toggle("Prefix scene/take to file names", isOn: $model.sceneTakeNames)
-            Toggle("Stamp 47.952/48.048 kHz as 48 kHz", isOn: $model.force48k)
-            Toggle("Skip files that already exist", isOn: $model.skipExisting)
-            HStack {
-                Button("Tracks…") { showTracks = true }
-                Text(trackSummary).font(.caption).foregroundStyle(.secondary)
+                .font(.system(size: 12)).foregroundColor(t.sub).lineSpacing(3)
+                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(t.field))
+            DisclosureGroup(isExpanded: $more) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Text("TC offset").font(.system(size: 13))
+                        TextField("0", value: $model.tcOffsetMs, format: .number)
+                            .textFieldStyle(.plain).font(.system(size: 13, design: .monospaced))
+                            .padding(.horizontal, 8).frame(width: 70, height: 28)
+                            .background(RoundedRectangle(cornerRadius: 7).fill(t.field))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(t.line))
+                        Text("ms").foregroundColor(t.sub)
+                    }
+                    CheckRow(title: "Stamp 47.952/48.048 kHz as 48 kHz", isOn: $model.force48k)
+                    HStack {
+                        Button("Tracks…") { showTracks = true }.buttonStyle(ThemedButtonStyle(height: 28))
+                        Text(trackSummary).font(.system(size: 12)).foregroundColor(t.sub)
+                    }
+                }
+                .padding(.top, 8)
+            } label: {
+                Text("More options").font(.system(size: 12, weight: .medium)).foregroundColor(t.sub)
             }
         }
         .disabled(model.isConverting)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var trackSummary: String {
@@ -515,102 +771,92 @@ struct ConvertPanel: View {
 
 struct ConformPanel: View {
     @EnvironmentObject var model: CardModel
+    @Environment(\.theme) var t
     let selectedDayCode: String?
+    @State var more = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach([ConformMode.add, .txOnly, .replace, .merge]) { m in
-                    Button { model.conformMode = m } label: {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: model.conformMode == m ? "largecircle.fill.circle" : "circle")
-                                .foregroundStyle(model.conformMode == m ? Color.accentColor : Color.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(m.title).fontWeight(.semibold)
-                                Text(m.detail).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(8)
-                        .background(RoundedRectangle(cornerRadius: 8)
-                            .fill(model.conformMode == m ? Color.accentColor.opacity(0.15) : Color.clear))
-                        .overlay(RoundedRectangle(cornerRadius: 8)
-                            .stroke(model.conformMode == m ? Color.accentColor : Color.secondary.opacity(0.3)))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach([ConformMode.add, .txOnly, .replace, .merge]) { m in modeCard(m) }
             }
-
-            section("Transmitters") {
-                if model.transmitterCards.isEmpty {
-                    Text("Load a transmitter card (Find Cards finds them).").font(.caption).foregroundStyle(.secondary)
-                } else {
-                    ForEach(model.transmitterCards) { c in
-                        Label(c.label, systemImage: "antenna.radiowaves.left.and.right").foregroundStyle(Color.orange)
-                    }
-                }
-            }
-
-            if model.conformMode == .merge {
-                section("Day") {
-                    Text(selectedDayCode == nil ? "Every day on the cards. Pick a date in the sidebar to merge just that day."
-                                                : "The day selected in the sidebar.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            } else {
-                section("Recorder files") {
-                    if let r = model.conformReport {
+            CheckRow(title: "Measure latency and drift", isOn: $model.conformAlign)
+            DisclosureGroup(isExpanded: $more) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if model.conformMode == .merge {
+                        Text(selectedDayCode == nil ? "Merges every day on the transmitter cards. Pick a date in the sidebar to merge just that day."
+                                                    : "Merges the day selected in the sidebar.")
+                            .font(.system(size: 12)).foregroundColor(t.sub)
+                    } else if let r = model.conformReport {
                         HStack {
-                            Text(r.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                            Text(r.lastPathComponent).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
                             Spacer()
-                            Button("Clear") { model.conformReport = nil }
+                            Button("Clear") { model.conformReport = nil }.buttonStyle(ThemedButtonStyle(height: 26))
                         }
                     } else {
-                        let n = model.takes.filter { model.selection.contains($0.id) && !$0.isTX }.count
-                        Text(n == 0 ? "Select recorder takes (they're converted first), or use an existing sound report."
-                                    : "\(n) selected recorder take\(n == 1 ? "" : "s"), converted first as poly WAVs.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Button("Use Sound Report…") { chooseReport() }
+                        Text("Uses the selected recorder takes (converted first), or an existing sound report.")
+                            .font(.system(size: 12)).foregroundColor(t.sub)
+                        Button("Use Sound Report…") { chooseReport() }.buttonStyle(ThemedButtonStyle(height: 28))
+                    }
+                    HStack(spacing: 8) {
+                        Text(model.conformAlign ? "If not measurable" : "Fixed offset").font(.system(size: 13))
+                        TextField("0", value: $model.conformOffsetMs, format: .number)
+                            .textFieldStyle(.plain).font(.system(size: 13, design: .monospaced))
+                            .padding(.horizontal, 8).frame(width: 64, height: 28)
+                            .background(RoundedRectangle(cornerRadius: 7).fill(t.field))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(t.line))
+                        Text("ms").foregroundColor(t.sub)
+                    }
+                    if model.conformMode == .replace {
+                        ThemedField(placeholder: "Track to replace (blank = matching track)", text: $model.conformReplaceTrack)
+                        CheckRow(title: "Match the replaced track's level", isOn: $model.conformMatchLevel)
                     }
                 }
+                .padding(.top, 8)
+            } label: {
+                Text("More options").font(.system(size: 12, weight: .medium)).foregroundColor(t.sub)
             }
-
-            section("Latency") {
-                Toggle("Measure latency and drift", isOn: $model.conformAlign)
-                HStack {
-                    Text(model.conformAlign ? "If not measurable" : "Fixed offset")
-                    TextField("0", value: $model.conformOffsetMs, format: .number).frame(width: 60)
-                    Text("ms").foregroundStyle(.secondary)
-                }
-            }
-
-            if model.conformMode == .replace {
-                section("Replace") {
-                    TextField("Track (blank = the matching track)", text: $model.conformReplaceTrack)
-                    Toggle("Match the replaced track's level", isOn: $model.conformMatchLevel)
-                }
-            }
-
-            if !model.conformResults.isEmpty {
-                section("Results") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(model.conformResults.suffix(40).enumerated()), id: \.offset) { item in
-                            Text(item.element).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            if !model.conformMeasured.isEmpty {
+                sectionLabel("Measured", t).padding(.top, 4)
+                VStack(spacing: 0) {
+                    ForEach(model.conformMeasured.suffix(60)) { m in
+                        HStack(spacing: 8) {
+                            Text(m.file).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(m.track).font(.system(size: 12)).foregroundColor(t.sub).lineLimit(1)
+                            Text(m.ms == "—" ? "—" : "\(m.ms) ms").font(.system(size: 12, design: .monospaced))
+                                .frame(width: 70, alignment: .trailing)
                         }
+                        .padding(.vertical, 8)
+                        .overlay(alignment: .top) { Rectangle().fill(t.line).frame(height: 1) }
                     }
                 }
             }
         }
         .disabled(model.isConverting)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func section<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-            content()
+    private func modeCard(_ m: ConformMode) -> some View {
+        let on = model.conformMode == m
+        return Button { model.conformMode = m } label: {
+            HStack(alignment: .top, spacing: 8) {
+                ZStack {
+                    Circle().stroke(on ? t.accent : t.sub, lineWidth: 1.5).frame(width: 14, height: 14)
+                    if on { Circle().fill(t.accent).frame(width: 7, height: 7) }
+                }
+                .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(m.title).font(.system(size: 13, weight: .semibold)).foregroundColor(t.text)
+                    Text(m.detail).font(.system(size: 11)).foregroundColor(t.sub).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 8).fill(on ? t.sel : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(on ? t.accent : t.line))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     private func chooseReport() {
