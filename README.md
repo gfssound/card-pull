@@ -81,7 +81,8 @@ Build it yourself with `make desktop` (Linux: gcc; Windows: MSYS2 UCRT64 with gc
 Every push to `main` rebuilds all three platforms on GitHub Actions and replaces the downloads on the
 **latest build** release. To publish a numbered version, open **Actions → Build → Run workflow** and type the
 version (for example `0.1.1`); it builds that commit and publishes a **Card Pull 0.1.1** release with the same four
-downloads.
+downloads. Its notes come from `docs/release-notes/<version>.md` (write that file first), followed by install
+instructions. Running it again for a version that's already published refreshes its downloads and notes.
 
 ## The app
 

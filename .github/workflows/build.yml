@@ -141,6 +141,8 @@ jobs:
     if: always() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && needs.linux.result == 'success' && needs.windows.result == 'success' && (needs.macos.result == 'success' || github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v6          # for docs/release-notes/<version>.md
+        with: { path: src }
       - uses: actions/download-artifact@v8
         with: { path: dl }
       - name: Publish version release
@@ -154,17 +156,22 @@ jobs:
           if [ -n "$INPUT_VERSION" ]; then VER="${INPUT_VERSION#v}"; TAG="v$VER"; else TAG="${GITHUB_REF_NAME}"; VER="${TAG#v}"; fi
           mkdir -p rel
           for f in $(find dl -type f); do b=$(basename "$f"); cp "$f" "rel/${b/Card-Pull-/Card-Pull-$VER-}"; done
-          if gh release view "$TAG" >/dev/null 2>&1; then     # made by hand on GitHub: just add the downloads
+          # Release notes: docs/release-notes/<version>.md (if there is one), then how to install.
+          {
+            if [ -f "src/docs/release-notes/$VER.md" ]; then cat "src/docs/release-notes/$VER.md"; echo; fi
+            echo "## Downloads"
+            echo "- Windows 10/11: unzip Card-Pull-$VER-Windows-x64.zip and run CardPull.exe (unsigned: More info → Run anyway the first time)"
+            echo "- Linux (x86-64): chmod +x Card-Pull-$VER-Linux-x86_64.AppImage and run it; the .tar.gz has the plain binaries"
+            echo "- macOS 13+: unzip Card-Pull-$VER-macOS.zip and move Card Pull to Applications (right-click → Open the first time)"
+            echo
+            echo "AAC output needs macOS; WAV and MP3 work everywhere."
+          } > notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then     # already published: refresh downloads and notes
             gh release upload "$TAG" rel/* --clobber
+            gh release edit "$TAG" --notes-file notes.md
             exit 0
           fi
-          gh release create "$TAG" rel/* --target "$GITHUB_SHA" --title "Card Pull $VER" --notes "Card Pull $VER
-
-          • Windows 10/11: unzip Card-Pull-$VER-Windows-x64.zip and run CardPull.exe (unsigned: More info → Run anyway the first time)
-          • Linux (x86-64): chmod +x Card-Pull-$VER-Linux-x86_64.AppImage and run it; the .tar.gz has the plain binaries
-          • macOS 13+: unzip Card-Pull-$VER-macOS.zip and move Card Pull to Applications (right-click → Open the first time)
-
-          AAC output needs macOS; WAV and MP3 work everywhere."
+          gh release create "$TAG" rel/* --target "$GITHUB_SHA" --title "Card Pull $VER" --notes-file notes.md
       - name: Publish "Latest build"
         if: github.ref == 'refs/heads/main' && inputs.version == ''
         env:
