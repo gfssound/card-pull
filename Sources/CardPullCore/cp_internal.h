@@ -44,11 +44,20 @@ int  cp__mkdir_p(const char *path);
 extern const char *const cp__FPS_BEXT[7];
 extern const char *const cp__FPS_IXML[7];
 
+/* encode.c — MP3 (LAME) and AAC (macOS) output */
+typedef struct cp_enc cp_enc;
+const char *cp__ext(const cp_options *o);
+uint32_t    cp__enc_rate(uint32_t rate, int *resample);
+cp_enc     *cp__enc_open(const char *path, const cp_options *o, uint32_t rate, int ch, const cp_take *t,
+                         const char *title, const char *artist, char *err, size_t errlen);
+int         cp__enc_write(cp_enc *e, const int32_t *buf, int stride, int first, size_t frames);
+int         cp__enc_close(cp_enc *e, int ok);
+
 /* trx.c */
 int  cp__trx_open(cp_card *c, const uint8_t *diskinfo, char *err, size_t errlen);
 int  cp__trx_convert(cp_card *c, const cp_take *t, const cp_options *o,
                      cp_progress_fn progress, void *ctx, char *err, size_t errlen);
-void cp__trx_report_name(char *dst, size_t n, const cp_take *t);
+void cp__trx_report_name(char *dst, size_t n, const cp_take *t, const cp_options *o);
 extern int cp__trx_fma;
 typedef struct cp_trx_reader cp_trx_reader;
 cp_trx_reader *cp__trx_reader_open(cp_card *c, const cp_take *t, int64_t start_sample);

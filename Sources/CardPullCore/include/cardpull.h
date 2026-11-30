@@ -58,6 +58,7 @@ enum { CP_SOURCE_RECORDER = 0, CP_SOURCE_TRANSMITTER = 1 };
 typedef struct cp_card cp_card;
 
 typedef enum { CP_POLY = 0, CP_MONO = 1 } cp_layout;
+enum { CP_FORMAT_WAV = 0, CP_FORMAT_MP3 = 1, CP_FORMAT_AAC = 2 };
 
 typedef struct {
     cp_layout   layout;           /* poly (one interleaved file) or mono (file per track) */
@@ -79,6 +80,11 @@ typedef struct {
     const char *history_tag;      /* T= field in coding history                   */
     /* Reproduce ZaxConvert's user-bits date decoding bug (byte-exact testing only). */
     int         compat_ub_date_bug;
+    /* Output format. MP3/AAC files hold one or two channels: poly takes with more
+       than two selected tracks are written as one file per track; rates other than
+       32/44.1/48 kHz are converted (47.952/48.048 kHz are stamped as 48 kHz). */
+    int         format;           /* CP_FORMAT_WAV (default), CP_FORMAT_MP3, CP_FORMAT_AAC (macOS) */
+    int         bitrate_kbps;     /* MP3/AAC bitrate per file (default 256) */
     /* Write ZaxConvert's own metadata strings (originator etc.) — testing only. */
     int         compat_zaxconvert;
 } cp_options;

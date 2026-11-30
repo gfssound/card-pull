@@ -26,6 +26,9 @@ static void usage(void) {
         "  --take N            only take number N (use with --folder)\n"
         "  --scene-names       name files <scene>_T<take>_<folder><###>\n"
         "  --rf64              RF64 container (required for files over 4 GB)\n"
+        "  --format wav|mp3|aac  output format (aac = .m4a, macOS only); MP3/AAC files hold 1-2 channels,\n"
+        "                      so poly takes with more tracks become one file per track\n"
+        "  --bitrate KBPS      MP3/AAC bitrate, default 256\n"
         "  --skip-existing     don't overwrite existing files\n"
         "  --pullup | --pulldown   adjust the BWF time reference\n"
         "  --tc-offset MS      add an offset (milliseconds) to the BWF time reference\n"
@@ -144,6 +147,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--folder") && i + 1 < argc && nfolders < 64) folders[nfolders++] = argv[++i];
         else if (!strcmp(a, "--take") && i + 1 < argc) take_no = atoi(argv[++i]);
         else if (!strcmp(a, "--scene-names")) o.scene_take_names = 1;
+        else if (!strcmp(a, "--format")) {
+            const char *f = i + 1 < argc ? argv[++i] : "";
+            if (!strcasecmp(f, "wav")) o.format = CP_FORMAT_WAV;
+            else if (!strcasecmp(f, "mp3")) o.format = CP_FORMAT_MP3;
+            else if (!strcasecmp(f, "aac") || !strcasecmp(f, "m4a")) o.format = CP_FORMAT_AAC;
+            else { fprintf(stderr, "unknown format %s (wav, mp3, aac)\n", f); return 2; }
+        }
+        else if (!strcmp(a, "--bitrate")) o.bitrate_kbps = i + 1 < argc ? atoi(argv[++i]) : 0;
         else if (!strcmp(a, "--rf64")) o.rf64 = 1;
         else if (!strcmp(a, "--skip-existing")) o.skip_existing = 1;
         else if (!strcmp(a, "--pullup")) o.pullup = 1;

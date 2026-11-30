@@ -9,10 +9,21 @@ let package = Package(
         .executable(name: "cardpull", targets: ["cardpull"]),
     ],
     targets: [
+        // LAME 3.100 MP3 encoder (LGPL v2; see Sources/LAME/COPYING).
+        .target(
+            name: "LAME",
+            path: "Sources/LAME",
+            exclude: ["COPYING", "README.LAME"],
+            sources: ["src"],
+            publicHeadersPath: "include",
+            cSettings: [.define("HAVE_CONFIG_H"), .headerSearchPath("src")]
+        ),
         .target(
             name: "CardPullCore",
+            dependencies: ["LAME"],
             path: "Sources/CardPullCore",
-            cSettings: [.define("_DEFAULT_SOURCE")]
+            cSettings: [.define("_DEFAULT_SOURCE")],
+            linkerSettings: [.linkedFramework("AudioToolbox"), .linkedFramework("CoreFoundation")]
         ),
         .executableTarget(
             name: "cardpull",

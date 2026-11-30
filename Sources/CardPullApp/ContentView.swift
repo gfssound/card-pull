@@ -720,6 +720,18 @@ struct ConvertPanel: View {
         VStack(alignment: .leading, spacing: 16) {
             sectionLabel("Output", t)
             VStack(alignment: .leading, spacing: 6) {
+                Text("Format").font(.system(size: 12)).foregroundColor(t.sub)
+                SegControl(items: [(OutputFormat.wav, "WAV"), (OutputFormat.mp3, "MP3"), (OutputFormat.aac, "AAC")],
+                           selection: $model.outputFormat, height: 30)
+            }
+            if model.outputFormat != .wav {
+                FieldMenu(label: "Bitrate", options: [128, 192, 256, 320].map { ($0, "\($0) kbps") }, selection: $model.bitrate)
+                Text(model.outputFormat == .mp3
+                     ? "MP3 files are mono or stereo: takes with more than two tracks become one file per track."
+                     : "AAC (.m4a) files are mono or stereo: takes with more than two tracks become one file per track.")
+                    .font(.system(size: 11)).foregroundColor(t.sub).fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 6) {
                 Text("File type").font(.system(size: 12)).foregroundColor(t.sub)
                 SegControl(items: [(OutputType.bwfPoly, "Poly"), (OutputType.bwfMono, "Mono"), (OutputType.rf64, "RF64")], selection: $model.outputType, height: 30)
             }

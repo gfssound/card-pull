@@ -146,6 +146,12 @@ enum ConformMode: Int, CaseIterable, Identifiable {
     }
 }
 
+enum OutputFormat: Int, CaseIterable, Identifiable {
+    case wav = 0, mp3 = 1, aac = 2
+    var id: Int { rawValue }
+    var label: String { self == .wav ? "WAV" : self == .mp3 ? "MP3" : "AAC" }
+}
+
 enum OutputType: String, CaseIterable, Identifiable {
     case bwfPoly = "BWF Poly", bwfMono = "BWF Mono", rf64 = "RF64 Poly (large)"
     var id: String { rawValue }
@@ -211,6 +217,8 @@ final class CardModel: ObservableObject {
     @Published var maxFileSize: MaxFileSize = .none { didSet { save(NSNumber(value: maxFileSize.rawValue), "maxFileSize") } }
     @Published var tcFrom = "" { didSet { save(tcFrom, "tcFrom") } }
     @Published var tcTo = "" { didSet { save(tcTo, "tcTo") } }
+    @Published var outputFormat: OutputFormat = .wav { didSet { save(outputFormat.rawValue, "outputFormat") } }
+    @Published var bitrate: Int = 256 { didSet { save(bitrate, "bitrate") } }
 
     @Published var appearance: AppAppearance = .dark { didSet { save(appearance.rawValue, "appearance") } }
 
@@ -248,6 +256,8 @@ final class CardModel: ObservableObject {
         tcFrom = d.string(forKey: "tcFrom") ?? ""
         tcTo = d.string(forKey: "tcTo") ?? ""
         if let v = d.string(forKey: "appearance"), let a = AppAppearance(rawValue: v) { appearance = a }
+        if let f = OutputFormat(rawValue: d.integer(forKey: "outputFormat")) { outputFormat = f }
+        if d.object(forKey: "bitrate") != nil { bitrate = d.integer(forKey: "bitrate") }
         if d.object(forKey: "conformMode") != nil, let m = ConformMode(rawValue: d.integer(forKey: "conformMode")) { conformMode = m }
         if d.object(forKey: "conformAlign") != nil { conformAlign = d.bool(forKey: "conformAlign") }
         conformOffsetMs = d.double(forKey: "conformOffsetMs")
@@ -408,7 +418,9 @@ final class CardModel: ObservableObject {
                         force48k: force48k, skipExisting: skipExisting, report: forcePolyReport || soundReport,
                         outRate: UInt32(outputRate.rawValue), maxBytes: maxFileSize.rawValue,
                         tcFrom: tcFrom.trimmingCharacters(in: .whitespaces),
-                        tcTo: tcTo.trimmingCharacters(in: .whitespaces))
+                        tcTo: tcTo.trimmingCharacters(in: .whitespaces),
+                        // conform needs WAV recorder files
+                        format: forcePolyReport ? .wav : outputFormat, bitrate: bitrate)
     }
 
     private func validRanges() -> Bool {
@@ -709,6 +721,8 @@ struct OptionsSnapshot: Sendable {
     let maxBytes: UInt64
     let tcFrom: String
     let tcTo: String
+    let format: OutputFormat
+    let bitrate: Int
 
     /// Calls `body` with a filled-in cp_options whose strings stay valid for the call.
     func withCOptions<R>(_ body: (UnsafePointer<cp_options>) -> R) -> R {
@@ -726,6 +740,8 @@ struct OptionsSnapshot: Sendable {
         o.skip_existing = skipExisting ? 1 : 0
         o.out_rate = outRate
         o.max_file_bytes = maxBytes
+        o.format = Int32(format.rawValue)
+        o.bitrate_kbps = Int32(bitrate)
         return outDir.withCString { dir in
             tcFrom.withCString { from in
                 tcTo.withCString { to in

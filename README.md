@@ -54,6 +54,11 @@ right-click → **Open** the first time if Gatekeeper blocks it.
 sound report) or **Use Sound Report…** for files you already have. Results go to `<output>/<folder>_Conformed/`
 with a `ConformReport.csv`; **Merge transmitters** writes to `<output>/Merged_<MMDDYY>/` for the selected day.
 
+Formats: **WAV** (Broadcast WAV, the default), **MP3** (bundled LAME encoder) or **AAC** (.m4a, macOS's encoder),
+at 128–320 kbps. MP3 and AAC files are mono or stereo, so a poly take with more than two selected tracks becomes one
+file per track; files at rates other than 32/44.1/48 kHz are converted (47.952/48.048 kHz are stamped as 48 kHz).
+MP3s carry ID3 tags (title, folder, track name, timecode, user bits, scene/take/note). Conform always works from WAV.
+
 Options: BWF Poly / BWF Mono / RF64 Poly; 16-bit, 24-bit, or 32-bit float; sample-rate conversion (32, 44.1, 48 or
 48.048 kHz); maximum file size (4 GB / 2 GB / 1 GB / 660 MB); a timecode range (From/To); track selection (1–24);
 scene/take file-name prefix; TC pull-up / pull-down and a timecode offset (applied to the BWF time reference);
@@ -147,4 +152,10 @@ ZaxConvert's arithmetic exactly, including the fused multiply-adds of its Apple-
 ## Not supported (yet)
 
 * Emergency Recover for recorder media, and the transmitter cards' battery log.
-* MP3 output (needs an MP3 encoder library, e.g. LAME).
+* Tags in AAC files (MP3s are tagged).
+
+## Third-party code
+
+MP3 encoding uses [LAME](https://lame.sourceforge.io) 3.100, under the GNU LGPL v2 (`Sources/LAME/COPYING`). Its
+encoder source is included unmodified in `Sources/LAME/src` (plus a hand-written `config.h`), so it can be rebuilt or
+replaced; if you distribute CardPull, include that license and offer the LAME source.

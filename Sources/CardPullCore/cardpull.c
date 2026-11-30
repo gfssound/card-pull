@@ -286,7 +286,7 @@ void cp_make_filename_part(char *dst, size_t n, const cp_take *t, const cp_optio
     }
     size_t l = strlen(dst);
     if (part > 1) { snprintf(dst + l, n - l, "_p%d", part); l = strlen(dst); }
-    snprintf(dst + l, n - l, ".WAV");
+    snprintf(dst + l, n - l, "%s", cp__ext(o));
 }
 
 /* Escape &<>"' and wrap in <TAG>...</TAG>\r. At most 100 source chars. */
@@ -678,6 +678,7 @@ typedef struct {
     uint64_t left;           /* frames left in the current part */
     uint64_t written;        /* output frames written (all parts) */
     int      skip;
+    cp_enc  *enc;            /* MP3/AAC encoder instead of a WAV file */
 } writer;
 
 typedef struct {
@@ -687,6 +688,7 @@ typedef struct {
     uint64_t per_part;       /* frames per part */
     uint64_t in_start;       /* first input frame (relative to take start) */
     uint32_t out_rate;
+    uint32_t enc_rate;       /* rate stamped in MP3/AAC files */
     int bps;
     char (*created)[1400]; int ncreated, capcreated;
     uint8_t *hdr;
@@ -698,8 +700,16 @@ static int writer_open_part(wctx *x, writer *w, char *err, size_t errlen) {
     char fname[256], path[1400];
     cp_make_filename_part(fname, sizeof fname, x->t, x->o, w->track, w->part);
     snprintf(path, sizeof path, "%s/%s", x->dir, fname);
-    w->f = fopen(path, "wb");
-    if (!w->f) { seterr(err, errlen, "can't create %s", path); return -1; }
+    if (x->o->format != CP_FORMAT_WAV) {
+        char title[256]; snprintf(title, sizeof title, "%s", fname);
+        char *dot = strrchr(title, '.'); if (dot) *dot = 0;
+        w->enc = cp__enc_open(path, x->o, x->enc_rate, w->ch, x->t, title,
+                              w->track >= 0 ? x->t->track_names[w->track] : NULL, err, errlen);
+        if (!w->enc) return -1;
+    } else {
+        w->f = fopen(path, "wb");
+        if (!w->f) { seterr(err, errlen, "can't create %s", path); return -1; }
+    }
     if (x->ncreated == x->capcreated) {
         int nc = x->capcreated ? x->capcreated * 2 : 16;
         void *p = realloc(x->created, (size_t)nc * sizeof *x->created);
@@ -709,6 +719,7 @@ static int writer_open_part(wctx *x, writer *w, char *err, size_t errlen) {
     snprintf(x->created[x->ncreated++], 1400, "%s", path);
     uint64_t frames = x->total_out - w->written;
     if (frames > x->per_part) frames = x->per_part;
+    if (w->enc) { w->left = frames; return 0; }
     /* start timecode of this part, in take-rate samples */
     uint64_t in_off = x->out_rate == x->t->sample_rate ? w->written
                     : (uint64_t)(((unsigned __int128)w->written * x->t->sample_rate) / x->out_rate);
@@ -723,11 +734,17 @@ static int writer_open_part(wctx *x, writer *w, char *err, size_t errlen) {
 static int writer_put(wctx *x, writer *w, const int32_t *buf, int nch, size_t n, char *err, size_t errlen) {
     while (n > 0 && w->written < x->total_out) {
         if (w->left == 0) {
+            if (w->enc) return 0;
             if (w->f) { fclose(w->f); w->f = NULL; }
             w->part++;
             if (writer_open_part(x, w, err, errlen)) return -1;
         }
         size_t k = n; if (k > w->left) k = (size_t)w->left;
+        if (w->enc) {
+            if (cp__enc_write(w->enc, buf, nch, w->first_ch, k)) { seterr(err, errlen, "encoding failed (disk full?)%s", NULL); return -1; }
+            w->left -= k; w->written += k; buf += k * (size_t)nch; n -= k;
+            continue;
+        }
         if (k > x->packcap) k = x->packcap;
         int stride = w->ch * x->bps;
         for (int c = 0; c < w->ch; c++)
@@ -745,6 +762,11 @@ int cp_convert_take(cp_card *c, const cp_take *t, const cp_options *o,
     const int bps = o->bits / 8;
     const int nsel = cp_tracks_selected(t, o->track_select);
     if (nsel == 0) return 0;
+    /* MP3/AAC hold one or two channels: more than two tracks become one file per track. */
+    cp_options oo = *o;
+    const int comp = o->format != CP_FORMAT_WAV;
+    if (comp && oo.layout == CP_POLY && nsel > 2) oo.layout = CP_MONO;
+    o = &oo;
     const int nch = t->ntracks;
     if (nch == 0 || nch > CP_MAX_TRACKS) { seterr(err, errlen, "take has no tracks%s", NULL); return -1; }
     if (t->sample_rate == 0) { seterr(err, errlen, "take has no sample rate%s", NULL); return -1; }
@@ -762,17 +784,19 @@ int cp_convert_take(cp_card *c, const cp_take *t, const cp_options *o,
     if (b <= a) return 0;                       /* take lies outside the range */
     const uint64_t nin = b - a;
 
-    const uint32_t out_rate = (o->out_rate && o->out_rate != t->sample_rate) ? o->out_rate : t->sample_rate;
+    uint32_t out_rate = (o->out_rate && o->out_rate != t->sample_rate) ? o->out_rate : t->sample_rate;
+    uint32_t enc_rate = out_rate;
+    if (comp) { int rs_need; enc_rate = cp__enc_rate(out_rate, &rs_need); if (rs_need) out_rate = enc_rate; }
     const int do_src = out_rate != t->sample_rate;
 
     wctx x; memset(&x, 0, sizeof x);
-    x.c = c; x.t = t; x.o = o; x.bps = bps; x.out_rate = out_rate; x.in_start = a;
+    x.c = c; x.t = t; x.o = o; x.bps = bps; x.out_rate = out_rate; x.enc_rate = enc_rate; x.in_start = a;
     x.total_out = do_src ? (uint64_t)(((unsigned __int128)nin * out_rate) / t->sample_rate) : nin;
     const int file_ch = o->layout == CP_POLY ? nsel : 1;
     uint64_t limit = o->max_file_bytes ? o->max_file_bytes : (o->rf64 ? UINT64_MAX : 0xFFFFFFFFull);
     if (limit <= HDR_SIZE + (uint64_t)file_ch * bps) { seterr(err, errlen, "maximum file size too small%s", NULL); return -1; }
     x.per_part = (limit - HDR_SIZE) / ((uint64_t)file_ch * bps);
-    if (x.per_part > x.total_out) x.per_part = x.total_out;
+    if (x.per_part > x.total_out || comp) x.per_part = x.total_out;
     if (x.per_part == 0) x.per_part = 1;
 
     snprintf(x.dir, sizeof x.dir, "%s/%s", o->out_dir, t->folder_name);
@@ -873,7 +897,10 @@ int cp_convert_take(cp_card *c, const cp_take *t, const cp_options *o,
     }
 
 done:
-    for (int i = 0; i < nw; i++) if (w[i].f) fclose(w[i].f);
+    for (int i = 0; i < nw; i++) {
+        if (w[i].f) fclose(w[i].f);
+        if (w[i].enc && cp__enc_close(w[i].enc, rc == 0) && !rc) { seterr(err, errlen, "couldn't finish the MP3/AAC file%s", NULL); rc = -1; }
+    }
     if (rc) { for (int i = 0; i < x.ncreated; i++) remove(x.created[i]); }
     nfiles = x.ncreated;
     free(x.created); free(x.hdr); free(x.pack); free(cl); free(fb); free(sb);
@@ -904,7 +931,7 @@ int cp_write_sound_report(const cp_card *c, int folder, const int *idx, int n,
         if (!t || t->folder != folder) continue;
         char fname[256], tc[16];
         cp_options po = *o; po.layout = CP_POLY;
-        if (t->source == CP_SOURCE_TRANSMITTER) cp__trx_report_name(fname, sizeof fname, t);
+        if (t->source == CP_SOURCE_TRANSMITTER) cp__trx_report_name(fname, sizeof fname, t, &po);
         else cp_make_filename(fname, sizeof fname, t, &po, -1);
         cp_timecode_string(tc, t->tc_samples, t->sample_rate, t->fps_index, ':');
         int64_t secs = (int64_t)(((t->samples >> 5) * 32) / (t->sample_rate ? t->sample_rate : 1));

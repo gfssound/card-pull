@@ -758,15 +758,15 @@ static void trx_make_header(uint8_t *buf, const cp_take *t, const cp_options *o,
 /* ============================================================ conversion */
 
 /* "UUUUUUUU_HHMMSS_NAME_###.WAV" — ZaxConvert's transmitter file name. */
-static void trx_fname(char *dst, size_t n, const cp_take *t, uint32_t tc32, uint32_t ub) {
+static void trx_fname(char *dst, size_t n, const cp_take *t, uint32_t tc32, uint32_t ub, const char *ext) {
     char tcs[32];
     cp_timecode_string(tcs, tc_add(tc32, 0, t->sample_rate), t->sample_rate, t->fps_index, ':');
     char hms[7] = { tcs[0], tcs[1], tcs[3], tcs[4], tcs[6], tcs[7], 0 };
-    snprintf(dst, n, "%08X_%s_%s_%03d.WAV", ub, hms, t->track_names[0], t->slot);
+    snprintf(dst, n, "%08X_%s_%s_%03d%s", ub, hms, t->track_names[0], t->slot, ext);
 }
 
-void cp__trx_report_name(char *dst, size_t n, const cp_take *t) {
-    trx_fname(dst, n, t, (uint32_t)t->tc_samples, t->userbits);
+void cp__trx_report_name(char *dst, size_t n, const cp_take *t, const cp_options *o) {
+    trx_fname(dst, n, t, (uint32_t)t->tc_samples, t->userbits, cp__ext(o));
 }
 
 typedef struct {
@@ -776,9 +776,11 @@ typedef struct {
     uint64_t tc;             /* stream timecode (32 kHz) of the file start */
     uint64_t skip;           /* 32 kHz samples skipped at the start (timecode range) */
     char     path[1400];
+    cp_enc  *enc;            /* MP3/AAC instead of WAV */
 } trx_out;
 
 static int trx_close(trx_out *w, const cp_take *t, const cp_options *o, int nch, uint32_t rate, uint8_t *hdr) {
+    if (w->enc) { int r = cp__enc_close(w->enc, 1); w->enc = NULL; return r; }
     if (!w->f) return 0;
     trx_hdr h = { nch, o->bits, w->frames, (w->tc + w->skip) * rate / t->sample_rate, rate };
     trx_make_header(hdr, t, o, &h);
@@ -789,10 +791,17 @@ static int trx_close(trx_out *w, const cp_take *t, const cp_options *o, int nch,
 }
 
 static int trx_open_file(trx_out *w, const char *dir, const cp_take *t, uint32_t tc32, uint32_t ub, uint8_t *hdr,
-                         char *err, size_t errlen) {
+                         const cp_options *o, uint32_t enc_rate, int nch, char *err, size_t errlen) {
     char name[256];
-    trx_fname(name, sizeof name, t, tc32, ub);
+    trx_fname(name, sizeof name, t, tc32, ub, cp__ext(o));
     snprintf(w->path, sizeof w->path, "%s/%s", dir, name);
+    w->frames = 0; w->bytes = 0;
+    if (o->format != CP_FORMAT_WAV) {
+        char title[256]; snprintf(title, sizeof title, "%s", name);
+        char *dot = strrchr(title, '.'); if (dot) *dot = 0;
+        w->enc = cp__enc_open(w->path, o, enc_rate, nch, t, title, t->track_names[0], err, errlen);
+        return w->enc ? 0 : -1;
+    }
     w->f = fopen(w->path, "w+b");
     if (!w->f) { seterr(err, errlen, "can't create %s", w->path); return -1; }
     memset(hdr, 0, TRX_HDR);
@@ -819,7 +828,10 @@ int cp__trx_convert(cp_card *c, const cp_take *t, const cp_options *o,
     if (o->bits != 16 && o->bits != 24 && o->bits != 32) { seterr(err, errlen, "unsupported bit depth%s", NULL); return -1; }
     { const char *e = getenv("CARDPULL_TRX_FMA"); if (e && *e) cp__trx_fma = atoi(e) != 0; }   /* testing */
     const uint32_t in_rate = t->sample_rate ? t->sample_rate : 32000;
-    const uint32_t out_rate = o->out_rate ? o->out_rate : 48000;
+    uint32_t out_rate = o->out_rate ? o->out_rate : 48000;
+    const int comp = o->format != CP_FORMAT_WAV;
+    if (comp && out_rate != 32000 && out_rate != 44100 && out_rate != 48000 && out_rate != 48048) out_rate = 48000;
+    uint32_t enc_rate = out_rate == 48048 ? 48000 : out_rate;
     const int fps = t->fps_index;
     int64_t W = c->trx_wrap;
 
@@ -862,7 +874,7 @@ int cp__trx_convert(cp_card *c, const cp_take *t, const cp_options *o,
     if (mkdir_p(dir) != 0) { seterr(err, errlen, "can't create folder %s", dir); return -1; }
     {
         char name[256], path[1400];
-        trx_fname(name, sizeof name, &tt, tc32, ub);
+        trx_fname(name, sizeof name, &tt, tc32, ub, cp__ext(o));
         snprintf(path, sizeof path, "%s/%s", dir, name);
         struct stat stt;
         if (o->skip_existing && stat(path, &stt) == 0) return 0;
@@ -885,7 +897,7 @@ int cp__trx_convert(cp_card *c, const cp_take *t, const cp_options *o,
     init_codecs(st);
 
     uint64_t maxb = o->max_file_bytes ? o->max_file_bytes : CP_SIZE_4GB;
-    if (trx_open_file(&w, dir, &tt, tc32, ub, hdr, err, errlen)) goto done;
+    if (trx_open_file(&w, dir, &tt, tc32, ub, hdr, o, enc_rate, nch, err, errlen)) goto done;
     files++;
     w.tc = t->tc_samples; w.skip = skip;
 
@@ -894,11 +906,11 @@ int cp__trx_convert(cp_card *c, const cp_take *t, const cp_options *o,
         int64_t rel = lba - (int64_t)c->audio_base;
         if ((rel % grp) == 0) {
             /* segment copy: start a new file here once this one is full */
-            if (!o->rf64 && w.bytes >= maxb) {
+            if (!o->rf64 && !comp && w.bytes >= maxb) {
                 if (trx_close(&w, &tt, o, nch, out_rate, hdr)) { seterr(err, errlen, "write failed (disk full?)%s", NULL); goto done; }
                 uint32_t ntc = 0, nub = ub;
                 if (!tc_from_stream(c, lba, &ntc, &nub)) break;
-                if (trx_open_file(&w, dir, &tt, ntc, nub, hdr, err, errlen)) goto done;
+                if (trx_open_file(&w, dir, &tt, ntc, nub, hdr, o, enc_rate, nch, err, errlen)) goto done;
                 files++;
                 w.tc = ntc; w.skip = 0;
             }
@@ -914,7 +926,15 @@ int cp__trx_convert(cp_card *c, const cp_take *t, const cp_options *o,
             if (CH(0x3aa) == 2) m = zsrc_process(src2, n, pcm2, out2);
             a = out1; b = out2;
         }
-        if (m > 0) {
+        if (m > 0 && w.enc) {
+            int32_t *lj = (int32_t *)(void *)pack;        /* left-justified, interleaved */
+            for (int i = 0; i < m; i++) {
+                lj[i * nch] = (int32_t)((uint32_t)a[i] << 8);
+                if (stereo) lj[i * nch + 1] = (int32_t)((uint32_t)b[i] << 8);
+            }
+            if (cp__enc_write(w.enc, lj, nch, 0, (size_t)m)) { seterr(err, errlen, "encoding failed (disk full?)%s", NULL); goto done; }
+            w.frames += (uint64_t)m;
+        } else if (m > 0) {
             pack24(pack, frame, a, m, o->bits);
             if (stereo) pack24(pack + bps, frame, b, m, o->bits);
             size_t nb = (size_t)m * (size_t)frame;
@@ -933,6 +953,7 @@ int cp__trx_convert(cp_card *c, const cp_take *t, const cp_options *o,
     rc = files;
 done:
     if (w.f) { fclose(w.f); remove(w.path); }
+    if (w.enc) { cp__enc_close(w.enc, 0); remove(w.path); }
     if (src1) { zsrc_free(src1); free(src1); }
     if (src2) { zsrc_free(src2); free(src2); }
     free(hdr); free(pcm1); free(pcm2); free(out1); free(out2); free(pack); free(st);
