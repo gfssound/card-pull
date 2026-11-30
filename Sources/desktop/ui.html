@@ -96,6 +96,18 @@ details > div { display: flex; flex-direction: column; gap: 10px; padding-top: 1
 .status { display: flex; align-items: center; gap: 12px; padding: 0 16px; height: 32px; flex: none; border-top: 1px solid var(--barLine); background: var(--bar); font-size: 12px; color: var(--sub); }
 .status .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--ok); flex: none; }
 .status .dot.busy { background: var(--busy); }
+.ptrack { display: grid; grid-template-columns: 28px minmax(80px, 180px) 1fr 34px 34px; align-items: center; gap: 10px; padding: 7px 10px; border-top: 1px solid var(--rowLine); font-size: 13px; }
+.ptrack .meter { height: 8px; border-radius: 4px; background: var(--field); overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); }
+.ptrack .meter i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .05s linear; }
+.ptrack.off .meter i { background: var(--sub); }
+.ptrack.off .nm { color: var(--sub); }
+.sm { height: 26px; border-radius: 6px; border: 1px solid var(--buttonLine); background: var(--button); font-size: 12px; font-weight: 600; color: var(--sub); }
+.sm.solo.on { background: #d9a400; border-color: #d9a400; color: #000; }
+.sm.mute.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.drop { color: #e5534b; font-size: 12px; }
+.droplink { border: 0; background: transparent; padding: 0 2px; color: #e5534b; font-size: 12px; text-decoration: underline; cursor: pointer; }
+.transport { display: flex; align-items: center; gap: 10px; }
+.transport input[type=range] { flex: 1; }
 .status .last { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 progress { width: 160px; height: 6px; accent-color: var(--accent); }
 .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 10; }
@@ -129,12 +141,13 @@ input[type=range] { accent-color: var(--accent); }
 <div id="app">
   <div class="topbar">
     <div class="brand">Card Pull</div>
-    <div class="seg" id="viewseg" style="width:150px"><button data-act="view" data-v="files">Files</button><button data-act="view" data-v="sync">Sync</button></div>
+    <div class="seg" id="viewseg" style="width:240px"><button data-act="view" data-v="files">Files</button><button data-act="view" data-v="sync">Sync</button><button data-act="view" data-v="play">Playback</button></div>
     <div style="flex:1"></div>
     <label class="search"><span style="color:var(--sub)">⌕</span><input id="q" placeholder="Search" aria-label="Search"></label>
     <button class="btn" data-act="import" title="List WAV / BWF files from outside a card with your takes">Import Audio</button>
     <button class="btn" data-act="addcard">Add Cards</button>
     <button class="btn" data-act="find">Find Cards</button>
+    <button class="btn" data-act="remove" id="removeBtn">Remove</button>
   </div>
   <div class="body" id="files">
     <nav class="side" aria-label="Library">
@@ -165,10 +178,22 @@ input[type=range] { accent-color: var(--accent); }
     </nav>
     <div class="syncmain" id="syncmain"></div>
   </div>
+  <div class="body" id="play" hidden>
+    <nav class="synclist" aria-label="Files to play">
+      <div style="display:flex;padding:14px 18px 8px;font-size:11px;font-weight:600;letter-spacing:.06em;color:var(--sub)"><span style="flex:1" id="playlisthead">FILES</span></div>
+      <div class="sidelist" id="playlist"></div>
+      <div style="padding:12px 18px;display:flex;flex-direction:column;gap:8px">
+        <button class="btn small" data-act="playopen">Open File…</button>
+        <span class="small">The takes shown in Files, plus any WAV you open.</span>
+      </div>
+    </nav>
+    <div class="syncmain" id="playmain"></div>
+  </div>
   <div class="status">
     <span class="dot" id="sdot"></span>
     <span class="last" id="slast">Ready</span>
     <span id="sprog"></span>
+    <button class="link" style="color:var(--red,#e5534b)" data-act="drops" id="dropsBtn" hidden></button>
     <button class="link" style="color:var(--sub)" data-act="log">Log</button>
     <button class="link" style="color:var(--sub)" data-act="look" id="look"></button>
     <button class="link" style="color:var(--sub)" data-act="update" id="upd">Check for Updates</button>
@@ -212,7 +237,7 @@ const DEFAULTS = {
 };
 const S = {
   set: Object.assign({}, DEFAULTS), platform: '', aac: false, defaultOutput: '',
-  cards: [], takes: [], byId: new Map(), cardsVersion: 0,
+  cards: [], takes: [], byId: new Map(), cardsVersion: 0, hidden: new Set(),
   sel: null, months: new Set(), openCards: new Set(), filter: 'All', query: '', picked: new Set(), anchor: null,
   job: { running: false }, log: [], logSeq: 0, reportsSeen: 0, measured: [],
   sync: { rows: [], selected: null, center: -1, ex: null, loadedId: '', before: true, stacked: false, zoom: 75, nudge: 0, loading: false, err: '' },
@@ -237,7 +262,7 @@ async function loadTakes() {
   const j = await apiGet('takes');
   S.cardsVersion = j.version; S.cards = j.cards;
   const cardName = new Map(j.cards.map((c) => [c.id, c]));
-  const takes = j.takes.map((t) => {
+  const takes = j.takes.filter((t) => !S.hidden.has(t.card + ':' + t.index)).map((t) => {
     const d = fromUB(t.ub) || (t.tx ? null : fromFolder(t.folderName)) || (t.date && /^\d{4}-\d\d-\d\d$/.test(t.date) ? mkDate(+t.date.slice(5, 7), +t.date.slice(8, 10), +t.date.slice(2, 4)) : null);
     const id = t.card + ':' + t.index;
     return Object.assign(t, { id, dayKey: d ? d.key : -1, dayCode: d ? d.code : '', endSec: t.startSec + t.seconds, coverage: '',
@@ -291,16 +316,17 @@ function visibleTakes() {
 }
 
 /* ------------------------------------------------------------ render */
-function renderAll() { renderChrome(); renderSide(); renderMain(); renderPanel(); renderFoot(); renderStatus(); if (S.set.view === 'sync') renderSync(); }
+function renderAll() { renderChrome(); renderSide(); renderMain(); renderPanel(); renderFoot(); renderStatus(); if (S.set.view === 'sync') renderSync(); if (S.set.view === 'play') renderPlay(); }
 function segOn(id, v) { for (const b of $(id).children) b.classList.toggle('on', b.dataset.v === v); }
 function renderChrome() {
   const look = S.set.appearance === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : S.set.appearance;
   document.body.className = look;
   $('look').textContent = look === 'dark' ? 'Daylight' : 'Dark';
   segOn('viewseg', S.set.view); segOn('groupseg', S.set.groupBy); segOn('tabseg', S.set.tab);
-  $('files').hidden = S.set.view === 'sync'; $('sync').hidden = S.set.view !== 'sync';
+  $('files').hidden = S.set.view === 'sync' || S.set.view === 'play'; $('sync').hidden = S.set.view !== 'sync'; $('play').hidden = S.set.view !== 'play';
 }
 function renderSide() {
+  renderRemove();
   const out = [];
   if (S.set.groupBy === 'date') {
     const ds = days();
@@ -339,12 +365,16 @@ function renderSide() {
   if (!S.takes.length && !S.cards.length) out.push('<div class="small" style="padding:12px 8px">No cards yet.</div>');
   $('side').innerHTML = out.join('');
 }
-function renderMain() {
-  const rows = visibleTakes();
+function groupTitle() {
   let title = 'Card Pull';
   if (S.sel && S.sel.startsWith('date|')) title = dlong(+S.sel.slice(5));
   else if (S.sel && S.sel.startsWith('card|')) { const c = S.cards.find((x) => 'card|' + x.id === S.sel); title = c ? (c.label || c.path) : title; }
   else if (S.sel) { const t = S.takes.find((x) => x.folderKey === S.sel); title = t ? t.folderName : title; }
+  return title;
+}
+function renderMain() {
+  const rows = visibleTakes();
+  const title = groupTitle();
   $('title').textContent = title;
   const nRec = rows.filter((t) => !t.tx).length, nTx = rows.length - nRec;
   const nWav = rows.filter((t) => t.imported).length;
@@ -358,12 +388,15 @@ function renderMain() {
   }
   $('list').innerHTML = rows.map((t) => {
     const on = S.picked.has(t.id);
-    const tx = t.tx ? '' : (t.coverage ? `<span style="font-size:12px">${esc(t.coverage)}</span>` : '<span style="font-size:12px;color:var(--sub)">no transmitter</span>');
+    const cov = t.coverage ? `<span style="font-size:12px">${esc(t.coverage)}</span>` : '<span style="font-size:12px;color:var(--sub)">no transmitter</span>';
+    const drop = t.imported && t.dropState === 'checking' ? ' <span class="small">· checking…</span>' : '';
+    const dropNames = t.imported && t.drops && t.drops.length ? t.drops.map((d) => trackName(t, d.track)).join(', ') : '';
+    const tx = t.tx ? '' : `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${cov}${drop}</span>`;
     const scene = t.tx ? t.unit : (t.scene || '—'), take = t.tx ? String(t.slot) : (t.take || '—');
-    const tip = (t.imported ? 'Imported: ' + t.file : t.folderName) + (t.names.length ? ' · ' + t.names.join('  ') : '');
+    const tip = (t.imported ? 'Imported: ' + t.file : t.folderName) + (t.names.length ? ' · ' + t.names.join('  ') : '') + (dropNames ? ' · RF dropouts on ' + dropNames : '');
     return `<div class="row${on ? ' on' : ''}" data-id="${t.id}" title="${esc(tip)}">` +
-      `<span>${t.imported ? '' : `<input type="checkbox" tabindex="-1"${on ? ' checked' : ''} aria-label="Select">`}</span>` +
-      `<span class="badge ${t.imported ? 'wav' : t.tx ? 'tx' : 'rec'}">${t.imported ? 'WAV' : t.tx ? 'TX' : 'REC'}</span>` +
+      `<span><input type="checkbox" tabindex="-1"${on ? ' checked' : ''} aria-label="Select"></span>` +
+      `<span style="display:flex;align-items:center;gap:5px"><span class="badge ${t.imported ? 'wav' : t.tx ? 'tx' : 'rec'}">${t.imported ? 'WAV' : t.tx ? 'TX' : 'REC'}</span>${dropNames ? `<span class="drop" title="RF dropouts on ${esc(dropNames)}">⚠</span>` : ''}</span>` +
       `<span class="mono" style="font-size:12px">${esc(t.tc)}</span><span class="mono" style="font-size:12px;color:var(--sub)">${esc(t.tcEnd)}</span>` +
       `<span style="font-weight:600">${esc(scene)}</span><span style="font-weight:600">${esc(take)}</span>` +
       `<span style="color:var(--sub)">${t.tracks} track${t.tracks === 1 ? '' : 's'}</span>${tx ? tx : '<span></span>'}<span style="font-variant-numeric:tabular-nums">${dur(t.seconds)}</span></div>`;
@@ -437,8 +470,9 @@ function coverageNote() {
   return none ? `${none} of ${rec.length} have no transmitter coverage` : `Every recorder take has ${units.join(', ')} coverage`;
 }
 function renderFoot() {
+  renderRemove();
   const s = S.set, conform = s.tab === 'conform', busy = S.job.running;
-  const picked = [...S.picked].map((id) => S.byId.get(id)).filter(Boolean);
+  const picked = [...S.picked].map((id) => S.byId.get(id)).filter((t) => t && !t.imported);
   let label;
   if (!s.output) label = 'Choose Output Folder…';
   else if (!conform) label = picked.length ? `Convert ${picked.length} Take${picked.length === 1 ? '' : 's'}` : 'Convert';
@@ -455,6 +489,7 @@ function renderFoot() {
 }
 function durationText(sec) { const t = Math.max(1, Math.round(sec)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60; return h ? `${h} h ${m} min` : m ? (m >= 10 ? `${m} min` : `${m} min ${s} s`) : `${s} s`; }
 function renderStatus() {
+  renderRemove(); renderDrops();
   const j = S.job;
   $('sdot').classList.toggle('busy', !!j.running);
   const last = S.log.length ? S.log[S.log.length - 1].replace(/^\S+\s+/, '') : 'Ready';
@@ -476,19 +511,29 @@ document.addEventListener('click', async (e) => {
   const a = b.dataset.act, v = b.dataset.v;
   try {
     switch (a) {
-    case 'view': setS('view', v); renderChrome(); if (v === 'sync') renderSync(); break;
+    case 'view': setS('view', v); renderChrome(); if (v === 'sync') renderSync(); if (v === 'play') renderPlay(); break;
+    case 'playitem': playLoad(v); break;
+    case 'playopen': { const p = await pickPath({ title: 'Open a WAV file to play', mode: 'file', ext: '.wav' }); if (p) playLoad('file|' + p); break; }
+    case 'pp': playToggle(); break;
+    case 'pstop': playStop(true); break;
+    case 'solo': case 'mute': { const set = a === 'solo' ? P.solo : P.mute, c = +v; if (set.has(c)) set.delete(c); else set.add(c); applyGains(); renderPlayTracks(); break; }
+    case 'pclear': P.solo.clear(); P.mute.clear(); applyGains(); renderPlayTracks(); break;
+    case 'pseek': playSeek(+v); break;
+    case 'drops': dropReport(); break;
+    case 'dropplay': { const [id, sec] = v.split('@'); $('modal').innerHTML = ''; setS('view', 'play'); renderChrome(); await playLoad(id); playSeek(Math.max(0, +sec - 1)); break; }
     case 'group': setS('groupBy', v); S.sel = null; fixGroup(); renderAll(); break;
     case 'tab': setS('tab', v); renderChrome(); renderPanel(); renderFoot(); break;
     case 'month': if (S.months.has(v)) S.months.delete(v); else S.months.add(v); renderSide(); break;
     case 'sel': S.sel = v; renderSide(); renderMain(); renderPanel(); renderFoot(); break;
     case 'card': { const id = +v; if (S.openCards.has(id)) S.openCards.delete(id); else S.openCards.add(id); S.sel = 'card|' + id; renderSide(); renderMain(); break; }
-    case 'selall': for (const t of visibleTakes()) if (!t.imported) S.picked.add(t.id); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
+    case 'selall': for (const t of visibleTakes()) S.picked.add(t.id); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
     case 'clear': S.picked.clear(); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
     case 'setseg': { const k = b.dataset.k; setS(k, /^\d+$/.test(v) && k !== 'maxBytes' ? +v : v); renderPanel(); renderFoot(); break; }
     case 'measured': setS('measuredOpen', !S.set.measuredOpen); renderPanel(); break;
     case 'addcard': { const p = await pickPath({ title: 'Add a card — choose the card, its ZFILES folder, or a transmitter unit folder', mode: 'dir', cards: true }); if (p) { await api('cards/add', { path: p }); await loadTakes(); } break; }
     case 'import': { const p = await pickPath({ title: 'Import Audio — choose a WAV / BWF file, or a folder of them', mode: 'import', ext: '.wav' }); if (p) { await api('import', { path: p }); await loadTakes(); } break; }
     case 'clearimport': await api('import/clear', {}); await loadTakes(); break;
+    case 'remove': { const r = removeTarget(); if (r) await r.run(); break; }
     case 'find': { const r = await api('cards/find', {}); if (r.mirrors && r.mirrors.length && !S.set.recFolder) { setS('recFolder', r.mirrors[0]); setS('recSource', 'folder'); log('Mirror card ' + r.mirrors[0] + ': set as the recorder files for Conform'); } await loadTakes(); break; }
     case 'output': { const p = await pickPath({ title: 'Choose the output folder', mode: 'dir', start: S.set.output || S.defaultOutput, create: true }); if (p) { setS('output', p); renderFoot(); } break; }
     case 'tracks': trackDialog(); break;
@@ -520,8 +565,7 @@ document.addEventListener('change', async (e) => {
 document.addEventListener('toggle', (e) => { const d = e.target; if (d.dataset && d.dataset.det) S[d.dataset.det] = d.open; }, true);
 $('q').addEventListener('input', (e) => { S.query = e.target.value; renderMain(); });
 function clickRow(id, shift) {
-  if (id.startsWith('-1:')) return;            // imported audio is listed only
-  const rows = visibleTakes().filter((t) => !t.imported);
+  const rows = visibleTakes();
   if (shift && S.anchor) {
     const i = rows.findIndex((t) => t.id === S.anchor), j = rows.findIndex((t) => t.id === id);
     if (i >= 0 && j >= 0) { for (let k = Math.min(i, j); k <= Math.max(i, j); k++) S.picked.add(rows[k].id); }
@@ -529,12 +573,55 @@ function clickRow(id, shift) {
   S.anchor = id;
   renderSide(); renderMain(); renderPanel(); renderFoot();
 }
+/* Remove: takes the selected files out of Card Pull, or else the card / folder picked in
+   the sidebar. Imported files leave the list; card takes are hidden, and a card with
+   nothing left is closed. Nothing on disk is touched. */
+function removeTarget() {
+  if (S.picked.size) { const n = S.picked.size; return { label: `Remove the ${n} selected file${n === 1 ? '' : 's'} from Card Pull.`, run: () => removeFiles([...S.picked]) }; }
+  if (S.set.groupBy === 'date' || !S.sel) return null;
+  if (S.sel.startsWith('card|')) {
+    const id = +S.sel.slice(5), c = S.cards.find((k) => k.id === id);
+    if (!c) return null;
+    if (c.imported) return { label: 'Remove the imported audio from Card Pull.', run: async () => { await api('import/clear', {}); log('Removed the imported audio'); await loadTakes(); } };
+    return { label: `Remove ${c.label || c.path} from Card Pull.`, run: () => removeCard(c) };
+  }
+  const ids = S.takes.filter((t) => t.folderKey === S.sel).map((t) => t.id);
+  if (!ids.length) return null;
+  return { label: `Remove folder ${S.sel.split('|').slice(1).join('|')} from Card Pull.`, run: () => removeFiles(ids) };
+}
+async function removeCard(c) {
+  if (S.job.running) { log('Wait for the current job to finish before removing cards.'); return; }
+  await api('cards/remove', { id: c.id });
+  for (const id of [...S.hidden]) if (id.startsWith(c.id + ':')) S.hidden.delete(id);
+  log('Removed ' + (c.label || c.path));
+  await loadTakes();
+}
+async function removeFiles(ids) {
+  if (S.job.running) { log('Wait for the current job to finish before removing files.'); return; }
+  const set = new Set(ids);
+  const files = ids.map((id) => S.byId.get(id)).filter((t) => t && t.imported).map((t) => t.file);
+  if (files.length) await api('import/remove', { path: files });
+  for (const id of ids) if (!id.startsWith('-1:')) S.hidden.add(id);
+  for (const c of S.cards) {
+    if (c.imported) continue;
+    const left = S.takes.filter((t) => t.card === c.id);
+    if (left.length && left.every((t) => set.has(t.id))) await removeCard(c);
+  }
+  for (const id of ids) S.picked.delete(id);
+  log(`Removed ${ids.length} file${ids.length === 1 ? '' : 's'} from the list`);
+  await loadTakes();
+}
+function renderRemove() {
+  const r = removeTarget(), b = $('removeBtn');
+  b.disabled = !r || S.job.running;
+  b.title = (r ? r.label : 'Select files, or a card in the sidebar, to take them out of Card Pull.') + ' Nothing on disk is deleted.';
+}
 function log(msg) { const d = new Date(); S.log.push(d.toTimeString().slice(0, 8) + '  ' + msg); renderStatus(); }
 
 async function primary() {
   const s = S.set;
   if (!s.output) { const p = await pickPath({ title: 'Choose the output folder', mode: 'dir', start: S.defaultOutput, create: true }); if (p) { setS('output', p); renderFoot(); } return; }
-  const picked = [...S.picked].map((id) => S.byId.get(id)).filter(Boolean)
+  const picked = [...S.picked].map((id) => S.byId.get(id)).filter((t) => t && !t.imported)
     .sort((a, b) => (a.card - b.card) || (a.folder - b.folder) || (a.slot - b.slot));
   const common = { out: s.output, layout: s.layout, bits: s.bits, tracks: s.tracks, sceneNames: s.sceneNames, tcmode: s.tcmode, tcOffset: s.tcOffset,
     force48k: s.force48k, skip: s.skip, rate: s.rate, maxBytes: s.maxBytes, from: s.from.trim(), to: s.to.trim(), format: s.format, bitrate: s.bitrate, report: s.report };
@@ -804,6 +891,216 @@ function drawSync(ex, r) {
 }
 window.addEventListener('resize', () => { if (S.set.view === 'sync' && S.sync.ex) renderSync(); });
 window.addEventListener('pagehide', () => { navigator.sendBeacon && fetch('/api/bye', { method: 'POST', keepalive: true, headers: { 'X-Card-Pull-Token': TOKEN } }).catch(() => {}); });
+
+/* ---------------------------------------------------------------- playback
+   Plays a take or WAV with every track on its own gain, so tracks can be soloed and muted
+   while it plays. Card takes are first turned into a temporary WAV by the app. Audio is
+   fetched a second at a time and scheduled back to back. */
+const P = { key: '', info: null, take: null, ctx: null, ins: [], gains: [], anal: [], master: null, playing: false,
+  pos: 0, startFrame: 0, t0: 0, nextFrame: 0, sources: [], gen: 0, solo: new Set(), mute: new Set(), status: '', raf: 0 };
+
+function trackName(t, n) { const s = (t.names || [])[n - 1] || String(n); const i = s.indexOf(':'); return i >= 0 ? s.slice(i + 1) || String(n) : 'Track ' + s; }
+function playName(c) { const nm = P.info && P.info.names ? P.info.names[c] : ''; if (nm) return nm; if (P.take) return trackName(P.take, c + 1); return 'Track ' + (c + 1); }
+function fmtTime(sec) { sec = Math.max(0, sec); const m = Math.floor(sec / 60), x = sec - m * 60; return (m >= 60 ? Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0') : m) + ':' + x.toFixed(1).padStart(4, '0'); }
+function tcAt(frame) {
+  const i = P.info; if (!i || !i.tc) return '';
+  const fps = [23.976, 24, 25, 29.97, 29.97, 30][i.fps] || 25, nominal = Math.round(fps);
+  const pull = (i.fps === 0 || i.fps === 3) ? 1.001 : 1;
+  const [h, m, sec, f] = i.tc.split(/[:;.]/).map(Number);
+  let fr = ((h * 3600 + m * 60 + sec) * nominal + f) + Math.floor(frame / i.rate / pull * nominal);
+  const day = 24 * 3600 * nominal; fr = ((fr % day) + day) % day;
+  const ff = fr % nominal, ss = Math.floor(fr / nominal);
+  return [Math.floor(ss / 3600), Math.floor(ss / 60) % 60, ss % 60, ff].map((x) => String(x).padStart(2, '0')).join(':');
+}
+
+async function playLoad(key) {
+  playStop(false);
+  P.key = key; P.info = null; P.take = null; P.pos = 0; P.status = ''; P.solo.clear(); P.mute.clear();
+  const gen = ++P.gen;
+  renderPlay();
+  try {
+    if (key.startsWith('file|')) {
+      P.info = await api('play/open', { path: key.slice(5) });
+    } else {
+      const t = S.byId.get(key); P.take = t;
+      if (!t) throw new Error('That take is no longer loaded.');
+      if (t.imported) P.info = await api('play/open', { path: t.file });
+      else {
+        P.status = 'Preparing the take for playback…'; renderPlay();
+        for (;;) {
+          const r = await api('play/prepare', { take: t.id });
+          if (gen !== P.gen) return;
+          if (r.state === 'ready') { P.info = r.info; break; }
+          if (r.state === 'failed') throw new Error(r.error || 'Couldn’t prepare that take.');
+          await new Promise((ok) => setTimeout(ok, 400));
+        }
+      }
+    }
+    if (gen !== P.gen) return;
+    P.status = '';
+  } catch (e) { if (gen === P.gen) { P.status = e.message; P.info = null; } }
+  renderPlay();
+}
+
+function buildGraph() {
+  const i = P.info, n = Math.min(i.channels, 32);
+  if (P.ctx && P.ctx.sampleRate === i.rate && P.ins.length === n) return;
+  if (P.ctx) P.ctx.close().catch(() => {});
+  let ctx;
+  try { ctx = new AudioContext({ sampleRate: i.rate }); } catch (e) { ctx = new AudioContext(); }
+  P.ctx = ctx; P.master = ctx.createGain(); P.master.connect(ctx.destination);
+  P.ins = []; P.gains = []; P.anal = [];
+  for (let c = 0; c < n; c++) {
+    const inp = ctx.createGain(), g = ctx.createGain(), an = ctx.createAnalyser();
+    an.fftSize = 512; inp.connect(an); inp.connect(g); g.connect(P.master);
+    P.ins.push(inp); P.gains.push(g); P.anal.push(an);
+  }
+  applyGains();
+}
+function audible(c) { return !P.mute.has(c) && (!P.solo.size || P.solo.has(c)); }
+function applyGains() {
+  if (!P.ctx) return;
+  let n = 0; P.gains.forEach((g, c) => { const on = audible(c); if (on) n++; g.gain.setTargetAtTime(on ? 1 : 0, P.ctx.currentTime, 0.01); });
+  P.master.gain.setTargetAtTime(1 / Math.max(1, Math.sqrt(n)), P.ctx.currentTime, 0.01);
+}
+function curFrame() { return P.playing && P.ctx ? Math.min(P.info.frames, P.startFrame + (P.ctx.currentTime - P.t0) * P.ctx.sampleRate * (P.info.rate / P.ctx.sampleRate)) : P.pos; }
+
+async function playToggle() {
+  if (!P.info) return;
+  if (P.playing) { P.pos = curFrame(); playStop(false); renderPlay(); return; }
+  buildGraph();
+  P.ctx.resume().catch(() => {});      // a click starts audio; never wait on it
+  if (P.pos >= P.info.frames - 1) P.pos = 0;
+  P.playing = true; P.startFrame = Math.floor(P.pos); P.nextFrame = P.startFrame; P.t0 = P.ctx.currentTime + 0.15;
+  const gen = ++P.gen;
+  renderPlay(); pump(gen); tick();
+}
+function playStop(rewind) {
+  P.gen++;
+  for (const src of P.sources) { try { src.stop(); } catch (e) { /* already stopped */ } }
+  P.sources = [];
+  if (P.playing) P.pos = curFrame();
+  P.playing = false;
+  if (rewind) P.pos = 0;
+  cancelAnimationFrame(P.raf);
+  if (rewind) renderPlay();
+}
+function playSeek(sec) {
+  if (!P.info) return;
+  const was = P.playing; playStop(false);
+  P.pos = Math.max(0, Math.min(P.info.frames - 1, sec * P.info.rate));
+  if (was) playToggle(); else renderPlay();
+}
+async function pump(gen) {
+  const i = P.info, rate = i.rate, chunk = rate, nch = Math.min(i.channels, 32);
+  while (gen === P.gen && P.nextFrame < i.frames) {
+    const ahead = P.t0 + (P.nextFrame - P.startFrame) / rate - P.ctx.currentTime;
+    if (ahead > 2.5) { await new Promise((ok) => setTimeout(ok, 200)); continue; }
+    const start = P.nextFrame, n = Math.min(chunk, i.frames - start);
+    const r = await api('play/pcm', { path: i.path, start, n }, true);
+    const data = new Float32Array(await r.arrayBuffer());
+    if (gen !== P.gen) return;
+    const buf = P.ctx.createBuffer(nch, n, rate);
+    for (let c = 0; c < nch; c++) { const ch = buf.getChannelData(c); for (let k = 0; k < n; k++) ch[k] = data[k * i.channels + c]; }
+    const src = P.ctx.createBufferSource(); src.buffer = buf;
+    const split = P.ctx.createChannelSplitter(nch); src.connect(split);
+    for (let c = 0; c < nch; c++) split.connect(P.ins[c], c);
+    src.start(Math.max(P.ctx.currentTime, P.t0 + (start - P.startFrame) / rate));
+    src.onended = () => { P.sources = P.sources.filter((x) => x !== src); };
+    P.sources.push(src);
+    P.nextFrame = start + n;
+  }
+}
+function tick() {
+  if (!P.playing || S.set.view !== 'play') return;
+  const f = curFrame();
+  if (f >= P.info.frames) { P.pos = P.info.frames; playStop(false); renderPlay(); return; }
+  updatePlayPos(f);
+  const buf = new Float32Array(512);
+  P.anal.forEach((an, c) => {
+    an.getFloatTimeDomainData(buf); let pk = 0; for (const x of buf) pk = Math.max(pk, Math.abs(x));
+    const el = document.getElementById('pm' + c); if (el) el.style.width = Math.min(100, pk > 0 ? Math.max(0, (20 * Math.log10(pk) + 60) / 60 * 100) : 0) + '%';
+  });
+  P.raf = requestAnimationFrame(tick);
+}
+function updatePlayPos(f) {
+  const i = P.info; if (!i) return;
+  const el = $('ppos'); if (el && document.activeElement !== el) el.value = f / i.rate;
+  const t = $('ptime'); if (t) t.textContent = fmtTime(f / i.rate) + ' / ' + fmtTime(i.frames / i.rate);
+  const tc = $('ptc'); if (tc) tc.textContent = tcAt(f);
+}
+
+function playRows() { return visibleTakes(); }
+function renderPlay() {
+  const rows = playRows();
+  $('playlisthead').textContent = rows.length ? 'FILES · ' + groupTitle() : 'FILES';
+  let list = rows.map((t) => {
+    const name = t.tx ? t.unit + ' / ' + t.slot : (t.scene || t.take ? (t.scene || '—') + ' / ' + (t.take || '—') : t.folderName + ' ' + t.slot);
+    const warn = t.drops && t.drops.length ? ' <span class="drop">⚠</span>' : '';
+    return `<button class="srow${P.key === t.id ? ' on' : ''}" data-act="playitem" data-v="${esc(t.id)}"><span class="badge ${t.imported ? 'wav' : t.tx ? 'tx' : 'rec'}">${t.imported ? 'WAV' : t.tx ? 'TX' : 'REC'}</span><span class="lab">${esc(name)}${warn}</span><span class="r mono" style="font-size:11px">${esc(t.tc)}</span></button>`;
+  }).join('');
+  if (P.key.startsWith('file|')) list = `<button class="srow on" data-act="playitem" data-v="${esc(P.key)}"><span class="badge wav">WAV</span><span class="lab">${esc(P.key.split('/').pop())}</span></button>` + list;
+  $('playlist').innerHTML = list || '<div class="small" style="padding:12px 8px">Pick a day or card in Files, or open a WAV.</div>';
+  const m = $('playmain');
+  if (!P.key) { m.innerHTML = '<div class="empty"><b>Choose a file to play</b><span>Solo or mute any of its tracks while it plays.</span></div>'; return; }
+  if (!P.info) { m.innerHTML = `<div class="empty"><b>${esc(P.status || 'Loading…')}</b></div>`; return; }
+  const i = P.info, t = P.take, secs = i.frames / i.rate;
+  const title = t ? (t.tx ? t.unit + ' / take ' + t.slot : (t.scene || t.take ? (t.scene || '—') + ' / ' + (t.take || '—') : t.folderName + ' / ' + t.slot)) : i.path.split('/').pop();
+  m.innerHTML = `<div><div style="font-size:18px;font-weight:600">${esc(title)}</div>` +
+    `<div class="small">${esc(i.tc || '')}${i.tc ? ' · ' : ''}${fmtTime(secs)} · ${i.channels} track${i.channels === 1 ? '' : 's'} · ${(i.rate / 1000).toFixed(i.rate % 1000 ? 3 : 0)} kHz · ${esc(i.path)}</div></div>` +
+    `<div class="transport"><button class="btn" data-act="pp" style="width:92px;background:var(--accent);color:#fff;border:0">${P.playing ? '❚❚ Pause' : '▶ Play'}</button>` +
+    `<button class="btn" data-act="pstop">■ Stop</button>` +
+    `<input type="range" id="ppos" min="0" max="${secs}" step="0.01" value="${P.pos / i.rate}" aria-label="Position">` +
+    `<span class="mono" id="ptc" style="font-size:13px;min-width:92px">${tcAt(P.pos)}</span><span class="small mono" id="ptime" style="min-width:120px;text-align:right">${fmtTime(P.pos / i.rate)} / ${fmtTime(secs)}</span></div>` +
+    `<div style="display:flex;align-items:center;gap:8px"><b style="flex:1;font-size:13px">Tracks</b><span class="small">S solos a track, M mutes it. Several tracks can be soloed.</span><button class="btn small" data-act="pclear">Reset</button></div>` +
+    `<div id="ptracks" style="border-bottom:1px solid var(--rowLine)"></div>`;
+  renderPlayTracks();
+  const pos = $('ppos');
+  pos.oninput = () => { $('ptime').textContent = fmtTime(+pos.value) + ' / ' + fmtTime(secs); $('ptc').textContent = tcAt(+pos.value * i.rate); };
+  pos.onchange = () => playSeek(+pos.value);
+}
+function renderPlayTracks() {
+  const el = $('ptracks'); if (!el || !P.info) return;
+  const t = P.take, n = Math.min(P.info.channels, 32);
+  let h = '';
+  for (let c = 0; c < n; c++) {
+    const d = t && t.drops ? t.drops.find((x) => x.track === c + 1) : null;
+    const dropHtml = d ? `<div class="drop">⚠ ${d.count} dropout${d.count === 1 ? '' : 's'}: ${d.at.slice(0, 6).map(([sec]) => `<button class="droplink" data-act="pseek" data-v="${Math.max(0, sec - 1)}">${fmtTime(sec)}</button>`).join(' ')}${d.count > 6 ? ' …' : ''}</div>` : '';
+    h += `<div class="ptrack${audible(c) ? '' : ' off'}"><span class="small mono">${c + 1}</span><div style="min-width:0"><div class="nm" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(playName(c))}</div>${dropHtml}</div>` +
+      `<div class="meter"><i id="pm${c}"></i></div>` +
+      `<button class="sm solo${P.solo.has(c) ? ' on' : ''}" data-act="solo" data-v="${c}" title="Solo">S</button><button class="sm mute${P.mute.has(c) ? ' on' : ''}" data-act="mute" data-v="${c}" title="Mute">M</button></div>`;
+  }
+  if (P.info.channels > 32) h += '<div class="small" style="padding:8px 10px">Only the first 32 tracks can be played.</div>';
+  el.innerHTML = h;
+}
+document.addEventListener('keydown', (e) => {
+  if (S.set.view !== 'play' || e.code !== 'Space' || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.type !== 'range') return;
+  e.preventDefault(); playToggle();
+});
+
+/* ---------------------------------------------------------------- RF dropout report */
+function dropFiles() { return S.takes.filter((t) => t.imported && t.drops && t.drops.length); }
+function renderDrops() {
+  const n = dropFiles().length, b = $('dropsBtn');
+  b.hidden = !n; b.textContent = `⚠ Dropouts in ${n} file${n === 1 ? '' : 's'}`;
+}
+function dropReport() {
+  const files = dropFiles(), checking = S.takes.filter((t) => t.imported && t.dropState === 'checking').length;
+  let html = files.length ? '' : '<p>No dropouts found in the imported files.</p>';
+  for (const t of files) {
+    const cov = t.coverage;
+    html += `<div style="margin:10px 0 4px;font-weight:600">${esc(t.file.split('/').pop())} <span class="small">${esc(t.scene || '')}${t.take ? ' / ' + esc(t.take) : ''} · ${esc(t.tc)}</span></div><ul style="margin:0;padding-left:20px">`;
+    for (const d of t.drops) {
+      const action = cov ? `<b>Replace</b> from ${esc(cov)}: Conform → Replace a Track (Matching Track).`
+                         : `<b>Import</b> the transmitter card for this track: no transmitter audio is loaded for this time.`;
+      html += `<li>${esc(trackName(t, d.track))} (track ${d.track}): ${d.count} dropout${d.count === 1 ? '' : 's'}, ${(d.seconds * 1000).toFixed(0)} ms in all, at ${d.at.slice(0, 5).map(([sec]) => `<button class="droplink" data-act="dropplay" data-v="${esc(t.id)}@${sec}">${fmtTime(sec)}</button>`).join(' ')}${d.count > 5 ? ' …' : ''}<br>${action}</li>`;
+    }
+    html += '</ul>';
+  }
+  if (checking) html += `<p class="small" style="margin-top:10px">Still checking ${checking} file${checking === 1 ? '' : 's'}…</p>`;
+  html += '<p class="small" style="margin-top:12px">A dropout is a stretch where a track’s audio stops dead (usually digital silence) in the middle of sound. Click a time to hear it in Playback.</p>';
+  msgBox('RF Dropout Check', html, [{ label: 'Done', v: '' }]);
+}
 
 /* ---------------------------------------------------------------- updates */
 // The repository is public, so this asks GitHub directly (no sign-in). It compares the

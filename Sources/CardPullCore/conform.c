@@ -1378,3 +1378,112 @@ int cp_wav_info_read(const char *path, cp_wav_info *info, char *err, size_t errl
     wav_close(&w);
     return 0;
 }
+
+/* ======================================================= WAV reader (playback) */
+
+struct cp_wav_reader { wavin w; uint8_t *scratch; size_t cap; };
+
+cp_wav_reader *cp_wav_reader_open(const char *path, cp_wav_info *info, char *err, size_t errlen) {
+    if (info && cp_wav_info_read(path, info, err, errlen)) return NULL;
+    cp_wav_reader *r = calloc(1, sizeof *r);
+    if (!r) { seterr(err, errlen, "%s", "out of memory"); return NULL; }
+    if (wav_open(&r->w, path, err, errlen)) { free(r); return NULL; }
+    return r;
+}
+
+long cp_wav_reader_read(cp_wav_reader *r, uint64_t start, size_t n, float *out) {
+    if (!r || !n) return 0;
+    size_t need = n * (size_t)r->w.ch * (size_t)(r->w.bits / 8);
+    if (need > r->cap) {
+        uint8_t *p = realloc(r->scratch, need); if (!p) return -1;
+        r->scratch = p; r->cap = need;
+    }
+    int got = wav_read(&r->w, start, n, out, r->scratch);
+    if (got < 0) return -1;
+    size_t m = n * (size_t)r->w.ch;
+    for (size_t i = 0; i < m; i++) out[i] *= (float)(1.0 / 2147483648.0);
+    return got;
+}
+
+void cp_wav_reader_close(cp_wav_reader *r) {
+    if (!r) return;
+    wav_close(&r->w); free(r->scratch); free(r);
+}
+
+/* ======================================================= RF dropout check */
+
+typedef struct {
+    float    prev;
+    uint64_t run_start, run_len;     /* current run of identical samples */
+    uint64_t dead;                   /* frames inside long runs (silence, dropouts) */
+    int      have_last; uint64_t last_end;
+} dropstate;
+
+static void drop_event(cp_dropout_track *t, dropstate *d, uint64_t start, uint64_t len, uint64_t merge) {
+    if (d->have_last && start <= d->last_end + merge && t->count > 0) {   /* close to the last one: same dropout */
+        int k = t->count - 1;
+        if (k < CP_DROPOUT_EVENTS) t->ev[k].frames = start + len - t->ev[k].start;
+    } else {
+        if (t->count < CP_DROPOUT_EVENTS) { t->ev[t->count].start = start; t->ev[t->count].frames = len; }
+        t->count++;
+    }
+    d->have_last = 1; d->last_end = start + len;
+}
+
+static void drop_run_end(cp_dropout_track *t, dropstate *d, uint64_t total, uint64_t min_run, uint64_t merge, uint64_t *dead_len) {
+    if (d->run_len >= min_run) {
+        d->dead += d->run_len;
+        int edge = d->run_start == 0 || d->run_start + d->run_len >= total;
+        int clipped = fabsf(d->prev) >= 0.99f * 2147483648.0f;
+        if (!edge && !clipped) { drop_event(t, d, d->run_start, d->run_len, merge); *dead_len += d->run_len; }
+    }
+}
+
+int cp_dropouts_scan(const char *path, double min_ms, cp_dropout_report *rep,
+                     cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
+    if (err && errlen) err[0] = 0;
+    memset(rep, 0, sizeof *rep);
+    wavin w;
+    if (wav_open(&w, path, err, errlen)) return -1;
+    if (min_ms <= 0) min_ms = 3;
+    int nch = w.ch < CP_MAX_TRACKS ? w.ch : CP_MAX_TRACKS;
+    rep->rate = w.rate; rep->channels = nch; rep->frames = w.frames;
+    uint64_t min_run = (uint64_t)(min_ms * w.rate / 1000.0); if (min_run < 8) min_run = 8;
+    uint64_t merge = w.rate / 20;                       /* 50 ms */
+    const size_t B = 65536;
+    float *buf = malloc(B * (size_t)w.ch * sizeof(float));
+    uint8_t *scratch = malloc(B * (size_t)w.ch * 4);
+    dropstate *ds = calloc((size_t)nch, sizeof *ds);
+    uint64_t lost[CP_MAX_TRACKS] = {0};
+    if (!buf || !scratch || !ds) { free(buf); free(scratch); free(ds); wav_close(&w); seterr(err, errlen, "%s", "out of memory"); return -1; }
+    int rc = 0;
+    for (uint64_t pos = 0; pos < w.frames; pos += B) {
+        size_t n = (size_t)(w.frames - pos < B ? w.frames - pos : B);
+        if (wav_read(&w, pos, n, buf, scratch) < 0) { seterr(err, errlen, "%s: read error", path); rc = -1; break; }
+        for (int c = 0; c < nch; c++) {
+            dropstate *d = &ds[c]; cp_dropout_track *t = &rep->track[c];
+            for (size_t i = 0; i < n; i++) {
+                float v = buf[i * (size_t)w.ch + (size_t)c];
+                if (pos + i > 0 && v == d->prev) { d->run_len++; continue; }
+                drop_run_end(t, d, w.frames, min_run, merge, &lost[c]);
+                d->prev = v; d->run_start = pos + i; d->run_len = 1;
+            }
+        }
+        if (progress && progress(ctx, pos + n, w.frames, path)) { rc = 1; break; }
+    }
+    for (int c = 0; c < nch && rc == 0; c++) {
+        dropstate *d = &ds[c]; cp_dropout_track *t = &rep->track[c];
+        drop_run_end(t, d, w.frames, min_run, merge, &lost[c]);
+        /* A track that's silent, or silent for a good part of the file (unused, gated, or
+           only switched on for part of the take), can't be judged this way. */
+        t->checked = w.frames > 0 && d->dead < w.frames / 5;
+        if (!t->checked) { memset(t, 0, sizeof *t); continue; }
+        double frames = 0;
+        int k = t->count < CP_DROPOUT_EVENTS ? t->count : CP_DROPOUT_EVENTS;
+        for (int i = 0; i < k; i++) frames += (double)t->ev[i].frames;
+        if (t->count > k) frames = (double)lost[c];
+        t->seconds = frames / w.rate;
+    }
+    free(buf); free(scratch); free(ds); wav_close(&w);
+    return rc;
+}

@@ -182,6 +182,37 @@ typedef struct {
 /* 0 on success; fails for files that aren't PCM/float WAV, BWF or RF64. */
 int cp_wav_info_read(const char *path, cp_wav_info *info, char *err, size_t errlen);
 
+/* ---------------------------------------------------------------- WAV reading (playback)
+   Any PCM/float WAV, BWF or RF64. Frames come back interleaved, scaled to ±1. */
+typedef struct cp_wav_reader cp_wav_reader;
+cp_wav_reader *cp_wav_reader_open(const char *path, cp_wav_info *info, char *err, size_t errlen);
+/* Frames [start, start+n); anything past the end is silence. Returns frames read from the file, -1 on error. */
+long cp_wav_reader_read(cp_wav_reader *r, uint64_t start, size_t n, float *out);
+void cp_wav_reader_close(cp_wav_reader *r);
+
+/* ---------------------------------------------------------------- RF dropout check
+   Looks for wireless dropouts on each track: stretches where the audio stops dead
+   (the same sample value, usually digital silence, for at least min_ms) in the middle of a
+   track that otherwise carries sound. Clipping (full scale) and the start and end of the
+   file don't count; dropouts closer together than 50 ms count as one. */
+#define CP_DROPOUT_EVENTS 32
+typedef struct { uint64_t start, frames; } cp_dropout;
+typedef struct {
+    int        checked;        /* 0: track is silent or mostly silent, so it wasn't judged */
+    int        count;          /* dropouts found */
+    double     seconds;        /* their total length */
+    cp_dropout ev[CP_DROPOUT_EVENTS];   /* the first ones (frame positions in the file) */
+} cp_dropout_track;
+typedef struct {
+    uint32_t         rate;
+    int              channels;
+    uint64_t         frames;
+    cp_dropout_track track[CP_MAX_TRACKS];
+} cp_dropout_report;
+/* min_ms <= 0 uses 3 ms. progress may be NULL; returning non-zero from it cancels. */
+int cp_dropouts_scan(const char *path, double min_ms, cp_dropout_report *rep,
+                     cp_progress_fn progress, void *ctx, char *err, size_t errlen);
+
 /* ---------------------------------------------------------------- sync view
    Excerpts for comparing a recorder file with a transmitter take, before and after conform.
    All audio is one channel at the recorder's rate, scaled to ±1. rec[i] and conf[i] are

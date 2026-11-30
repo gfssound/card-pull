@@ -11,6 +11,8 @@ The photos in this manual come from Card Pull 0.1.0 with a real day of cards loa
 - [Converting](#converting)
 - [Conforming transmitter cards](#conforming-transmitter-cards)
 - [Checking sync](#checking-sync)
+- [Playback](#playback)
+- [RF dropout check](#rf-dropout-check)
 - [Output files and reports](#output-files-and-reports)
 - [Settings and updates](#settings-and-updates)
 - [Troubleshooting and tips](#troubleshooting-and-tips)
@@ -40,8 +42,8 @@ Then:
 
 Card Pull is one window: what's loaded on the left, the takes in the middle, and what to do with them on the right. The numbers match the photo below.
 
-1. **Files / Sync**: the take list, or the Sync view for checking conformed files.
-2. **Import Audio, Add Cards, Find Cards**: load audio. **Search** finds takes by scene, take, folder, unit, note or timecode.
+1. **Files / Sync / Playback**: the take list, the Sync view for checking conformed files, or Playback for listening with any track soloed or muted.
+2. **Import Audio, Add Cards, Find Cards, Remove**: load audio, or take it out of Card Pull again. **Search** finds takes by scene, take, folder, unit, note or timecode.
 3. **Sidebar**: browse by **Date** or by **Card & folder**.
 4. **File Filter**: show All, Recorder or Transmitters takes (Date view only). **Select All** and **Clear** sit on the right of this row.
 5. **Take list**: one row per take, ticked rows are selected.
@@ -65,7 +67,7 @@ Use **Find Cards** for cards in a card reader, **Add Cards** for a card or folde
 
 - **Transmitter cards** hold one folder per transmitter unit. Each unit appears as its own card, named after the unit (LAV02, BOOM01).
 - **Mirror cards** (a recorder's second card of Broadcast WAV files) aren't listed as takes. Find Cards sets them as the **Recorder Files** source for Conform instead.
-- **Imported files** appear with a grey **WAV** badge, at their own date and timecode, next to the card takes. Card Pull only lists them: they can't be selected, converted or conformed. Remove them with **Remove Imported Audio** (File menu on the Mac; in the Card & folder view on Windows and Linux).
+- **Imported files** appear with a grey **WAV** badge, at their own date and timecode, next to the card takes. You can select them, play them and remove them; Convert and Conform work from cards, so they skip imported files. Each imported file is also checked for RF dropouts (see [RF dropout check](#rf-dropout-check)).
 
 In the Card & folder view, imported files are grouped under **Imported Audio**, by the folder they came from.
 
@@ -99,6 +101,18 @@ The **Date** view puts every card's takes for a shooting day in one list, sorted
 *Scene 101's takes with LAV02 coverage. 101 / R1 and R2 are re-records, and the WAV rows are imported copies of the same takes.*
 
 **Selecting.** Click a row to tick or untick it. Shift-click ticks every row between it and the last one you clicked. **Select All** ticks everything in the current list, and **Clear** unticks everything. On the Mac, right-click a day, card or folder to select or deselect all of its takes.
+
+**Removing.** **Remove** (top right) takes audio out of Card Pull; nothing on a card or disk is deleted.
+
+- With files ticked, it removes those files from the list. Remove every take of a card and the card goes too.
+- With nothing ticked, in the **Card & folder** view, it removes the card or folder selected in the sidebar (or all the imported audio, when **Imported Audio** is selected).
+- On the Mac, **File ▸ Remove Selected Files** (⌘⌫) does the same, **File ▸ Remove Everything** (⇧⌘⌫) empties Card Pull, and right-clicking a card or folder offers **Remove Card** / **Remove Folder**.
+
+To get a removed card back, use **Find Cards** or **Add Cards** again.
+
+![Imported files in the take list, two of them ticked](images/17-list-imported.png)
+
+*Two imported files ticked, ready for Remove. The ⚠ beside the WAV badge marks a file with RF dropouts; hover it for the tracks.*
 
 ## Converting
 
@@ -186,6 +200,45 @@ The **Sync** view lets you see and hear that a conform lined up: it puts the rec
 
 *After conform, stacked: the TX LAV02 track (red) in the conformed file matches the recorder track (blue) peak for peak.*
 
+## Playback
+
+**Playback** plays a take or WAV file with every track on its own channel strip, so you can solo or mute tracks while it plays. Click **Playback** at the top of the window.
+
+- **The list** on the left shows the takes in the day, card or folder chosen in Files. **Open File…** plays any other WAV, such as a converted or conformed file.
+- **Card takes** are turned into a temporary WAV the first time you play them (a second or two; the status reads *Preparing the take for playback…*). Imported and opened files play straight away.
+- **▶ Play / ❚❚ Pause** and **■ Stop** run the transport; the space bar plays and pauses. Drag the position bar to move; the timecode beside it follows.
+- **S** solos a track and **M** mutes it, instantly, while it plays. Several tracks can be soloed at once; **Reset** clears them all. The meters show each track's level (grey when it isn't heard).
+- Tracks with dropouts list where they are; click a time to jump to a second before it.
+
+Every track is heard in both ears, and the mix level drops a little as more tracks play so the sum doesn't clip.
+
+![Playback with BOOM soloed](images/15-playback.png)
+
+*101 / 1 playing with BOOM soloed. BOOM and DAD show the dropouts the RF dropout check found, with links to each one.*
+
+## RF dropout check
+
+When you import WAV files, Card Pull checks every track of each one for RF dropouts: places where a wireless track's audio stops dead (usually digital silence) for 3 ms or more in the middle of sound. Clipping, the very start and end of the file, and tracks that are silent for much of the file don't count. Dropouts closer together than 50 ms count as one.
+
+While it checks, the Transmitter column says *checking…*. When it finds dropouts:
+
+- a red ⚠ appears beside the file's **WAV** badge (hover for the tracks),
+- the Log lists each file with dropouts, and
+- **⚠ Dropouts in N files** appears in the status bar. Click it for the report.
+
+The report lists, for each file and track, how many dropouts there are, their total length and where they are, and what to do:
+
+| The report says | Because | What to do |
+| --- | --- | --- |
+| **Replace from LAV02** | A loaded transmitter card recorded during this file | **Conform → Replace a Track** with **Matching Track (Automatic)** swaps the track for the transmitter's clean copy |
+| **Import the transmitter card** | No transmitter audio is loaded for this time | Load (Find Cards / Add Cards) the card from that track's transmitter, then Replace a Track |
+
+Click a time in the report to hear the dropout in Playback.
+
+![The RF dropout report](images/16-dropouts.png)
+
+*Dropouts on BOOM and DAD in 101 / 1. LAV02 was recording at the time, so the report says to replace the tracks from it.*
+
 ## Output files and reports
 
 Converted files go into a folder per recorder folder inside your output folder, named after the card's folder and take number, with a sound report beside them.
@@ -253,7 +306,9 @@ Most problems are a card that isn't where Card Pull looks, or a missing transmit
 | “Load a transmitter card to conform.” | Add the transmitter card (Find Cards or Add Cards) |
 | “no transmitter audio at this date and timecode” in ConformReport.csv | The transmitter didn't record during that file, or its user-bits date doesn't match the recorder's |
 | “Load the LAV02 card to compare before conform.” (Sync) | Load that transmitter card. **After conform** works without it |
-| Imported files can't be ticked | That's expected: imported audio is listed only |
+| Convert or Conform skips some ticked files | Imported files are skipped: Convert and Conform work from cards |
+| Playback says *Preparing the take for playback…* for a while | A long take is being turned into a temporary WAV; it plays when ready. Convert and Conform wait until it's done |
+| A dropout is reported where you hear none | Play it in **Playback** (click the time in the report). A deliberate digital mute in the middle of a take also counts |
 | A conformed file sounds wrong | Open it in **Sync** and play **▶ Both**. If it was played while conform was still writing it, play it again once the job finishes |
 | “Couldn’t check for updates” | Card Pull couldn’t reach GitHub: check your internet connection. You can always download the newest build from the **Releases** page |
 

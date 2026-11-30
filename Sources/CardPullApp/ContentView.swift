@@ -250,6 +250,8 @@ struct ContentView: View {
     @AppStorage("groupBy") private var groupBy = "date"
     @AppStorage("inspectorTab") private var inspectorTab = "convert"
     @AppStorage("mainView") private var mainView = "files"
+    @StateObject private var player = PlaybackEngine()
+    @State private var showDrops = false
     private static let allKey = "__all__"
     private static let cardPrefix = "card|"
     private static let datePrefix = "date|"
@@ -272,6 +274,8 @@ struct ContentView: View {
             Rectangle().fill(t.barLine).frame(height: 1)
             if mainView == "sync" {
                 SyncView()
+            } else if mainView == "play" {
+                PlaybackView(player: player, rows: visibleTakes, groupTitle: title)
             } else {
                 HStack(spacing: 0) {
                     sidebar(t).frame(width: 240)
@@ -297,6 +301,14 @@ struct ContentView: View {
         .onChange(of: groupBy) { _ in selectedGroup = nil; fixSelectionGroup() }
         .onAppear { fixSelectionGroup() }
         .sheet(isPresented: $showTracks) { TrackSelectView().environmentObject(model) }
+        .sheet(isPresented: $showDrops) {
+            DropReportView(play: { id, sec in
+                mainView = "play"
+                Task { await player.load(key: id, model: model); player.seek(seconds: max(0, sec - 1)) }
+            })
+            .environmentObject(model)
+            .environment(\.theme, theme)
+        }
     }
 
     // MARK: data
@@ -386,7 +398,7 @@ struct ContentView: View {
         HStack(spacing: 16) {
             Color.clear.frame(width: 62)          // traffic lights
             Text("Card Pull").font(.system(size: 14, weight: .semibold))
-            SegControl(items: [("files", "Files"), ("sync", "Sync")], selection: $mainView).frame(width: 150)
+            SegControl(items: [("files", "Files"), ("sync", "Sync"), ("play", "Playback")], selection: $mainView).frame(width: 240)
             Spacer()
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundColor(t.sub)
@@ -405,10 +417,34 @@ struct ContentView: View {
             Button("Find Cards") { model.findCards() }
                 .buttonStyle(ThemedButtonStyle())
                 .help("Look in /Volumes for Zaxcom recorder and transmitter cards")
+            Button("Remove") { removeTarget?.run() }
+                .buttonStyle(ThemedButtonStyle())
+                .disabled(model.isBusy || removeTarget == nil)
+                .help((removeTarget?.label ?? "Select files, or a card in the sidebar, to take them out of Card Pull.") + " Nothing on disk is deleted.")
         }
         .padding(.leading, 16).padding(.trailing, 16)
         .frame(height: 52)
         .background(t.bar)
+    }
+
+    /// What Remove acts on: the selected files, or else the card / folder picked in the sidebar.
+    private var removeTarget: (label: String, run: () -> Void)? {
+        let m = model
+        if !m.selection.isEmpty {
+            let n = m.selection.count
+            return ("Remove the \(n) selected file\(n == 1 ? "" : "s") from Card Pull.", { m.removeSelected() })
+        }
+        guard groupBy != "date", let key = selectedGroup else { return nil }
+        if key == Self.cardPrefix + CardModel.importedCardID.uuidString, !m.importedRows.isEmpty {
+            return ("Remove the imported audio from Card Pull.", { m.removeImportedAudio() })
+        }
+        if let card = m.cards.first(where: { Self.cardPrefix + $0.id.uuidString == key }) {
+            return ("Remove \(card.displayName) from Card Pull.", { m.removeCard(card) })
+        }
+        if let f = m.folders.first(where: { $0.id == key }) {
+            return ("Remove folder \(f.name) from Card Pull.", { m.removeTakes(Set(f.takeIDs)) })
+        }
+        return nil
     }
 
     // MARK: sidebar
@@ -519,6 +555,8 @@ struct ContentView: View {
             .contextMenu {
                 Button("Select All Takes on This Card") { model.select(ids) }
                 Button("Deselect Takes on This Card") { model.deselect(ids) }
+                Divider()
+                Button("Remove Card") { model.removeCard(card) }.disabled(model.isBusy)
             }
             if open {
                 ForEach(model.folders.filter { $0.cardID == card.id }) { f in
@@ -533,6 +571,8 @@ struct ContentView: View {
                     .contextMenu {
                         Button("Select All Takes in \(f.name)") { model.select(f.takeIDs) }
                         Button("Deselect Takes in \(f.name)") { model.deselect(f.takeIDs) }
+                        Divider()
+                        Button("Remove Folder") { model.removeTakes(Set(f.takeIDs)) }.disabled(model.isBusy)
                     }
                 }
             }
@@ -673,17 +713,18 @@ struct ContentView: View {
     private func row(_ t: Theme, _ r: TakeRow, rows: [TakeRow]) -> some View {
         let on = model.selection.contains(r.id)
         return HStack(spacing: 0) {
-            Group {
-                if r.isImported {
-                    Color.clear
-                } else {
-                    Toggle("", isOn: Binding(get: { model.selection.contains(r.id) },
-                                             set: { v in if v { model.selection.insert(r.id) } else { model.selection.remove(r.id) }; anchorID = r.id }))
-                        .toggleStyle(.checkbox).labelsHidden()
+            Toggle("", isOn: Binding(get: { model.selection.contains(r.id) },
+                                     set: { v in if v { model.selection.insert(r.id) } else { model.selection.remove(r.id) }; anchorID = r.id }))
+                .toggleStyle(.checkbox).labelsHidden()
+                .frame(width: Col.check, alignment: .leading)
+            HStack(spacing: 4) {
+                Badge(isTX: r.isTX, imported: r.isImported)
+                if r.isImported, let d = model.drops[r.filePath], !d.isEmpty {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundColor(.red)
+                        .help("RF dropouts on " + d.map { r.trackLabel($0.track) }.joined(separator: ", "))
                 }
             }
-            .frame(width: Col.check, alignment: .leading)
-            Badge(isTX: r.isTX, imported: r.isImported).frame(width: Col.source, alignment: .leading)
+            .frame(width: Col.source, alignment: .leading)
             Text(r.timecode).font(.system(size: 12, design: .monospaced)).frame(width: Col.tc, alignment: .leading)
             Text(r.endTimecode).font(.system(size: 12, design: .monospaced)).foregroundColor(t.sub)
                 .frame(width: Col.tc, alignment: .leading)
@@ -692,10 +733,11 @@ struct ContentView: View {
             Text(r.takeColumn).fontWeight(.semibold).foregroundColor(t.text).lineLimit(1)
                 .frame(width: Col.take, alignment: .leading)
             Text("\(r.tracks) track\(r.tracks == 1 ? "" : "s")").foregroundColor(t.sub).frame(width: Col.tracks, alignment: .leading)
-            Group {
+            HStack(spacing: 4) {
                 if r.isTX { Text("") }
                 else if r.coverage.isEmpty { Text("no transmitter").foregroundColor(t.sub) }
                 else { Text(r.coverage).foregroundColor(t.text) }
+                if r.isImported && model.dropChecking.contains(r.filePath) { Text("· checking…").foregroundColor(t.sub) }
             }
             .font(.system(size: 12)).lineLimit(1).frame(width: Col.tx, alignment: .leading)
             Text(r.duration).monospacedDigit().frame(width: Col.len, alignment: .trailing)
@@ -713,7 +755,6 @@ struct ContentView: View {
 
     /// Click toggles a take; shift-click selects the range from the last click.
     private func click(_ r: TakeRow, rows: [TakeRow]) {
-        if r.isImported { return }          // imported audio is listed only
         if NSEvent.modifierFlags.contains(.shift), let a = anchorID,
            let i = rows.firstIndex(where: { $0.id == a }), let j = rows.firstIndex(where: { $0.id == r.id }) {
             model.select(rows[min(i, j)...max(i, j)].map(\.id))
@@ -742,6 +783,10 @@ struct ContentView: View {
                     Text(model.progressText).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
                 }
                 Button("Stop") { model.stop() }.buttonStyle(.plain).foregroundColor(t.accent)
+            }
+            if !model.dropRows.isEmpty {
+                let n = model.dropRows.count
+                Button("⚠ Dropouts in \(n) file\(n == 1 ? "" : "s")") { showDrops = true }.buttonStyle(.plain).foregroundColor(.red)
             }
             Button("Log") { showLog.toggle() }.buttonStyle(.plain).foregroundColor(t.sub)
                 .popover(isPresented: $showLog, arrowEdge: .top) {
@@ -790,7 +835,7 @@ struct InspectorView: View {
                 Button(convertButtonTitle) { model.convertSelected() }
                     .buttonStyle(ThemedButtonStyle(prominent: true, height: 40, fullWidth: true))
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(model.isConverting || model.selection.isEmpty || model.outputFolder == nil)
+                    .disabled(model.isConverting || model.selectedCardTakeCount == 0 || model.outputFolder == nil)
             }
         }
         .padding(16)
@@ -820,7 +865,7 @@ struct InspectorView: View {
     }
 
     private var convertButtonTitle: String {
-        let n = model.selection.count
+        let n = model.selectedCardTakeCount
         return n == 0 ? "Convert" : "Convert \(n) Take\(n == 1 ? "" : "s")"
     }
 
@@ -829,7 +874,7 @@ struct InspectorView: View {
         if model.conformMode == .merge { return selectedDayCode == nil ? "Merge Transmitters" : "Merge This Day" }
         if model.conformRecorderFolder != nil { return "Conform Folder" }
         if model.conformReport != nil { return "Conform Sound Report" }
-        let n = model.takes.filter { model.selection.contains($0.id) && !$0.isTX }.count
+        let n = model.takes.filter { model.selection.contains($0.id) && !$0.isTX && !$0.isImported }.count
         return n == 0 ? "Conform" : "Conform \(n) File\(n == 1 ? "" : "s")"
     }
 }
@@ -1015,7 +1060,7 @@ struct ConformPanel: View {
 
     /// Recorder track names from the selected recorder takes (or all of them).
     private var recorderTrackNames: [String] {
-        let rec = model.takes.filter { !$0.isTX }
+        let rec = model.takes.filter { !$0.isTX && !$0.isImported }
         let sel = rec.filter { model.selection.contains($0.id) }
         var out: [String] = []
         for r in (sel.isEmpty ? rec : sel) {

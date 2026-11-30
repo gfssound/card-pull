@@ -5,8 +5,9 @@
 An app for Mac, Windows and Linux, plus a command-line tool, that converts recordings on Zaxcom **Deva / Nova / Maxx-style**
 recorder media (`ZFILES/ZDIR.ZZZ` + `ZBLK####.ZAX`) and Zaxcom **wireless-transmitter (TRX / ZFR) cards** (`<unit>/ZDIR.ZZZ`)
 into Broadcast WAV files, with the same layout and metadata that ZaxConvert produces. It also conforms transmitter
-audio to the recorder's files, removing the wireless latency, and shows the result in a Sync view. Cards are only
-ever read. It's an independent reimplementation: it contains no code, artwork, or names from the original app.
+audio to the recorder's files, removing the wireless latency, and shows the result in a Sync view. A Playback tab
+plays any take or WAV with each track soloable and mutable, and imported recorder files are checked for RF dropouts.
+Cards are only ever read. It's an independent reimplementation: it contains no code, artwork, or names from the original app.
 
 **[User Manual](docs/manual/README.md)**: how to load cards, convert, conform and check sync, with photos.
 
@@ -85,7 +86,9 @@ downloads.
 
 1. **Add Cards** (pick the card root, its `ZFILES` folder, or `ZDIR.ZZZ`), or **Find Cards** to scan `/Volumes`.
    **Import Audio** lists WAV / BWF files from outside a card (or folders of them) with your takes, by date and
-   timecode from their metadata, marked **WAV**; they're listed only, not converted or conformed.
+   timecode from their metadata, marked **WAV**. They can be selected, played and removed, and are checked for RF
+   dropouts; Convert and Conform work from cards, so they skip them. **Remove** takes the selected files (or the card
+   picked in the Card & folder view) out of Card Pull; nothing on disk is deleted.
    Recorder and transmitter cards can be loaded together.
 2. The sidebar groups takes **by date** (from user bits, or a `MMDDYY…` folder name; months collapse, the newest
    starts open) or **by card & folder** (cards start collapsed).
@@ -104,6 +107,16 @@ it is, a few folders deep; nothing is written to it), or an existing **sound rep
 `<output>/<folder>_Conformed/` with a `ConformReport.csv`; **Merge transmitters** writes to `<output>/Merged_<MMDDYY>/`
 for the selected day. Files without user bits take their date from a `MMDDYY` folder in their path. **Find Cards** also spots a
 recorder's mirror card (a volume of Zaxcom Broadcast WAV files) and sets it as the recorder files for Conform.
+
+**Playback tab:** plays the takes shown in Files (card takes are turned into a temporary WAV first) or any WAV you
+open, with a strip per track: **S** solo, **M** mute (instant, while playing; several tracks can be soloed), a level
+meter, and links to any dropouts. Space plays and pauses.
+
+**RF dropout check:** each imported WAV is scanned per track for places where the audio stops dead (the same sample
+value, usually digital silence, for 3 ms or more) in the middle of sound; clipping, file edges and mostly-silent tracks
+are ignored. Files with dropouts get a ⚠, and **⚠ Dropouts in N files** in the status bar opens a report that says, per
+track, whether to **replace** it from a loaded transmitter card that covers the time (Conform → Replace a Track) or to
+**import** the transmitter card first. `cp_dropouts_scan` in the core does the work.
 
 **Sync tab:** switch **Files / Sync** at the top. It lists the files conformed this session (or open any
 `ConformReport.csv`) with their latency. For each one it shows the recorder track against the transmitter take, at

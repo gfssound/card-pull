@@ -8,6 +8,7 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <unistd.h>
 #include "desktop.h"
 #include "cardpull.h"
 
@@ -42,9 +43,19 @@ static char     g_reports[256][1024];
 static int      g_nreports;
 
 /* audio imported from outside a card (listed only) */
-typedef struct { char path[1024]; cp_wav_info w; uint64_t bytes; } imported_t;
+typedef struct {
+    char path[1024]; cp_wav_info w; uint64_t bytes;
+    int drop_state;                 /* RF dropout check: 0 queued, 1 checking, 2 done, -1 couldn't */
+    cp_dropout_report drop;
+} imported_t;
 static imported_t *g_imp;
 static int      g_nimp, g_capimp;
+static int      g_drop_running;     /* the dropout-check thread is working through the queue */
+
+/* playback: a card take converted to a temporary WAV, and the file being played */
+static struct { char id[48]; char path[1100]; int state; char err[256]; } g_prep;   /* state 1 working, 2 ready, -1 failed */
+static cp_wav_reader *g_play; static char g_play_path[1100];
+static char     g_play_dir[1100];
 
 /* last sync excerpt */
 static cp_sync_view g_sv;
@@ -138,6 +149,7 @@ static int import_one(const char *path) {
         g_imp = p; g_capimp = c;
     }
     imported_t *m = &g_imp[g_nimp++];
+    memset(m, 0, sizeof *m);
     snprintf(m->path, sizeof m->path, "%s", path); m->w = w;
     struct stat st; m->bytes = stat(path, &st) == 0 ? (uint64_t)st.st_size : 0;
     return 1;
@@ -276,10 +288,203 @@ static void takes_json(buf *b) {
         char ub[16] = ""; if (w->has_ub) snprintf(ub, sizeof ub, "%08X", w->userbits); js_kstr(b, "ub", ub);
         js_knum(b, "startSec", w->rate ? (double)w->tref / w->rate : 0);
         js_kbool(b, "imported", 1); js_kstr(b, "file", g_imp[i].path); js_kstr(b, "date", w->date);
+        const imported_t *m = &g_imp[i];
+        js_kstr(b, "dropState", m->drop_state == 2 ? "done" : m->drop_state < 0 ? "failed" : "checking");
+        js_key(b, "drops"); js_open(b, '[');
+        int unchecked = 0;
+        if (m->drop_state == 2)
+            for (int c = 0; c < m->drop.channels; c++) {
+                const cp_dropout_track *t = &m->drop.track[c];
+                if (!t->checked) { unchecked++; continue; }
+                if (!t->count) continue;
+                js_comma(b); js_open(b, '{');
+                js_kint(b, "track", c + 1); js_kint(b, "count", t->count); js_knum(b, "seconds", t->seconds);
+                js_key(b, "at"); js_open(b, '[');
+                for (int k = 0; k < t->count && k < CP_DROPOUT_EVENTS; k++) {
+                    js_comma(b); buf_fmt(b, "[%.4f,%.2f]", (double)t->ev[k].start / m->drop.rate, t->ev[k].frames * 1000.0 / m->drop.rate);
+                }
+                js_close(b, ']'); js_close(b, '}');
+            }
+        js_close(b, ']');
+        js_kint(b, "unchecked", unchecked);
         js_close(b, '}');
     }
     js_close(b, ']');
     js_close(b, '}');
+}
+
+/* ======================================================= RF dropout check */
+
+static void *drop_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        char path[1024] = ""; int found = 0;
+        mutex_lock(g_lock);
+        for (int i = 0; i < g_nimp; i++) if (g_imp[i].drop_state == 0) {
+            g_imp[i].drop_state = 1; snprintf(path, sizeof path, "%s", g_imp[i].path); found = 1; break;
+        }
+        if (!found) g_drop_running = 0;
+        mutex_unlock(g_lock);
+        if (!found) return NULL;
+        cp_dropout_report *rep = calloc(1, sizeof *rep);
+        char err[256] = "";
+        int rc = rep ? cp_dropouts_scan(path, 0, rep, NULL, NULL, err, sizeof err) : -1;
+        int tracks = 0, total = 0;
+        mutex_lock(g_lock);
+        for (int i = 0; i < g_nimp; i++) if (!strcmp(g_imp[i].path, path)) {    /* it may have been removed meanwhile */
+            if (rc == 0) { g_imp[i].drop = *rep; g_imp[i].drop_state = 2; }
+            else g_imp[i].drop_state = -1;
+            break;
+        }
+        g_cards_version++;
+        mutex_unlock(g_lock);
+        if (rc == 0) for (int c = 0; c < rep->channels; c++) if (rep->track[c].count) { tracks++; total += rep->track[c].count; }
+        const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
+        if (rc) app_log("Dropout check: couldn't read %s (%s)", name, err);
+        else if (tracks) app_log("Dropout check: %s has %d dropout%s on %d track%s", name, total, total == 1 ? "" : "s", tracks, tracks == 1 ? "" : "s");
+        free(rep);
+    }
+}
+
+static void drop_check_start(void) {
+    mutex_lock(g_lock);
+    int start = !g_drop_running;
+    if (start) g_drop_running = 1;
+    mutex_unlock(g_lock);
+    if (start && thread_start(drop_worker, NULL)) { mutex_lock(g_lock); g_drop_running = 0; mutex_unlock(g_lock); }
+}
+
+/* ======================================================= playback */
+
+/* Deletes the temporary playback folder's contents (only ever inside g_play_dir). */
+static void rm_tree(const char *dir, int depth) {
+    if (depth > 3) return;
+    DIR *d = opendir(dir); if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char p[1400]; snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        if (dir_exists(p)) { rm_tree(p, depth + 1); rmdir(p); } else remove(p);
+    }
+    closedir(d);
+}
+
+typedef struct { int card, index; char dir[1200]; } prep_arg;
+
+static void *prep_worker(void *arg) {
+    prep_arg *a = arg;
+    char err[256] = ""; int rc = -1;
+    mutex_lock(g_lock);
+    card_t *k = card_by_id(a->card);
+    const cp_take *t = k ? cp_card_take(k->c, a->index) : NULL;
+    cp_card *c = k ? k->c : NULL;
+    mutex_unlock(g_lock);
+    if (t) {
+        cp_options o; cp_options_default(&o);
+        o.out_dir = a->dir; o.layout = CP_POLY; o.rf64 = 1; o.bits = 24;
+        rc = cp_convert_take(c, t, &o, NULL, NULL, err, sizeof err);
+    } else snprintf(err, sizeof err, "That take is no longer loaded.");
+    char found[1400] = "";
+    if (rc > 0) {                         /* the take's WAV, wherever the naming put it */
+        DIR *d = opendir(a->dir); struct dirent *e;
+        while (d && (e = readdir(d))) {
+            char p[1400]; snprintf(p, sizeof p, "%s/%s", a->dir, e->d_name);
+            size_t l = strlen(e->d_name);
+            if (l > 4 && !strcasecmp(e->d_name + l - 4, ".wav")) { snprintf(found, sizeof found, "%s", p); break; }
+            if (e->d_name[0] != '.' && dir_exists(p)) {
+                DIR *d2 = opendir(p); struct dirent *f;
+                while (d2 && (f = readdir(d2))) { size_t m = strlen(f->d_name); if (m > 4 && !strcasecmp(f->d_name + m - 4, ".wav")) { snprintf(found, sizeof found, "%s/%s", p, f->d_name); break; } }
+                if (d2) closedir(d2);
+                if (found[0]) break;
+            }
+        }
+        if (d) closedir(d);
+    }
+    mutex_lock(g_lock);
+    if (found[0]) { snprintf(g_prep.path, sizeof g_prep.path, "%s", found); g_prep.state = 2; }
+    else { g_prep.state = -1; snprintf(g_prep.err, sizeof g_prep.err, "%s", err[0] ? err : "Couldn't prepare that take for playback."); }
+    mutex_unlock(g_lock);
+    free(a);
+    return NULL;
+}
+
+static void play_info_json(buf *b, const char *path, const cp_wav_info *w) {
+    js_open(b, '{');
+    js_kstr(b, "path", path);
+    js_kint(b, "rate", w->rate); js_kint(b, "channels", w->channels); js_knum(b, "frames", (double)w->frames);
+    int fps = w->fps_index < 0 ? 0 : w->fps_index;
+    char tc[32]; tc_string(tc, w->tc_samples, w->rate, fps);
+    js_kstr(b, "tc", tc); js_kint(b, "fps", w->fps_index); js_knum(b, "tcSamples", (double)w->tc_samples);
+    js_kstr(b, "scene", w->scene); js_kstr(b, "take", w->take);
+    js_key(b, "names"); js_open(b, '[');
+    for (int c = 0; c < w->channels && c < CP_MAX_TRACKS; c++) { js_comma(b); js_str(b, w->names[c]); }
+    js_close(b, ']');
+    js_close(b, '}');
+}
+
+/* POST play/open {path}: a WAV's details. POST play/prepare {take}: start (or check) turning a card take into a WAV. */
+static void api_play(const char *what, request *r, response *s) {
+    if (!strcmp(what, "open")) {
+        const char *p = req_param(r, "path");
+        cp_wav_info w; char err[256];
+        if (!p || cp_wav_info_read(p, &w, err, sizeof err)) { resp_error(s, 400, p ? err : "no file"); return; }
+        buf b = {0}; play_info_json(&b, p, &w); resp_json(s, &b); return;
+    }
+    if (!strcmp(what, "prepare")) {
+        const char *id = req_param(r, "take");
+        int card = 0, index = -1;
+        if (!id || sscanf(id, "%d:%d", &card, &index) != 2 || card <= 0) { resp_error(s, 400, "bad take"); return; }
+        mutex_lock(g_lock);
+        int busy = g_job.running, same = !strcmp(g_prep.id, id), state = g_prep.state;
+        char path[1100], err[256]; snprintf(path, sizeof path, "%s", g_prep.path); snprintf(err, sizeof err, "%s", g_prep.err);
+        mutex_unlock(g_lock);
+        buf b = {0}; js_open(&b, '{');
+        if (same && state == 2) {
+            cp_wav_info w; char e2[256];
+            if (cp_wav_info_read(path, &w, e2, sizeof e2) == 0) { js_kstr(&b, "state", "ready"); js_key(&b, "info"); play_info_json(&b, path, &w); }
+            else { js_kstr(&b, "state", "failed"); js_kstr(&b, "error", e2); }
+        } else if (same && state == 1) js_kstr(&b, "state", "working");
+        else if (same && state == -1) { js_kstr(&b, "state", "failed"); js_kstr(&b, "error", err); mutex_lock(g_lock); g_prep.id[0] = 0; mutex_unlock(g_lock); }
+        else if (state == 1) js_kstr(&b, "state", "busy");
+        else if (busy) { js_kstr(&b, "state", "failed"); js_kstr(&b, "error", "Wait for the current job to finish, then play this take."); }
+        else {
+            prep_arg *a = calloc(1, sizeof *a);
+            if (a) {
+                a->card = card; a->index = index;
+                snprintf(a->dir, sizeof a->dir, "%s/take-%d-%d", g_play_dir, card, index);
+                mutex_lock(g_lock);
+                snprintf(g_prep.id, sizeof g_prep.id, "%s", id); g_prep.state = 1; g_prep.path[0] = g_prep.err[0] = 0;
+                mutex_unlock(g_lock);
+                if (thread_start(prep_worker, a)) { free(a); mutex_lock(g_lock); g_prep.state = -1; snprintf(g_prep.err, sizeof g_prep.err, "Couldn't start."); mutex_unlock(g_lock); }
+            }
+            js_kstr(&b, "state", "working");
+        }
+        js_close(&b, '}'); resp_json(s, &b); return;
+    }
+    if (!strcmp(what, "pcm")) {               /* frames [start, start+n) interleaved float32 */
+        const char *p = req_param(r, "path");
+        double start = req_num(r, "start", 0), n = req_num(r, "n", 0);
+        if (!p || n <= 0 || start < 0) { resp_error(s, 400, "bad request"); return; }
+        if (!g_play || strcmp(g_play_path, p)) {
+            cp_wav_reader_close(g_play); g_play = NULL;
+            char err[256]; g_play = cp_wav_reader_open(p, NULL, err, sizeof err);
+            if (!g_play) { resp_error(s, 404, err); return; }
+            snprintf(g_play_path, sizeof g_play_path, "%s", p);
+        }
+        cp_wav_info w; char err[256];
+        if (cp_wav_info_read(p, &w, err, sizeof err)) { resp_error(s, 404, err); return; }
+        size_t frames = (size_t)n; if (frames > (size_t)w.rate * 10) frames = (size_t)w.rate * 10;
+        float *out = malloc(frames * (size_t)w.channels * sizeof(float));
+        if (!out) { resp_error(s, 500, "out of memory"); return; }
+        long got = cp_wav_reader_read(g_play, (uint64_t)start, frames, out);
+        if (got < 0) { free(out); resp_error(s, 500, "read error"); return; }
+        buf_free(&s->body);
+        buf_add(&s->body, out, frames * (size_t)w.channels * sizeof(float));
+        free(out);
+        s->status = 200; s->type = "application/octet-stream";
+        return;
+    }
+    resp_error(s, 404, "unknown request");
 }
 
 /* ================================================================= jobs */
@@ -539,6 +744,7 @@ static void api_status(request *r, response *s) {
     js_kstr(&b, "label", g_job.label);
     js_close(&b, '}');
     js_kint(&b, "cardsVersion", g_cards_version);
+    { int q = 0; for (int i = 0; i < g_nimp; i++) if (g_imp[i].drop_state == 0 || g_imp[i].drop_state == 1) q++; js_kint(&b, "dropChecking", q); }
     long first = g_log_seq - LOG_MAX + 1; if (first < 1) first = 1;
     if (since + 1 > first) first = since + 1;
     js_kint(&b, "logSeq", g_log_seq);
@@ -707,6 +913,8 @@ static void handler(request *r, response *s) {
     }
     if (!strcmp(path, "cards/remove")) {
         if (busy) { resp_error(s, 409, "Wait for the current job to finish."); return; }
+        mutex_lock(g_lock); int preparing = g_prep.state == 1; mutex_unlock(g_lock);
+        if (preparing) { resp_error(s, 409, "Wait until the take for Playback is ready."); return; }
         remove_card(req_int(r, "id", -1));
         buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
     }
@@ -719,7 +927,20 @@ static void handler(request *r, response *s) {
         mutex_unlock(g_lock);
         if (!added && !failed) app_log("No new WAV files to import");
         else app_log("Imported %d WAV file%s%s", added, added == 1 ? "" : "s", failed ? " (some couldn't be read)" : "");
+        if (added) { app_log("Checking the imported files for RF dropouts…"); drop_check_start(); }
         buf b = {0}; js_open(&b, '{'); js_kint(&b, "added", added); js_kint(&b, "failed", failed); js_close(&b, '}'); resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "import/remove")) {            /* take some imported files out of the list (files untouched) */
+        const char *vals[1024]; int n = req_params(r, "path", vals, 1024), removed = 0;
+        mutex_lock(g_lock);
+        for (int k = 0; k < n; k++)
+            for (int i = 0; i < g_nimp; i++) if (!strcmp(g_imp[i].path, vals[k])) {
+                memmove(&g_imp[i], &g_imp[i + 1], sizeof g_imp[0] * (size_t)(g_nimp - i - 1));
+                g_nimp--; removed++; break;
+            }
+        if (removed) g_cards_version++;
+        mutex_unlock(g_lock);
+        buf b = {0}; js_open(&b, '{'); js_kint(&b, "removed", removed); js_close(&b, '}'); resp_json(s, &b); return;
     }
     if (!strcmp(path, "import/clear")) {
         mutex_lock(g_lock); g_nimp = 0; g_cards_version++; mutex_unlock(g_lock);
@@ -730,6 +951,7 @@ static void handler(request *r, response *s) {
         buf b = {0}; find_cards(&b); resp_json(s, &b); return;
     }
     if (!strcmp(path, "convert") || !strcmp(path, "conform")) {
+        { mutex_lock(g_lock); int prep = g_prep.state == 1; mutex_unlock(g_lock); if (prep) { resp_error(s, 409, "Wait a moment: a take is being prepared for Playback."); return; } }
         if (busy) { resp_error(s, 409, "Card Pull is already working."); return; }
         int conform = !strcmp(path, "conform");
         job_t *j = calloc(1, sizeof *j);
@@ -794,6 +1016,7 @@ static void handler(request *r, response *s) {
     }
     if (!strcmp(path, "sync/load")) { api_sync_load(r, s); return; }
     if (!strcmp(path, "sync/pcm")) { api_sync_pcm(r, s); return; }
+    if (!strncmp(path, "play/", 5)) { api_play(path + 5, r, s); return; }
     if (!strcmp(path, "update/download")) {
         /* Only ever opens this app's own download on GitHub: nothing from the request goes into the URL. */
 #ifdef _WIN32
@@ -825,6 +1048,8 @@ static int idle(void) {
 int main(int argc, char **argv) {
     g_lock = mutex_new();
     config_dir(g_cfg, sizeof g_cfg);
+    snprintf(g_play_dir, sizeof g_play_dir, "%s/playback", g_cfg);
+    rm_tree(g_play_dir, 0);                  /* takes converted for Playback last time */
     random_token(g_token, sizeof g_token);
     if (server_start(&g_port)) { fprintf(stderr, "Card Pull couldn't start its window server.\n"); return 1; }
     g_last_request = now_ms();
@@ -844,6 +1069,8 @@ int main(int argc, char **argv) {
     if (no_window) { printf("%s\n", url); fflush(stdout); }
     else open_app_window(url);
     server_loop(handler, idle);
+    cp_wav_reader_close(g_play);
+    rm_tree(g_play_dir, 0);
     remove_card(0);
     return 0;
 }

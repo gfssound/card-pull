@@ -351,6 +351,7 @@ final class CardModel: ObservableObject {
         }
         urls.forEach { scan($0, depth: 0) }
         var added = 0, failed = 0
+        var newPaths: [String] = []
         var rows = importedRows
         for u in files {
             let id = Self.importedPrefix + u.path
@@ -360,16 +361,118 @@ final class CardModel: ObservableObject {
             guard cp_wav_info_read(u.path, &info, &err, 256) == 0 else { failed += 1; continue }
             rows.append(Self.importedRow(u, info, index: rows.count))
             added += 1
+            newPaths.append(u.path)
         }
         importedRows = rows
         append(added == 0 && failed == 0 ? "No new WAV files to import"
                : "Imported \(added) WAV file\(added == 1 ? "" : "s")" + (failed > 0 ? " (\(failed) couldn't be read)" : ""))
         rebuildTakes()
+        checkDropouts(newPaths)
     }
+
+    // MARK: RF dropout check
+
+    /// Dropouts found per imported file (by path), once it has been checked.
+    @Published private(set) var drops: [String: [DropTrack]] = [:]
+    @Published private(set) var dropChecking = Set<String>()
+
+    /// Imported files with dropouts, in list order.
+    var dropRows: [TakeRow] { takes.filter { $0.isImported && !(drops[$0.filePath] ?? []).isEmpty } }
+
+    /// Scans imported files for RF dropouts in the background (see cp_dropouts_scan).
+    func checkDropouts(_ paths: [String]) {
+        let todo = paths.filter { drops[$0] == nil && !dropChecking.contains($0) }
+        guard !todo.isEmpty else { return }
+        dropChecking.formUnion(todo)
+        append("Checking the imported files for RF dropouts…")
+        Task.detached(priority: .utility) { [weak self] in
+            for path in todo {
+                let found = Self.scanDropouts(path)
+                await MainActor.run {
+                    guard let self = self else { return }
+                    self.dropChecking.remove(path)
+                    let name = URL(fileURLWithPath: path).lastPathComponent
+                    if let tracks = found {
+                        self.drops[path] = tracks
+                        let n = tracks.reduce(0) { $0 + $1.count }
+                        if n > 0 { self.append("Dropout check: \(name) has \(n) dropout\(n == 1 ? "" : "s") on \(tracks.count) track\(tracks.count == 1 ? "" : "s")") }
+                    } else {
+                        self.append("Dropout check: couldn't read \(name)")
+                    }
+                }
+            }
+        }
+    }
+
+    nonisolated static func scanDropouts(_ path: String) -> [DropTrack]? {
+        var rep = cp_dropout_report()
+        var err = [CChar](repeating: 0, count: 256)
+        guard cp_dropouts_scan(path, 0, &rep, nil, nil, &err, 256) == 0 else { return nil }
+        let rate = Double(max(rep.rate, 1))
+        let nch = Int(rep.channels)
+        var out: [DropTrack] = []
+        withUnsafeBytes(of: &rep.track) { raw in
+            let tracks = raw.bindMemory(to: cp_dropout_track.self)
+            for c in 0..<min(nch, tracks.count) {
+                var t = tracks[c]
+                guard t.checked != 0, t.count > 0 else { continue }
+                var at: [Double] = []
+                withUnsafeBytes(of: &t.ev) { er in
+                    let evs = er.bindMemory(to: cp_dropout.self)
+                    for k in 0..<min(Int(t.count), evs.count) { at.append(Double(evs[k].start) / rate) }
+                }
+                out.append(DropTrack(track: c + 1, count: Int(t.count), seconds: t.seconds, at: at))
+            }
+        }
+        return out
+    }
+
+    // MARK: playback
+
+    @Published var isPreparingPlayback = false
+    private var playbackCache: [TakeRow.ID: String] = [:]
+    nonisolated static let playbackDir = FileManager.default.temporaryDirectory.appendingPathComponent("CardPullPlayback", isDirectory: true)
+
+    /// A card take as a WAV file for Playback: converted once into a temporary folder.
+    func playbackFile(for row: TakeRow) async -> Result<String, PlaybackError> {
+        if row.isImported { return .success(row.filePath) }
+        if let p = playbackCache[row.id], FileManager.default.fileExists(atPath: p) { return .success(p) }
+        guard !isConverting && !isConforming else { return .failure(PlaybackError("Wait for the current job to finish, then play this take.")) }
+        guard !isPreparingPlayback else { return .failure(PlaybackError("Another take is being prepared. Try again in a moment.")) }
+        guard let card = cards.first(where: { $0.id == row.cardID }) else { return .failure(PlaybackError("That take is no longer loaded.")) }
+        let dir = Self.playbackDir.appendingPathComponent("\(row.cardID.uuidString)-\(row.index)", isDirectory: true)
+        isPreparingPlayback = true
+        defer { isPreparingPlayback = false }
+        let index = row.index
+        let result: Result<String, PlaybackError> = await Task.detached(priority: .userInitiated) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            guard let t = cp_card_take(card.handle, index) else { return .failure(PlaybackError("That take is no longer loaded.")) }
+            var o = cp_options()
+            cp_options_default(&o)
+            o.layout = CP_POLY; o.rf64 = 1; o.bits = 24
+            var err = [CChar](repeating: 0, count: 512)
+            let r: Int32 = dir.path.withCString { d in
+                o.out_dir = d
+                return withUnsafePointer(to: &o) { cp_convert_take(card.handle, t, $0, nil, nil, &err, 512) }
+            }
+            guard r > 0 else { return .failure(PlaybackError(r < 0 ? String(cString: err) : "Nothing to play in that take.")) }
+            let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)
+            while let u = e?.nextObject() as? URL {
+                if u.pathExtension.lowercased() == "wav" { return .success(u.path) }
+            }
+            return .failure(PlaybackError("Couldn't prepare that take for playback."))
+        }.value
+        if case .success(let p) = result { playbackCache[row.id] = p }
+        return result
+    }
+
+    nonisolated static func clearPlaybackFiles() { try? FileManager.default.removeItem(at: playbackDir) }
 
     func removeImportedAudio() {
         selection = selection.filter { !$0.hasPrefix(Self.importedPrefix) }
+        let n = importedRows.count
         importedRows.removeAll()
+        if n > 0 { append("Removed \(n) imported file\(n == 1 ? "" : "s")") }
         rebuildTakes()
     }
 
@@ -427,8 +530,72 @@ final class CardModel: ObservableObject {
         if p.runModal() == .OK, let u = p.url { outputFolder = u }
     }
 
+    /// A convert or conform is reading the cards right now.
+    var isBusy: Bool { isConverting || isConforming || isPreparingPlayback }
+
+    /// Takes a card out of Card Pull (nothing on the card is touched).
+    func removeCard(_ card: LoadedCard) {
+        guard !isBusy else { append("Wait for the current job to finish before removing cards."); return }
+        let prefix = card.id.uuidString + "-"
+        selection = selection.filter { !$0.hasPrefix(prefix) }
+        hiddenTakes = hiddenTakes.filter { !$0.hasPrefix(prefix) }
+        cards.removeAll { $0 === card }
+        append("Removed \(card.displayName)")
+        rebuildTakes()
+    }
+
+    /// Card takes removed from the list by Remove (the card itself stays loaded).
+    private var hiddenTakes = Set<TakeRow.ID>()
+
+    /// Remove: takes the selected files out of Card Pull. Imported files are dropped;
+    /// card takes are hidden, and a card with no takes left is removed. Nothing on disk is touched.
+    func removeSelected() { removeTakes(selection) }
+
+    func removeTakes(_ ids: Set<TakeRow.ID>) {
+        guard !isBusy else { append("Wait for the current job to finish before removing files."); return }
+        guard !ids.isEmpty else { return }
+        importedRows.removeAll { ids.contains($0.id) }
+        hiddenTakes.formUnion(ids.filter { !$0.hasPrefix(Self.importedPrefix) })
+        var emptied: [LoadedCard] = []
+        for card in cards {
+            let n = Int(cp_card_take_count(card.handle))
+            let prefix = card.id.uuidString + "-"
+            if n > 0 && hiddenTakes.filter({ $0.hasPrefix(prefix) }).count >= n { emptied.append(card) }
+        }
+        for card in emptied {
+            let prefix = card.id.uuidString + "-"
+            hiddenTakes = hiddenTakes.filter { !$0.hasPrefix(prefix) }
+            cards.removeAll { $0 === card }
+            append("Removed \(card.displayName)")
+        }
+        selection.subtract(ids)
+        append("Removed \(ids.count) file\(ids.count == 1 ? "" : "s") from the list")
+        rebuildTakes()
+    }
+
     func removeAllCards() {
-        cards.removeAll(); takes.removeAll(); selection.removeAll(); folders.removeAll()
+        guard !isBusy else { append("Wait for the current job to finish before removing cards."); return }
+        selection = selection.filter { $0.hasPrefix(Self.importedPrefix) }
+        cards.removeAll()
+        hiddenTakes.removeAll()
+        rebuildTakes()
+    }
+
+    /// Removes every card, imported file, the mirror card / sound report chosen for Conform,
+    /// and the Sync list, so Card Pull is back to empty. Files on disk are not touched.
+    func removeEverything() {
+        guard !isBusy else { append("Wait for the current job to finish before removing audio."); return }
+        selection.removeAll()
+        cards.removeAll()
+        hiddenTakes.removeAll()
+        importedRows.removeAll()
+        conformRecorderFolder = nil
+        conformReport = nil
+        syncRows.removeAll()
+        conformResults = []
+        conformMeasured = []
+        rebuildTakes()
+        append("Removed all cards and audio")
     }
 
     /// Scan mounted volumes for Zaxcom media: recorder cards (ZFILES/ZDIR.ZZZ) and
@@ -553,6 +720,7 @@ final class CardModel: ObservableObject {
                     startSec: p.sample_rate > 0 ? Double(p.tc_samples) / Double(p.sample_rate) * pull : 0))
             }
         }
+        if !hiddenTakes.isEmpty { rows.removeAll { hiddenTakes.contains($0.id) } }
         rows.append(contentsOf: importedRows)
         // Which transmitters were recording during each recorder take (and imported file).
         let tx = rows.filter { $0.isTX && $0.dayKey > 0 }
@@ -586,7 +754,9 @@ final class CardModel: ObservableObject {
     }
 
     /// Imported files are listed only, so they're never selected.
-    func select(_ ids: [TakeRow.ID]) { selection.formUnion(ids.filter { !$0.hasPrefix(Self.importedPrefix) }) }
+    func select(_ ids: [TakeRow.ID]) { selection.formUnion(ids) }
+    /// Selected card takes (imported files can be selected, e.g. to remove them, but are not converted or conformed).
+    var selectedCardTakeCount: Int { selection.filter { !$0.hasPrefix(Self.importedPrefix) }.count }
     func deselect(_ ids: [TakeRow.ID]) { selection.subtract(ids) }
     func clearSelection() { selection.removeAll() }
 
@@ -617,8 +787,9 @@ final class CardModel: ObservableObject {
     }
 
     func convertSelected() {
+        guard !isPreparingPlayback else { append("Wait a moment: a take is being prepared for Playback."); return }
         guard let out = outputFolder else { append("Choose an output folder first."); return }
-        let rows = takes.filter { selection.contains($0.id) }
+        let rows = takes.filter { selection.contains($0.id) && !$0.isImported }
             .sorted { ($0.card, $0.folder, $0.slot) < ($1.card, $1.folder, $1.slot) }
         guard !rows.isEmpty else { append("Select at least one take to convert."); return }
         guard validRanges() else { return }
@@ -703,6 +874,7 @@ final class CardModel: ObservableObject {
     /// card), a chosen sound report, or else the selected recorder takes, converted first.
     /// `dayCode` limits merge mode to one day (MMDDYY).
     func conform(dayCode: String?) {
+        guard !isPreparingPlayback else { append("Wait a moment: a take is being prepared for Playback."); return }
         guard let out = outputFolder else { append("Choose an output folder first."); return }
         let tx = transmitterCards
         guard !tx.isEmpty else { append("Load a transmitter card to conform."); return }
@@ -713,7 +885,7 @@ final class CardModel: ObservableObject {
         if mode != .merge && recFolder == nil {
             if let r = conformReport { reportPaths = [r.path] }
             else {
-                recRows = takes.filter { selection.contains($0.id) && !$0.isTX }
+                recRows = takes.filter { selection.contains($0.id) && !$0.isTX && !$0.isImported }
                     .sorted { ($0.card, $0.folder, $0.slot) < ($1.card, $1.folder, $1.slot) }
                 guard !recRows.isEmpty else {
                     append("Select recorder takes to conform, or choose a sound report."); return
@@ -987,5 +1159,30 @@ struct OptionsSnapshot: Sendable {
                 }
             }
         }
+    }
+}
+
+
+/// Dropouts found on one track of an imported file.
+struct DropTrack: Hashable {
+    let track: Int          // 1-based
+    let count: Int
+    let seconds: Double
+    let at: [Double]        // where the first ones start, in seconds into the file
+}
+
+struct PlaybackError: Error {
+    let message: String
+    init(_ m: String) { message = m }
+}
+
+extension TakeRow {
+    /// A track's name ("BOOM"), or "Track 2" if it has none.
+    func trackLabel(_ n: Int) -> String {
+        for part in trackNames.components(separatedBy: "  ") {
+            let bits = part.split(separator: ":", maxSplits: 1)
+            if bits.count == 2, Int(bits[0]) == n { return String(bits[1]) }
+        }
+        return "Track \(n)"
     }
 }
