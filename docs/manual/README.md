@@ -139,7 +139,15 @@ Select takes, check the **Convert** tab, and click **Convert N Takes**. The defa
 
 Card Pull converts several takes at once (one per processor core, up to 8), starting with the longest, so the takes in the log finish out of order. The files are the same as converting one at a time.
 
-While a job runs, the status bar shows the stage, how far along it is, the time left and how many takes are done (for example **Converting: 36%, 9 s left, 11 of 89 takes**). Click **Stop** to cancel; files already written stay.
+While a job runs, a progress window shows the stage and how far along it is, the time left, how many takes are done, the latest take finished, the time elapsed and where the files are going. When Conform converts recorder takes first, it says **Step 1 of 2** or **Step 2 of 2**.
+
+![The progress window during a conversion](images/18-progress.png)
+
+*The progress window during a conversion.*
+
+- **Stop** cancels the job. Files already written stay.
+- **Hide** puts the window away so you can keep working. The status bar still shows the progress (for example **Converting: 36%, 9 s left, 11 of 89 takes**); click the progress bar there to open the window again.
+- When the job ends, the window says **Finished** or **Stopped** with the result (files written and any failures). **Show in Finder** (**Show Folder** on Windows and Linux) opens the output folder, and **Close** puts the window away.
 
 ![The status bar during a conversion](images/13-status.png)
 

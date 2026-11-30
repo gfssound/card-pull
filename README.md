@@ -99,7 +99,9 @@ instructions. Running it again for a version that's already published refreshes 
    take. In the date view, **File Filter** shows All, Recorder or Transmitters. Select takes (click, shift-click,
    **Select All**); right-click a day, card or folder to select all of its takes.
 3. In the right-hand panel, **Convert** holds the output options and the Convert button (⌘↩); **Conform** lines
-   transmitter audio up with recorder takes (see below). Files go to `<output>/<folder>/`.
+   transmitter audio up with recorder takes (see below). Files go to `<output>/<folder>/`. While it works, a progress
+   window shows the stage, time left, takes done and the latest take, with **Stop** and **Hide** (the status bar keeps
+   the progress; click it to bring the window back). It ends with the result and **Show in Finder** / **Show Folder**.
 4. **Appearance**: Dark (default), Daylight or System, from View ▸ Appearance. **File ▸ Add Cards** (⌘O) picks a
    card by hand; **Find Cards** scans `/Volumes`.
 

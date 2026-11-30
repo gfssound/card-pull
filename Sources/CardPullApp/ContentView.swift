@@ -330,6 +330,9 @@ struct ContentView: View {
             Rectangle().fill(t.barLine).frame(height: 1)
             statusBar(t)
         }
+        .overlay {
+            if model.jobPanelShown { JobPanelView() }
+        }
         .background(t.window)
         .environment(\.theme, t)
         .foregroundColor(t.text)
@@ -791,9 +794,16 @@ struct ContentView: View {
                 .lineLimit(1).truncationMode(.middle)
             Spacer()
             if model.isConverting {
-                ProgressView(value: model.progress).frame(width: 160)
-                Text(model.progressPercent).monospacedDigit().foregroundColor(t.text).lineLimit(1)
-                    .frame(width: 128, alignment: .leading)
+                Button { model.jobPanelShown = true } label: {
+                    HStack(spacing: 12) {
+                        ProgressView(value: model.progress).frame(width: 160)
+                        Text(model.progressPercent).monospacedDigit().foregroundColor(t.text).lineLimit(1)
+                            .frame(width: 128, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Show the progress window")
                 Text(model.timeRemaining).monospacedDigit().frame(width: 104, alignment: .leading).lineLimit(1)
                 if !model.progressText.isEmpty {
                     Text(model.progressText).lineLimit(1).frame(maxWidth: 110, alignment: .leading)

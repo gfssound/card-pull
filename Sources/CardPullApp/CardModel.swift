@@ -219,6 +219,30 @@ final class CardModel: ObservableObject {
     /// When the current stage started, for the time-remaining estimate.
     @Published var progressStarted = Date()
 
+    // The progress window shown while converting or conforming.
+    /// Whether the window is open (Hide closes it; the status bar's progress opens it again).
+    @Published var jobPanelShown = false
+    /// "Converting 89 takes", "Conforming with LAV02, PLANT01"
+    @Published var jobTitle = ""
+    /// Where the files go.
+    @Published var jobOutput = ""
+    @Published var jobStarted = Date()
+    /// Set when the job ends: "Done: 89 file(s) written, 0 failed."
+    @Published var jobResult: String? = nil
+    @Published var jobProblem = false
+    /// Stop was clicked; the current take finishes first.
+    @Published var stopping = false
+
+    func openJobPanel(title: String, output: String) {
+        jobTitle = title; jobOutput = output; jobStarted = Date()
+        jobResult = nil; jobProblem = false; stopping = false
+        jobPanelShown = true
+    }
+
+    func finishJobPanel(_ result: String, problem: Bool) {
+        jobResult = result; jobProblem = problem; stopping = false
+    }
+
     func beginPhase(_ name: String, base: Double, share: Double) {
         phase = name; phaseBase = base; phaseShare = share; progressStarted = Date()
     }
@@ -764,7 +788,7 @@ final class CardModel: ObservableObject {
 
     // MARK: conversion
 
-    func stop() { cancelFlag.cancelled = true }
+    func stop() { cancelFlag.cancelled = true; stopping = true }
 
     private func currentOptions(outDir: String, forcePolyReport: Bool = false) -> OptionsSnapshot {
         OptionsSnapshot(outDir: outDir, type: forcePolyReport && outputType == .bwfMono ? .bwfPoly : outputType,
@@ -798,6 +822,7 @@ final class CardModel: ObservableObject {
         let flag = CancelFlag(); cancelFlag = flag
         isConverting = true; progress = 0; beginPhase("Converting", base: 0, share: 1)
         append("Converting \(rows.count) take(s) to \(out.path)")
+        openJobPanel(title: "Converting \(rows.count) take\(rows.count == 1 ? "" : "s")", output: out.path)
         Task.detached(priority: .userInitiated) {
             let r = Self.convert(rows: rows, cardsByID: cardsByID, opts: opts, flag: flag,
                                  progress: { v, label in Task { @MainActor in self.progress = v; self.progressText = label } },
@@ -807,8 +832,10 @@ final class CardModel: ObservableObject {
                 self.isConverting = false
                 self.progress = 1
                 self.progressText = ""
-                self.append(cancelled ? "Stopped. \(r.files) file(s) written." :
-                                        "Done: \(r.files) file(s) written, \(r.failed) failed.")
+                let msg = cancelled ? "Stopped. \(r.files) file(s) written." :
+                                      "Done: \(r.files) file(s) written, \(r.failed) failed."
+                self.append(msg)
+                self.finishJobPanel(msg, problem: cancelled || r.failed > 0)
             }
         }
     }
@@ -900,6 +927,7 @@ final class CardModel: ObservableObject {
         if recRows.isEmpty { beginPhase(conformPhase, base: 0, share: 1) } else { beginPhase("Converting", base: 0, share: 0.5) }
         conformResults = []; conformMeasured = []
         append("Conforming with \(tx.map(\.label).joined(separator: ", "))")
+        openJobPanel(title: "\(conformPhase) with \(tx.map(\.label).joined(separator: ", "))", output: out.path)
         Task.detached(priority: .userInitiated) {
             var reports = givenReports
             if !recTakes.isEmpty {
@@ -952,11 +980,16 @@ final class CardModel: ObservableObject {
                 await MainActor.run { self.append(msg) }
             }
             let cancelled = flag.cancelled
+            let written = written, failedRuns = failedRuns
             await MainActor.run {
                 self.isConforming = false; self.isConverting = false
                 self.progress = 1; self.progressText = ""
                 if jobs.isEmpty { self.append("Nothing to conform: no sound report was written.") }
+                let msg = cancelled ? "Stopped. \(written) file(s) written."
+                        : jobs.isEmpty ? "Nothing to conform: no sound report was written."
+                        : "Done: \(written) file(s) written\(failedRuns > 0 ? ", \(failedRuns) failed" : ""). See ConformReport.csv."
                 self.append(cancelled ? "Stopped." : "Conform done: \(written) file(s), see ConformReport.csv")
+                self.finishJobPanel(msg, problem: cancelled || failedRuns > 0 || jobs.isEmpty)
             }
         }
     }
