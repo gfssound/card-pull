@@ -583,7 +583,7 @@ final class CardModel: ObservableObject {
                 for (folder, list) in byFolder {
                     var l = list
                     let count = Int32(l.count)
-                    let ok = opts.withCOptions { o in cp_write_sound_report(card.handle, folder, &l, count, o, "Card Pull V1.0") }
+                    let ok = opts.withCOptions { o in cp_write_sound_report(card.handle, folder, &l, count, o, "Card Pull V0.1.0") }
                     if ok == 0, let n = names[folder] {
                         reports.append("\(opts.outDir)/\(n)/SoundReport_\(n).csv")
                     }

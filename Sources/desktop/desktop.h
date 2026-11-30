@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <stdarg.h>
 
-#define CARD_PULL_VERSION "1.0"
+#define CARD_PULL_VERSION "0.1.0"
 
 /* ---------------------------------------------------------------- buffer */
 typedef struct { char *p; size_t n, cap; } buf;
