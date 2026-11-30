@@ -772,12 +772,32 @@ static void model_fit(takemodel *m, double take_rate) {
 
 typedef struct { txcard *tc; int slot, track; double corr, gain; int ok; } pres;
 
+/* Files written in this run, for the sound report. */
+typedef struct { char (*name)[600]; int *id; int n, cap; } outlist;
+static void outlist_add(outlist *l, const char *name, int id) {
+    if (!l) return;
+    if (l->n == l->cap) {
+        int c = l->cap ? l->cap * 2 : 32;
+        char (*nn)[600] = realloc(l->name, sizeof *nn * (size_t)c); if (!nn) return; l->name = nn;
+        int *ni = realloc(l->id, sizeof *ni * (size_t)c); if (!ni) return; l->id = ni;
+        l->cap = c;
+    }
+    snprintf(l->name[l->n], sizeof l->name[0], "%s", name); l->id[l->n] = id; l->n++;
+}
+
+/* File number of a recorder file: the digits at the end of its name ("…RELIANT003" → 3), or 0. */
+static int trailing_number(const char *stemname) {
+    size_t l = strlen(stemname), i = l;
+    while (i > 0 && isdigit((unsigned char)stemname[i - 1])) i--;
+    return (i < l && l - i <= 6) ? atoi(stemname + i) : 0;
+}
+
 static int recorder_day(const wavin *w, const char *rel) {
     int d = w->has_ub ? ub_day(w->ub) : -1;
     return d >= 0 ? d : folder_day(rel);
 }
 
-static int conform_recorder(txcard *cards, int ncards, const cp_conform_options *o, FILE *rep,
+static int conform_recorder(txcard *cards, int ncards, const cp_conform_options *o, FILE *rep, outlist *ol,
                             cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
     csvrow *rows = NULL;
     char rdir[1200];
@@ -915,7 +935,7 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
                 if (!rc) rc = render(f, &of, (o->mode == CP_CONFORM_TX_ONLY) ? NULL : &w, map, use, nu, nrec, du, progress, ctx, &done, total);
                 for (int q = 0; q < nu; q++) txsrc_close(&use[q].src);
                 if (fclose(f)) rc = -1;
-                if (rc) remove(out); else files++;
+                if (rc) remove(out); else { files++; outlist_add(ol, name, trailing_number(base)); }
                 for (int pi = 0, q = 0; pi < np; pi++) if (dest[pi] >= 0) pcs[pi].src = use[q++].src;
             }
         } else done += w.frames;
@@ -947,7 +967,7 @@ end:
 typedef struct { double s, e; } span;
 static int cmp_span(const void *a, const void *b) { double x = ((const span *)a)->s, y = ((const span *)b)->s; return x < y ? -1 : x > y; }
 
-static int conform_merge(txcard *cards, int ncards, const cp_conform_options *o, FILE *rep,
+static int conform_merge(txcard *cards, int ncards, const cp_conform_options *o, FILE *rep, outlist *ol,
                          cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
     if (mkdir_p(o->out_dir)) { seterr(err, errlen, "can't create %s", o->out_dir); return -1; }
     int n = 0; for (int c = 0; c < ncards; c++) n += cards[c].ntakes;
@@ -1013,10 +1033,115 @@ static int conform_merge(txcard *cards, int ncards, const cp_conform_options *o,
         }
         if (rc) { remove(out); free(sp); seterr(err, errlen, rc == -2 ? "cancelled%s" : "write failed (disk full?)%s", NULL); return -1; }
         logf_(o, "%s: %s, %.1f min, %d transmitter take(s)", name, tc, (sp[i].e - s) / 60.0, np);
-        files++;
+        files++; outlist_add(ol, name, files);
     }
     free(sp);
     return files;
+}
+
+/* ------------------------------------------------ sound report for transmitter files */
+
+/* Text between <tag> and </tag> in buf. */
+static void xml_value(const char *buf, size_t len, const char *tag, char *out, size_t n) {
+    out[0] = 0;
+    if (!buf) return;
+    char open[64], close[64];
+    snprintf(open, sizeof open, "<%s>", tag); snprintf(close, sizeof close, "</%s>", tag);
+    const char *a = memmem(buf, len, open, strlen(open));
+    if (!a) return;
+    a += strlen(open);
+    const char *b = memmem(a, len - (size_t)(a - buf), close, strlen(close));
+    if (!b) return;
+    size_t k = (size_t)(b - a); if (k >= n) k = n - 1;
+    memcpy(out, a, k); out[k] = 0;
+}
+
+/* "dSCENE=101\r\n" style value from the bext description. */
+static void bext_value(const wavin *w, const char *key, char *out, size_t n) {
+    out[0] = 0;
+    if (!w->bext || w->bext_len < 256) return;
+    char d[257]; memcpy(d, w->bext, 256); d[256] = 0;
+    char k[32]; snprintf(k, sizeof k, "%s=", key);
+    const char *p = d;
+    while ((p = strstr(p, k))) {
+        if (p == d || p[-1] == '\n' || p[-1] == '\r') break;
+        p++;
+    }
+    if (!p) return;
+    p += strlen(k);
+    size_t i = 0;
+    while (p[i] && p[i] != '\r' && p[i] != '\n' && i + 1 < n) { out[i] = p[i]; i++; }
+    out[i] = 0;
+}
+
+/* Frame-rate index (as cp_fps_label) from iXML SPEED, else the bext dFRAMERATE; -1 if unknown. */
+static int file_fps(const wavin *w) {
+    char rate[32], flag[16];
+    xml_value(w->ixml, w->ixml_len, "TIMECODE_RATE", rate, sizeof rate);
+    xml_value(w->ixml, w->ixml_len, "TIMECODE_FLAG", flag, sizeof flag);
+    int df = !strcmp(flag, "DF");
+    if (!strcmp(rate, "24000/1001")) return 0;
+    if (!strcmp(rate, "24/1") || !strcmp(rate, "24")) return 1;
+    if (!strcmp(rate, "25/1") || !strcmp(rate, "25")) return 2;
+    if (!strcmp(rate, "30000/1001")) return df ? 4 : 3;
+    if (!strcmp(rate, "30/1") || !strcmp(rate, "30")) return df ? 6 : 5;
+    char fr[32]; bext_value(w, "dFRAMERATE", fr, sizeof fr);
+    if (!strncmp(fr, "23.97", 5) || !strncmp(fr, "23.98", 5)) return 0;
+    if (!strncmp(fr, "29.97", 5)) return strstr(fr, "DF") && !strstr(fr, "NDF") ? 4 : 3;
+    if (!strncmp(fr, "24", 2)) return 1;
+    if (!strncmp(fr, "25", 2)) return 2;
+    if (!strncmp(fr, "30", 2)) return strstr(fr, "DF") && !strstr(fr, "NDF") ? 6 : 5;
+    return -1;
+}
+
+typedef struct { int id; const char *name; } repent;
+static int cmp_repent(const void *a, const void *b) {
+    const repent *x = a, *y = b;
+    if (x->id != y->id) return x->id < y->id ? -1 : 1;
+    return strcmp(x->name, y->name);
+}
+
+/* SoundReport_<output folder>.csv in the same layout as a converted folder's sound report,
+   read back from the files just written (scene, take and note come from the recorder file). */
+static void write_tx_sound_report(const cp_conform_options *o, const outlist *ol) {
+    const char *folder = strrchr(o->out_dir, '/');
+    folder = folder && folder[1] ? folder + 1 : o->out_dir;
+    char path[1500];
+    snprintf(path, sizeof path, "%s/SoundReport_%s.csv", o->out_dir, folder);
+    repent *e = malloc(sizeof *e * (size_t)ol->n);
+    FILE *f = e ? fopen(path, "w") : NULL;
+    if (!f) { free(e); logf_(o, "couldn't write %s", path); return; }
+    for (int i = 0; i < ol->n; i++) { e[i].id = ol->id[i] ? ol->id[i] : 100000 + i; e[i].name = ol->name[i]; }
+    qsort(e, (size_t)ol->n, sizeof *e, cmp_repent);
+    fprintf(f, "Sound Report created by CardPull conform     FolderName = %s\n", folder);
+    fputs("FileID    ,FileName  ,Tracks    ,FrameRate ,TimeCode  ,UserBits  ,Duration  ,SampleRate,"
+          "Scene     ,Take      ,Note      ,", f);
+    for (int i = 1; i <= CP_MAX_TRACKS; i++) fprintf(f, "Track%d,", i);
+    fputc('\n', f);
+    for (int i = 0; i < ol->n; i++) {
+        char p[1700]; snprintf(p, sizeof p, "%s/%s", o->out_dir, e[i].name);
+        wavin w; memset(&w, 0, sizeof w); char e2[256];
+        if (wav_open(&w, p, e2, sizeof e2)) continue;
+        int fps = file_fps(&w);
+        char tc[32] = "", scene[64], take[64], note[128];
+        /* The time reference counts real-time samples; 23.976 and 29.97 timecode runs 0.1% slow. */
+        uint64_t tcs = (fps == 0 || fps == 3) ? (uint64_t)llround((double)w.tref / 1.001) : w.tref;
+        if (w.rate) cp_timecode_string(tc, tcs, w.rate, fps >= 0 ? fps : 0, ':');
+        bext_value(&w, "dSCENE", scene, sizeof scene);
+        bext_value(&w, "dTAKE", take, sizeof take);
+        bext_value(&w, "dNOTE", note, sizeof note);
+        int64_t secs = w.rate ? (int64_t)(((w.frames >> 5) * 32) / w.rate) : 0;
+        char ub[16] = ""; if (w.has_ub) snprintf(ub, sizeof ub, "%08X", w.ub);
+        fprintf(f, "%d,\"%s\",%d,%s,%s,\"%s\",\"%1.1fm\",%u,%s,%s,%s,",
+                e[i].id < 100000 ? e[i].id : i + 1, e[i].name, w.ch, fps >= 0 ? cp_fps_label(fps) : "", tc, ub,
+                (double)((float)secs / 60.0f), w.rate, scene, take, note);
+        for (int c = 0; c < CP_MAX_TRACKS; c++) fprintf(f, "%s,", c < w.ch ? w.names[c] : "");
+        fputc('\n', f);
+        wav_close(&w);
+    }
+    fclose(f);
+    free(e);
+    logf_(o, "Sound report: %s", path);
 }
 
 int cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *o,
@@ -1051,9 +1176,13 @@ int cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *o
     if (!rep) { seterr(err, errlen, "can't create %s", rp); r = -1; }
     else {
         fprintf(rep, "RecorderFile,OutputFile,Transmitter,TransmitterTake,MatchedTrack,Correlation,LatencyStartMs,LatencyEndMs,DriftPpm,GainDb,Notes,RecorderPath\n");
-        r = o->mode == CP_CONFORM_MERGE_TX ? conform_merge(cards, ncards, o, rep, progress, ctx, err, errlen)
-                                           : conform_recorder(cards, ncards, o, rep, progress, ctx, err, errlen);
+        outlist ol; memset(&ol, 0, sizeof ol);
+        int want = o->mode == CP_CONFORM_MERGE_TX || o->mode == CP_CONFORM_TX_ONLY;
+        r = o->mode == CP_CONFORM_MERGE_TX ? conform_merge(cards, ncards, o, rep, want ? &ol : NULL, progress, ctx, err, errlen)
+                                           : conform_recorder(cards, ncards, o, rep, want ? &ol : NULL, progress, ctx, err, errlen);
         fclose(rep);
+        if (r > 0 && ol.n > 0) write_tx_sound_report(o, &ol);
+        free(ol.name); free(ol.id);
     }
     for (int c = 0; c < ncards; c++) free(cards[c].takes);
     return r;
