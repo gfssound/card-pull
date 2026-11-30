@@ -131,7 +131,7 @@ input[type=range] { accent-color: var(--accent); }
     <div class="seg" id="viewseg" style="width:150px"><button data-act="view" data-v="files">Files</button><button data-act="view" data-v="sync">Sync</button></div>
     <div style="flex:1"></div>
     <label class="search"><span style="color:var(--sub)">⌕</span><input id="q" placeholder="Search" aria-label="Search"></label>
-    <button class="btn" data-act="addcard">Add Card…</button>
+    <button class="btn" data-act="addcard">Add Cards</button>
     <button class="btn" data-act="find">Find Cards</button>
   </div>
   <div class="body" id="files">
@@ -348,7 +348,7 @@ function renderMain() {
     ? `<label>File Filter<select class="field inline" data-chg="filter">${['All', 'Recorder', 'Transmitters'].map((f) => `<option${f === S.filter ? ' selected' : ''}>${f}</option>`).join('')}</select></label>` : '';
   $('tools').innerHTML = `${filt}<div style="flex:1"></div><button class="btn small" data-act="selall"${rows.length ? '' : ' disabled'}>Select All</button><button class="btn small" data-act="clear"${S.picked.size ? '' : ' disabled'}>Clear</button>`;
   if (!S.cards.length) {
-    $('list').innerHTML = `<div class="empty"><div style="font-size:34px">▭</div><b>Insert a recorder or transmitter card</b><span>Cards are read, never written.</span><div style="display:flex;gap:8px"><button class="btn" style="background:var(--accent);color:#fff;border:0" data-act="find">Find Cards</button><button class="btn" data-act="addcard">Add Card…</button></div></div>`;
+    $('list').innerHTML = `<div class="empty"><div style="font-size:34px">▭</div><b>Insert a recorder or transmitter card</b><span>Cards are read, never written.</span><div style="display:flex;gap:8px"><button class="btn" style="background:var(--accent);color:#fff;border:0" data-act="find">Find Cards</button><button class="btn" data-act="addcard">Add Cards</button></div></div>`;
     return;
   }
   $('list').innerHTML = rows.map((t) => {

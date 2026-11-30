@@ -393,7 +393,7 @@ struct ContentView: View {
             .frame(width: 200, height: 32)
             .background(RoundedRectangle(cornerRadius: 8).fill(t.window))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.line))
-            Button("Add Card…") { model.chooseCard() }
+            Button("Add Cards") { model.chooseCard() }
                 .buttonStyle(ThemedButtonStyle())
                 .help("Pick a card, its ZFILES folder, or ZDIR.ZZZ")
             Button("Find Cards") { model.findCards() }
@@ -620,7 +620,7 @@ struct ContentView: View {
                         Text("Cards are read, never written.").font(.system(size: 13)).foregroundColor(t.sub)
                         HStack {
                             Button("Find Cards") { model.findCards() }.buttonStyle(ThemedButtonStyle(prominent: true))
-                            Button("Add Card…") { model.chooseCard() }.buttonStyle(ThemedButtonStyle())
+                            Button("Add Cards") { model.chooseCard() }.buttonStyle(ThemedButtonStyle())
                         }
                     }
                 }

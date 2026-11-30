@@ -56,7 +56,7 @@ Build it yourself with `make desktop` (Linux: gcc; Windows: MSYS2 UCRT64 with gc
 
 ## The app
 
-1. **Add Card…** (pick the card root, its `ZFILES` folder, or `ZDIR.ZZZ`), or **Find Cards** to scan `/Volumes`.
+1. **Add Cards** (pick the card root, its `ZFILES` folder, or `ZDIR.ZZZ`), or **Find Cards** to scan `/Volumes`.
    Recorder and transmitter cards can be loaded together.
 2. The sidebar groups takes **by date** (from user bits, or a `MMDDYY…` folder name; months collapse, the newest
    starts open) or **by card & folder** (cards start collapsed).
@@ -66,7 +66,7 @@ Build it yourself with `make desktop` (Linux: gcc; Windows: MSYS2 UCRT64 with gc
    right-click a day, card or folder to select all of its takes.
 3. In the right-hand panel, **Convert** holds the output options and the Convert button (⌘↩); **Conform** lines
    transmitter audio up with recorder takes (see below). Files go to `<output>/<folder>/`.
-4. **Appearance**: Dark (default), Daylight or System, from View ▸ Appearance. **File ▸ Add Card…** (⌘O) picks a
+4. **Appearance**: Dark (default), Daylight or System, from View ▸ Appearance. **File ▸ Add Cards** (⌘O) picks a
    card by hand; **Find Cards** scans `/Volumes`.
 
 **Conform in the app:** pick a mode, then choose where the **Recorder files** come from: the selected recorder
