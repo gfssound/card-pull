@@ -204,8 +204,22 @@ final class CardModel: ObservableObject {
     @Published var isConverting = false
     @Published var progress: Double = 0
     @Published var progressText = ""
-    /// When the current job started, for the time-remaining estimate.
+    /// Current stage ("Converting", "Conforming", "Merging") and the part of `progress` it covers.
+    @Published var phase = ""
+    var phaseBase: Double = 0
+    var phaseShare: Double = 1
+    /// When the current stage started, for the time-remaining estimate.
     @Published var progressStarted = Date()
+
+    func beginPhase(_ name: String, base: Double, share: Double) {
+        phase = name; phaseBase = base; phaseShare = share; progressStarted = Date()
+    }
+
+    /// Progress through the current stage, 0…1.
+    var phaseFraction: Double {
+        guard phaseShare > 0 else { return progress }
+        return min(max((progress - phaseBase) / phaseShare, 0), 1)
+    }
     @Published var outputFolder: URL? {
         didSet { UserDefaults.standard.set(outputFolder?.path, forKey: "outputFolder") }
     }
@@ -459,7 +473,7 @@ final class CardModel: ObservableObject {
         let opts = currentOptions(outDir: out.path)
         let cardsByID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
         let flag = CancelFlag(); cancelFlag = flag
-        isConverting = true; progress = 0; progressStarted = Date()
+        isConverting = true; progress = 0; beginPhase("Converting", base: 0, share: 1)
         append("Converting \(rows.count) take(s) to \(out.path)")
         Task.detached(priority: .userInitiated) {
             let r = Self.convert(rows: rows, cardsByID: cardsByID, opts: opts, flag: flag,
@@ -564,7 +578,9 @@ final class CardModel: ObservableObject {
                                        bits: bitDepth.rawValue, dayCode: mode == .merge ? (dayCode ?? "") : "")
         let flag = CancelFlag(); cancelFlag = flag
         let givenReports = reportPaths, recTakes = recRows
-        isConforming = true; isConverting = true; progress = 0; progressStarted = Date()
+        isConforming = true; isConverting = true; progress = 0
+        let conformPhase = mode == .merge ? "Merging" : "Conforming"
+        if recRows.isEmpty { beginPhase(conformPhase, base: 0, share: 1) } else { beginPhase("Converting", base: 0, share: 0.5) }
         conformResults = []; conformMeasured = []
         append("Conforming with \(tx.map(\.label).joined(separator: ", "))")
         Task.detached(priority: .userInitiated) {
@@ -587,12 +603,15 @@ final class CardModel: ObservableObject {
             } else {
                 jobs = reports.map { (csv: $0, rec: "", out: URL(fileURLWithPath: $0).deletingLastPathComponent().path + "_Conformed") }
             }
+            if !recTakes.isEmpty && !jobs.isEmpty {
+                await MainActor.run { self.beginPhase(conformPhase, base: 0.5, share: 0.5) }
+            }
             for (n, job) in jobs.enumerated() where !flag.cancelled {
                 let base = recTakes.isEmpty ? 0.0 : 0.5
                 let share = (1 - base) / Double(max(jobs.count, 1))
                 let box = ProgressBox(flag: flag) { done, all in
                     let f = all > 0 ? Double(done) / Double(all) : 1
-                    Task { @MainActor in self.progress = base + share * (Double(n) + f); self.progressText = "conforming" }
+                    Task { @MainActor in self.progress = base + share * (Double(n) + f); self.progressText = "" }
                 }
                 let logBox = LogBox { line in Task { @MainActor in
                     self.conformResults.append(line); self.append(line)
@@ -632,14 +651,18 @@ final class CardModel: ObservableObject {
         return v.count == 4 && v[0] < 24 && v[1] < 60 && v[2] < 60 && v[3] < 31
     }
 
-    /// "42%" of the current job.
-    var progressPercent: String { "\(Int((min(max(progress, 0), 1) * 100).rounded(.down)))%" }
+    /// "Converting: 42%" — the current stage and how far through it.
+    var progressPercent: String {
+        let pct = "\(Int((phaseFraction * 100).rounded(.down)))%"
+        return phase.isEmpty ? pct : "\(phase): \(pct)"
+    }
 
     /// Time left at the average rate so far, e.g. "3 min 10 s left".
     var timeRemaining: String {
         let elapsed = Date().timeIntervalSince(progressStarted)
-        guard progress > 0.01, progress < 1, elapsed > 3 else { return "estimating…" }
-        return Self.durationText(elapsed * (1 - progress) / progress) + " left"
+        let f = phaseFraction
+        guard f > 0.01, f < 1, elapsed > 3 else { return "estimating…" }
+        return Self.durationText(elapsed * (1 - f) / f) + " left"
     }
 
     static func durationText(_ seconds: Double) -> String {

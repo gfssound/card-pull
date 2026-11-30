@@ -645,9 +645,12 @@ struct ContentView: View {
             Spacer()
             if model.isConverting {
                 ProgressView(value: model.progress).frame(width: 160)
-                Text(model.progressPercent).monospacedDigit().foregroundColor(t.text).frame(width: 36, alignment: .trailing)
+                Text(model.progressPercent).monospacedDigit().foregroundColor(t.text).lineLimit(1)
+                    .frame(width: 128, alignment: .leading)
                 Text(model.timeRemaining).monospacedDigit().frame(width: 104, alignment: .leading).lineLimit(1)
-                Text(model.progressText).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
+                if !model.progressText.isEmpty {
+                    Text(model.progressText).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
+                }
                 Button("Stop") { model.stop() }.buttonStyle(.plain).foregroundColor(t.accent)
             }
             Button("Log") { showLog.toggle() }.buttonStyle(.plain).foregroundColor(t.sub)
