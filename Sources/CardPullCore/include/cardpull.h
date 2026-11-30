@@ -189,6 +189,10 @@ cp_wav_reader *cp_wav_reader_open(const char *path, cp_wav_info *info, char *err
 /* Frames [start, start+n); anything past the end is silence. Returns frames read from the file, -1 on error. */
 long cp_wav_reader_read(cp_wav_reader *r, uint64_t start, size_t n, float *out);
 void cp_wav_reader_close(cp_wav_reader *r);
+/* For waveforms: the loudest sample (0..1) of each track in each of `bins` equal slices of
+   the file, out[c * bins + b]; tracks past max_ch are left out. progress may be NULL. */
+int cp_wav_peaks(const char *path, int bins, int max_ch, float *out,
+                 cp_progress_fn progress, void *ctx, char *err, size_t errlen);
 
 /* ---------------------------------------------------------------- RF dropout check
    Looks for wireless dropouts on each track: stretches where the audio stops dead

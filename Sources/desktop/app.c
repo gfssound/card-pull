@@ -56,6 +56,9 @@ static int      g_drop_running;     /* the dropout-check thread is working throu
 static struct { char id[48]; char path[1100]; int state; char err[256]; } g_prep;   /* state 1 working, 2 ready, -1 failed */
 static cp_wav_reader *g_play; static char g_play_path[1100];
 static char     g_play_dir[1100];
+static char     g_upd_dir[1100];     /* the in-place update's work folder */
+/* Playback waveform: per-track peaks of the file being played, worked out in the background. */
+static struct { char path[1100]; int state, bins, nch; float *data; } g_peaks;     /* state 1 working, 2 ready, -1 failed */
 
 /* last sync excerpt */
 static cp_sync_view g_sv;
@@ -408,6 +411,23 @@ static void *prep_worker(void *arg) {
     return NULL;
 }
 
+static void *peaks_worker(void *arg) {
+    char *path = arg;
+    int bins = 0, nch = 0;
+    mutex_lock(g_lock); bins = g_peaks.bins; nch = g_peaks.nch; mutex_unlock(g_lock);
+    float *data = calloc((size_t)bins * (size_t)nch, sizeof(float));
+    char err[256];
+    int rc = data ? cp_wav_peaks(path, bins, nch, data, NULL, NULL, err, sizeof err) : -1;
+    mutex_lock(g_lock);
+    if (!strcmp(g_peaks.path, path)) {
+        free(g_peaks.data); g_peaks.data = rc == 0 ? data : NULL; g_peaks.state = rc == 0 ? 2 : -1;
+        if (rc) free(data);
+    } else free(data);                          /* another file was opened meanwhile */
+    mutex_unlock(g_lock);
+    free(path);
+    return NULL;
+}
+
 static void play_info_json(buf *b, const char *path, const cp_wav_info *w) {
     js_open(b, '{');
     js_kstr(b, "path", path);
@@ -459,6 +479,41 @@ static void api_play(const char *what, request *r, response *s) {
             }
             js_kstr(&b, "state", "working");
         }
+        js_close(&b, '}'); resp_json(s, &b); return;
+    }
+    if (!strcmp(what, "peaks")) {             /* the waveform: {state, bins, tracks: [[0..255, …], …]} */
+        const char *p = req_param(r, "path");
+        int bins = (int)req_num(r, "bins", 800); if (bins < 50) bins = 50; if (bins > 4000) bins = 4000;
+        cp_wav_info w; char err[256];
+        if (!p || cp_wav_info_read(p, &w, err, sizeof err)) { resp_error(s, 404, p ? err : "no file"); return; }
+        buf b = {0}; js_open(&b, '{');
+        mutex_lock(g_lock);
+        int same = !strcmp(g_peaks.path, p) && g_peaks.bins == bins;
+        if (same && g_peaks.state == 2) {
+            js_kstr(&b, "state", "ready"); js_kint(&b, "bins", bins);
+            js_key(&b, "tracks"); js_open(&b, '[');
+            for (int c = 0; c < g_peaks.nch; c++) {
+                js_comma(&b); js_open(&b, '[');
+                for (int k = 0; k < bins; k++) {
+                    float v = g_peaks.data[(size_t)c * (size_t)bins + (size_t)k];
+                    /* on a decibel scale (-60 dB to full scale), so quiet dialogue still shows */
+                    float d = v > 0.001f ? (20.0f * log10f(v) + 60.0f) / 60.0f : 0;
+                    js_comma(&b); buf_fmt(&b, "%d", (int)(d >= 1 ? 255 : d * 255 + 0.5f));
+                }
+                js_close(&b, ']');
+            }
+            js_close(&b, ']');
+        } else if (same && g_peaks.state == 1) js_kstr(&b, "state", "working");
+        else if (same && g_peaks.state == -1) js_kstr(&b, "state", "failed");
+        else {
+            snprintf(g_peaks.path, sizeof g_peaks.path, "%s", p);
+            g_peaks.bins = bins; g_peaks.nch = w.channels < 32 ? w.channels : 32; g_peaks.state = 1;
+            free(g_peaks.data); g_peaks.data = NULL;
+            char *arg = malloc(strlen(p) + 1);
+            if (arg) { strcpy(arg, p); if (thread_start(peaks_worker, arg)) { free(arg); g_peaks.state = -1; } }
+            js_kstr(&b, "state", "working");
+        }
+        mutex_unlock(g_lock);
         js_close(&b, '}'); resp_json(s, &b); return;
     }
     if (!strcmp(what, "pcm")) {               /* frames [start, start+n) interleaved float32 */
@@ -1017,6 +1072,42 @@ static void handler(request *r, response *s) {
     if (!strcmp(path, "sync/load")) { api_sync_load(r, s); return; }
     if (!strcmp(path, "sync/pcm")) { api_sync_pcm(r, s); return; }
     if (!strncmp(path, "play/", 5)) { api_play(path + 5, r, s); return; }
+    if (!strcmp(path, "update/start")) {        /* download the new version and get ready to swap it in */
+        if (busy) { resp_error(s, 409, "Let the current job finish first: updating restarts Card Pull."); return; }
+#ifdef _WIN32
+        const char *url = "https://github.com/" CARD_PULL_REPO "/releases/download/latest/Card-Pull-Windows-x64.zip";
+#else
+        const char *url = "https://github.com/" CARD_PULL_REPO "/releases/download/latest/Card-Pull-Linux-x86_64.AppImage";
+#endif
+        const char *test_url = getenv("CARD_PULL_UPDATE_URL");     /* tests: fetch the "new version" from elsewhere */
+        if (test_url && *test_url) url = test_url;
+        rm_tree(g_upd_dir, 0);
+        mkdirs(g_upd_dir);
+        char err[256] = "";
+        int rc = self_update_start(g_upd_dir, url, g_token, g_port, err, sizeof err);
+        buf b = {0}; js_open(&b, '{');
+        if (rc == 1) js_kbool(&b, "manual", 1);              /* this copy can't replace itself: use the browser */
+        else if (rc < 0) { js_kstr(&b, "error", err); }
+        else { js_kbool(&b, "started", 1); app_log("Downloading the latest Card Pull…"); }
+        js_close(&b, '}'); resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "update/status")) {
+        char p[1200]; snprintf(p, sizeof p, "%s/status.txt", g_upd_dir);
+        char line[512] = "";
+        FILE *f = fopen(p, "rb");
+        if (f) { if (!fgets(line, sizeof line, f)) line[0] = 0; fclose(f); }
+        line[strcspn(line, "\r\n")] = 0;
+        buf b = {0}; js_open(&b, '{');
+        if (!strncmp(line, "downloading", 11)) { js_kstr(&b, "state", "downloading"); js_kint(&b, "percent", atoi(line + 11)); }
+        else if (!strncmp(line, "failed", 6)) { js_kstr(&b, "state", "failed"); js_kstr(&b, "error", line[6] ? line + 7 : "The update didn't finish."); }
+        else js_kstr(&b, "state", line[0] ? line : "starting");
+        js_close(&b, '}'); resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "update/finish")) {       /* quit, so the helper can swap the files and start the new one */
+        app_log("Restarting Card Pull to finish the update…");
+        g_quit_at = now_ms() + 300;
+        buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
+    }
     if (!strcmp(path, "update/download")) {
         /* Only ever opens this app's own download on GitHub: nothing from the request goes into the URL. */
 #ifdef _WIN32
@@ -1046,16 +1137,27 @@ static int idle(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "--write-update-script")) return self_update_write_script(argv[2]) ? 1 : 0;
     g_lock = mutex_new();
     config_dir(g_cfg, sizeof g_cfg);
     snprintf(g_play_dir, sizeof g_play_dir, "%s/playback", g_cfg);
     rm_tree(g_play_dir, 0);                  /* takes converted for Playback last time */
-    random_token(g_token, sizeof g_token);
-    if (server_start(&g_port)) { fprintf(stderr, "Card Pull couldn't start its window server.\n"); return 1; }
+    snprintf(g_upd_dir, sizeof g_upd_dir, "%s/update", g_cfg);
+    /* --resume TOKEN --port P: started by an update; the open window reconnects by itself. */
+    const char *resume = NULL; int want_port = 0;
+    for (int i = 1; i + 1 < argc; i++) {
+        if (!strcmp(argv[i], "--resume")) resume = argv[i + 1];
+        if (!strcmp(argv[i], "--port")) want_port = atoi(argv[i + 1]);
+    }
+    if (resume && strlen(resume) >= 32 && strlen(resume) < sizeof g_token && strspn(resume, "0123456789abcdef") == strlen(resume))
+        snprintf(g_token, sizeof g_token, "%s", resume);
+    else { resume = NULL; random_token(g_token, sizeof g_token); }
+    if (!resume) rm_tree(g_upd_dir, 0);      /* what a finished update left behind */
+    if (server_start_at(&g_port, want_port)) { fprintf(stderr, "Card Pull couldn't start its window server.\n"); return 1; }
     g_last_request = now_ms();
     app_log("Card Pull %s (%s) ready", CARD_PULL_VERSION, CARD_PULL_COMMIT);
     for (int i = 1; i < argc; i++) {                                         /* cards dropped on the app */
-        if (!strcmp(argv[i], "--url-file")) { i++; continue; }
+        if (!strcmp(argv[i], "--url-file") || !strcmp(argv[i], "--resume") || !strcmp(argv[i], "--port")) { i++; continue; }
         if (argv[i][0] != '-') add_card(argv[i], 0);
     }
     char url[256]; snprintf(url, sizeof url, "http://127.0.0.1:%d/?t=%s", g_port, g_token);
@@ -1066,6 +1168,7 @@ int main(int argc, char **argv) {
             FILE *f = fopen(argv[++i], "w"); if (f) { fprintf(f, "%s\n", url); fclose(f); }
         }
     }
+    if (resume && g_port == want_port) { no_window = 1; app_log("Updated to Card Pull %s (%s)", CARD_PULL_VERSION, CARD_PULL_COMMIT); }
     if (no_window) { printf("%s\n", url); fflush(stdout); }
     else open_app_window(url);
     server_loop(handler, idle);

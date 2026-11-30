@@ -28,6 +28,7 @@ final class PlaybackEngine: ObservableObject {
     @Published var solo = Set<Int>()
     @Published var mute = Set<Int>()
     @Published var levels: [Float] = []     // 0...1 per track, for the meters
+    @Published var peaks: [[Float]] = []    // the waveform: per track, 0...1 on a -60 dB…0 dB scale
 
     static let maxTracks = 32
     private let engine = AVAudioEngine()
@@ -39,7 +40,7 @@ final class PlaybackEngine: ObservableObject {
     private var gen = 0
     private var peaks: [Int64: [Float]] = [:]   // per 1024-frame block, per track
     private var timer: Timer? = nil
-    private var loadGen = 0
+    private(set) var loadGen = 0
 
     deinit { if let r = reader { cp_wav_reader_close(r) } }
 
@@ -50,7 +51,7 @@ final class PlaybackEngine: ObservableObject {
         loadGen += 1
         let g = loadGen
         self.key = key
-        info = nil; status = ""; solo = []; mute = []; levels = []
+        info = nil; status = ""; solo = []; mute = []; levels = []; peaks = []
         var path = ""
         if key.hasPrefix("file|") {
             path = String(key.dropFirst(5))
@@ -82,6 +83,24 @@ final class PlaybackEngine: ObservableObject {
         status = ""
         position = 0
         levels = Array(repeating: 0, count: min(nch, Self.maxTracks))
+        loadPeaks(path: path, channels: min(nch, Self.maxTracks), gen: g)
+    }
+
+    /// Works out the waveform in the background (the whole file is read once).
+    private func loadPeaks(path: String, channels: Int, gen: Int) {
+        let bins = 1200
+        Task.detached(priority: .utility) { [weak self] in
+            var raw = [Float](repeating: 0, count: bins * channels)
+            var err = [CChar](repeating: 0, count: 256)
+            guard cp_wav_peaks(path, Int32(bins), Int32(channels), &raw, nil, nil, &err, 256) == 0 else { return }
+            let tracks: [[Float]] = (0..<channels).map { c in
+                raw[(c * bins)..<((c + 1) * bins)].map { v in v > 0.001 ? min(1, (20 * log10(v) + 60) / 60) : 0 }
+            }
+            await MainActor.run {
+                guard let self = self, gen == self.loadGen else { return }
+                self.peaks = tracks
+            }
+        }
     }
 
     func name(_ c: Int, row: TakeRow?) -> String {
@@ -386,20 +405,68 @@ struct PlaybackView: View {
                     .font(.system(size: 12))
                 }
             }
-            .frame(width: 180, alignment: .leading)
+            .frame(width: 170, alignment: .leading)
+            waveLane(c, on: on, drops: d)
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 4).fill(t.field)
                     RoundedRectangle(cornerRadius: 4).fill(on ? t.ok : t.sub).frame(width: g.size.width * min(1, level))
                 }
             }
-            .frame(height: 8)
+            .frame(width: 56, height: 8)
             soloMute("S", active: player.solo.contains(c), color: Color(red: 0.85, green: 0.64, blue: 0)) { player.toggleSolo(c) }
             soloMute("M", active: player.mute.contains(c), color: t.accent) { player.toggleMute(c) }
         }
         .font(.system(size: 13))
         .padding(.horizontal, 10).padding(.vertical, 7)
         .overlay(alignment: .top) { Rectangle().fill(t.rowLine).frame(height: 1) }
+    }
+
+    /// One track's waveform across the whole file, with its dropouts in red and the playhead.
+    /// Click to play from there.
+    private func waveLane(_ c: Int, on: Bool, drops: DropTrack?) -> some View {
+        let pk = c < player.peaks.count ? player.peaks[c] : []
+        let frames = Double(max(player.info?.frames ?? 1, 1))
+        let rate = Double(max(player.info?.rate ?? 48000, 1))
+        let frac = CGFloat(min(1, max(0, player.position / frames)))
+        let ink = on ? t.text.opacity(0.75) : t.sub.opacity(0.35)
+        return GeometryReader { g in
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 6).fill(t.field)
+                Canvas { ctx, size in
+                    let w = Int(size.width), h = size.height
+                    if pk.isEmpty {
+                        ctx.fill(Path(CGRect(x: 0, y: h / 2 - 0.5, width: size.width, height: 1)), with: .color(t.sub.opacity(0.5)))
+                    } else {
+                        var path = Path()
+                        let nb = pk.count
+                        for x in 0..<max(w, 1) {
+                            let a = x * nb / max(w, 1), b = max(a + 1, (x + 1) * nb / max(w, 1))
+                            var m: Float = 0
+                            for k in a..<min(b, nb) { m = max(m, pk[k]) }
+                            let y = max(0.5, CGFloat(m) * (h / 2 - 2))
+                            path.addRect(CGRect(x: CGFloat(x), y: h / 2 - y, width: 1, height: y * 2))
+                        }
+                        ctx.fill(path, with: .color(ink))
+                    }
+                    if let d = drops {
+                        for sec in d.at {
+                            let x = CGFloat(sec * rate / frames) * size.width
+                            ctx.fill(Path(CGRect(x: x - 1, y: 0, width: 3, height: h)), with: .color(Color(red: 1, green: 0.3, blue: 0.3)))
+                        }
+                    }
+                }
+                Rectangle().fill(Color.white).frame(width: 2).offset(x: g.size.width * frac - 1)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(t.line))
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onEnded { v in
+                player.seek(seconds: Double(max(0, min(1, v.location.x / max(g.size.width, 1)))) * frames / rate)
+            })
+            .help("Click to play from here")
+        }
+        .frame(height: 40)
     }
 
     private func soloMute(_ label: String, active: Bool, color: Color, action: @escaping () -> Void) -> some View {

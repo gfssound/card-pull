@@ -69,6 +69,14 @@ void     home_dir(char *dst, size_t n);
 void     open_app_window(const char *url);
 void     reveal_in_file_manager(const char *path);
 void     open_url(const char *url);                   /* default browser */
+/* In-place update: writes and starts (hidden, detached) the helper that downloads the new
+   version into work/, reports in work/status.txt, and once this process has quit, swaps
+   the new files in and starts Card Pull again with --resume token --port port.
+   Returns 0 started, 1 can't update in place here (use the browser), -1 error. */
+int      self_update_start(const char *work, const char *url, const char *token, int port, char *err, size_t n);
+int      server_start_at(int *port, int prefer);
+void     mkdirs(const char *path);
+int      self_update_write_script(const char *path);   /* tests */         /* prefer: a port to try first, or 0 */
 /* Places to look for cards / start browsing: drive letters on Windows; /, home,
    /media/<user>, /run/media/<user>, /mnt on Linux; /Volumes on macOS. */
 int      list_roots(char roots[][512], const char *labels[], int max);

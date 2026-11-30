@@ -17,6 +17,7 @@ typedef SOCKET sock_t;
 #include <unistd.h>
 #include <signal.h>
 #include <spawn.h>
+#include <fcntl.h>
 #include <dirent.h>
 #include <pwd.h>
 #include <time.h>
@@ -139,15 +140,18 @@ double req_num(request *r, const char *name, double def) { const char *v = req_p
 
 static sock_t g_listen = INVALID_SOCKET;
 
-int server_start(int *port) {
+int server_start(int *port) { return server_start_at(port, 0); }
+
+int server_start_at(int *port, int prefer) {
 #ifdef _WIN32
     WSADATA w; if (WSAStartup(MAKEWORD(2, 2), &w)) return -1;
 #else
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_IGN);       /* browsers we start are reaped automatically */
 #endif
-    int tries[2] = { 47823, 0 };    /* a fixed port first, so the window keeps its size and zoom */
-    for (int t = 0; t < 2; t++) {
+    int tries[3] = { prefer > 0 ? prefer : 47823, 47823, 0 };    /* a fixed port first, so the window keeps its size and zoom */
+    for (int t = 0; t < 3; t++) {
+        if (t == 1 && tries[0] == 47823) continue;
         sock_t s = socket(AF_INET, SOCK_STREAM, 0);
         if (s == INVALID_SOCKET) return -1;
 #ifndef _WIN32
@@ -155,6 +159,9 @@ int server_start(int *port) {
 #endif
         struct sockaddr_in a; memset(&a, 0, sizeof a);
         a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = htons((unsigned short)tries[t]);
+#ifndef _WIN32
+        fcntl(s, F_SETFD, FD_CLOEXEC);     /* programs we start (browser, update helper) mustn't keep the port */
+#endif
         if (bind(s, (struct sockaddr *)&a, sizeof a) == 0 && listen(s, 16) == 0) {
             socklen_t l = sizeof a;
             getsockname(s, (struct sockaddr *)&a, &l);
@@ -257,6 +264,9 @@ void server_loop(void (*handler)(request *, response *), int (*idle)(void)) {
         int k = select((int)g_listen + 1, &rs, NULL, NULL, &tv);
         if (k > 0) {
             sock_t c = accept(g_listen, NULL, NULL);
+#ifndef _WIN32
+            if (c != INVALID_SOCKET) fcntl(c, F_SETFD, FD_CLOEXEC);
+#endif
             if (c != INVALID_SOCKET) handle_conn(c, handler);
         }
         if (idle && idle()) break;
@@ -306,7 +316,7 @@ void path_normalize(char *p) {
     while (l > 1 && p[l - 1] == '/' && !(l == 3 && p[1] == ':')) p[--l] = 0;   /* keep "/" and "C:/" */
 }
 
-static void mkdirs(const char *path) {
+void mkdirs(const char *path) {
     char t[1024]; snprintf(t, sizeof t, "%s", path);
     for (char *p = t + 1; *p; p++)
         if ((*p == '/' || *p == '\\') && p[-1] != ':') {
@@ -496,4 +506,142 @@ int thread_start(thread_fn fn, void *arg) {
     if (pthread_create(&t, NULL, fn, arg)) return -1;
     pthread_detach(t);
     return 0;
+}
+
+/* ======================================================= in-place update helper */
+
+#ifdef _WIN32
+static const char UPDATE_PS1[] =
+"# Card Pull update: download the new version, then (once Card Pull has quit) copy it over\n"
+"# this copy and start it again. Progress goes to status.txt for the app to show.\n"
+"param([int]$ProcId, [string]$Exe, [string]$Work, [string]$Token, [int]$Port, [string]$Url, [string]$ZipPath, [switch]$NoLaunch)\n"
+"$ErrorActionPreference = 'Stop'\n"
+"$status = Join-Path $Work 'status.txt'\n"
+"function Say($s) { Set-Content -LiteralPath $status -Value $s -Encoding ascii }\n"
+"$quit = $false\n"
+"try {\n"
+"  $zip = Join-Path $Work 'update.zip'\n"
+"  if ($ZipPath) { Copy-Item -LiteralPath $ZipPath -Destination $zip }\n"
+"  else {\n"
+"    Say 'downloading 0'\n"
+"    Add-Type -AssemblyName System.Net.Http\n"
+"    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n"
+"    $client = New-Object System.Net.Http.HttpClient\n"
+"    $resp = $client.GetAsync($Url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result\n"
+"    if (-not $resp.IsSuccessStatusCode) { throw ('GitHub answered ' + [int]$resp.StatusCode) }\n"
+"    $total = $resp.Content.Headers.ContentLength\n"
+"    $in = $resp.Content.ReadAsStreamAsync().Result\n"
+"    $out = [IO.File]::Create($zip)\n"
+"    $buf = New-Object byte[] 262144; $got = 0; $last = [DateTime]::Now\n"
+"    while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {\n"
+"      $out.Write($buf, 0, $n); $got += $n\n"
+"      if ($total -and ([DateTime]::Now - $last).TotalMilliseconds -gt 250) { Say ('downloading ' + [int](100 * $got / $total)); $last = [DateTime]::Now }\n"
+"    }\n"
+"    $out.Close(); $in.Close()\n"
+"  }\n"
+"  Say 'unpacking'\n"
+"  $new = Join-Path $Work 'new'\n"
+"  Expand-Archive -LiteralPath $zip -DestinationPath $new -Force\n"
+"  $found = Get-ChildItem -LiteralPath $new -Recurse -Filter 'CardPull.exe' | Select-Object -First 1\n"
+"  if (-not $found) { throw \"The download didn't contain Card Pull.\" }\n"
+"  Say 'ready'\n"
+"  for ($i = 0; $i -lt 300; $i++) { if (-not (Get-Process -Id $ProcId -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 200 }\n"
+"  $quit = $true\n"
+"  $dest = Split-Path -Parent $Exe\n"
+"  $backup = Join-Path $Work 'old'\n"
+"  New-Item -ItemType Directory -Force -Path $backup | Out-Null\n"
+"  $items = Get-ChildItem -LiteralPath $found.DirectoryName\n"
+"  try {\n"
+"    foreach ($it in $items) {\n"
+"      $target = Join-Path $dest $it.Name\n"
+"      if (Test-Path -LiteralPath $target) { Copy-Item -LiteralPath $target -Destination $backup -Recurse -Force }\n"
+"      Copy-Item -LiteralPath $it.FullName -Destination $dest -Recurse -Force\n"
+"    }\n"
+"    Say 'done'\n"
+"  } catch {\n"
+"    Get-ChildItem -LiteralPath $backup | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $dest -Recurse -Force }\n"
+"    throw\n"
+"  }\n"
+"} catch { Say ('failed ' + $_.Exception.Message) }\n"
+"if ($quit -and -not $NoLaunch) { Start-Process -FilePath $Exe -ArgumentList '--resume', $Token, '--port', $Port }\n";
+#else
+static const char UPDATE_SH[] =
+"#!/bin/sh\n"
+"# Card Pull update (AppImage): download the new AppImage, then swap it in once Card Pull\n"
+"# has quit and start it again. Progress goes to status.txt for the app to show.\n"
+"PID=\"$1\"; APP=\"$2\"; WORK=\"$3\"; TOKEN=\"$4\"; PORT=\"$5\"; URL=\"$6\"\n"
+"S=\"$WORK/status.txt\"; NEW=\"$WORK/new.AppImage\"\n"
+"say() { printf '%s\\n' \"$1\" > \"$S.tmp\" && mv -f \"$S.tmp\" \"$S\"; }\n"
+"say 'downloading 0'\n"
+"if command -v curl >/dev/null 2>&1; then\n"
+"  TOTAL=$(curl -sIL \"$URL\" | tr -d '\\r' | awk 'tolower($1)==\"content-length:\" {n=$2} END {print n+0}')\n"
+"  curl -fsSL -o \"$NEW\" \"$URL\" & DL=$!\n"
+"else\n"
+"  TOTAL=0; wget -q -O \"$NEW\" \"$URL\" & DL=$!\n"
+"fi\n"
+"while kill -0 \"$DL\" 2>/dev/null; do\n"
+"  if [ \"${TOTAL:-0}\" -gt 0 ] && [ -f \"$NEW\" ]; then GOT=$(wc -c < \"$NEW\"); say \"downloading $((GOT * 100 / TOTAL))\"; fi\n"
+"  sleep 0.3\n"
+"done\n"
+"if ! wait \"$DL\" || [ ! -s \"$NEW\" ]; then say \"failed Couldn't download the update.\"; exit 1; fi\n"
+"if [ \"$(head -c 4 \"$NEW\" | tail -c 3)\" != ELF ]; then say \"failed The download isn't a Card Pull AppImage.\"; exit 1; fi\n"
+"chmod +x \"$NEW\"\n"
+"say ready\n"
+"gone() { ! kill -0 \"$PID\" 2>/dev/null || [ \"$(ps -o stat= -p \"$PID\" 2>/dev/null | cut -c1)\" = Z ]; }\n"
+"i=0; while ! gone && [ $i -lt 300 ]; do sleep 0.2; i=$((i + 1)); done\n"
+"if mv -f \"$NEW\" \"$APP\"; then say done; else say \"failed Couldn't replace $APP.\"; fi\n"
+"nohup \"$APP\" --resume \"$TOKEN\" --port \"$PORT\" >/dev/null 2>&1 &\n";
+#endif
+
+int self_update_start(const char *work, const char *url, const char *token, int port, char *err, size_t n) {
+    char script[1400];
+#ifdef _WIN32
+    char exe[1024];
+    DWORD l = GetModuleFileNameA(NULL, exe, sizeof exe);
+    if (!l || l >= sizeof exe) { snprintf(err, n, "Couldn't find Card Pull's own file."); return -1; }
+    snprintf(script, sizeof script, "%s\\update.ps1", work);
+    FILE *f = fopen(script, "wb");
+    if (!f) { snprintf(err, n, "Couldn't write the update helper."); return -1; }
+    fputs(UPDATE_PS1, f); fclose(f);
+    char cmd[6000];
+    snprintf(cmd, sizeof cmd,
+             "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%s\" "
+             "-ProcId %lu -Exe \"%s\" -Work \"%s\" -Token %s -Port %d -Url \"%s\"",
+             script, (unsigned long)GetCurrentProcessId(), exe, work, token, port, url);
+    STARTUPINFOA si; PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si); si.cb = sizeof si;
+    memset(&pi, 0, sizeof pi);
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, NULL, NULL, &si, &pi)) {
+        snprintf(err, n, "Couldn't start PowerShell for the update."); return -1;
+    }
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return 0;
+#else
+    const char *app = getenv("APPIMAGE");
+    if (!app || !*app) return 1;                                  /* only the AppImage can replace itself */
+    char dir[1024]; snprintf(dir, sizeof dir, "%s", app);
+    char *slash = strrchr(dir, '/'); if (slash) *slash = 0;
+    if (access(dir, W_OK) != 0 || access(app, W_OK) != 0) return 1;
+    if (!in_path("curl") && !in_path("wget")) return 1;
+    snprintf(script, sizeof script, "%s/update.sh", work);
+    FILE *f = fopen(script, "wb");
+    if (!f) { snprintf(err, n, "Couldn't write the update helper."); return -1; }
+    fputs(UPDATE_SH, f); fclose(f);
+    char pid[24], prt[16];
+    snprintf(pid, sizeof pid, "%ld", (long)getpid()); snprintf(prt, sizeof prt, "%d", port);
+    char *argv[] = { "sh", script, pid, (char *)app, (char *)work, (char *)token, prt, (char *)url, NULL };
+    if (spawn("sh", argv) != 0) { snprintf(err, n, "Couldn't start the update helper."); return -1; }
+    return 0;
+#endif
+}
+
+/* Tests: write the update helper script to a file (Windows: PowerShell; elsewhere: sh). */
+int self_update_write_script(const char *path) {
+    FILE *f = fopen(path, "wb"); if (!f) return -1;
+#ifdef _WIN32
+    fputs(UPDATE_PS1, f);
+#else
+    fputs(UPDATE_SH, f);
+#endif
+    fclose(f); return 0;
 }
