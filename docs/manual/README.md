@@ -79,7 +79,7 @@ In the Card & folder view, imported files are grouped under **Imported Audio**, 
 
 The **Date** view puts every card's takes for a shooting day in one list, sorted by timecode; the **Card & folder** view shows one card or folder at a time.
 
-**Date view.** Days are grouped by month, newest first; the newest month starts open and the others are collapsed. Each day shows how many recorder (REC), transmitter (TX) and imported (WAV) takes it has. A red number before the counts is how many of that day's takes are selected. Dates come from the recorder's folder name (for example `111226`) or the timecode user bits. Imported files without either use the date stored in the file.
+**Date view.** Days are grouped by month, newest first; the newest month starts open and the others are collapsed. Each day shows how many recorder (REC), transmitter (TX) and imported (WAV) takes it has. A red number before the counts is how many of that day's takes are selected. Dates come from the timecode user bits recorded with each take, so a take lands on the day it was recorded even when its folder is named for another day. A take without a user-bits date uses its folder's name (for example `111226`), and an imported file without either uses the date stored in the file.
 
 ![The Date view sidebar](images/03-sidebar-date.png)
 

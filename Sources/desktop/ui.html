@@ -373,7 +373,7 @@ function renderSide() {
         out.push(`<button class="srow${on ? ' on' : ''}" data-act="sel" data-v="date|${d.key}"><span class="chev"></span><span class="lab">${esc(dshort(d.key))}</span>${sel ? `<span class="selc" title="${sel} selected">${sel}</span>` : ''}<span class="r">${counts}</span></button>`);
       }
     }
-    $('sidefoot').textContent = 'Dates come from folder names and transmitter user bits.';
+    $('sidefoot').textContent = ''; $('sidefoot').hidden = true;
   } else {
     for (const c of S.cards) {
       const open = S.openCards.has(c.id);
@@ -387,7 +387,7 @@ function renderSide() {
         out.push(`<button class="srow${S.sel === k ? ' on' : ''}" data-act="sel" data-v="${esc(k)}" style="padding-left:24px"><span class="lab">${esc(f.name)}</span><span class="r">${f.n}</span></button>`);
       }
     }
-    $('sidefoot').textContent = 'Cards are opened read-only.';
+    $('sidefoot').textContent = 'Cards are opened read-only.'; $('sidefoot').hidden = false;
   }
   if (!S.takes.length && !S.cards.length) out.push('<div class="small" style="padding:12px 8px">No cards yet.</div>');
   $('side').innerHTML = out.join('');

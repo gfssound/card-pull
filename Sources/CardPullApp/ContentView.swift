@@ -477,10 +477,12 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 10).padding(.bottom, 10)
             }
-            Text(groupBy == "date" ? "Dates come from folder names and transmitter user bits." : "Cards are opened read-only.")
-                .font(.system(size: 12)).foregroundColor(t.sub)
-                .lineSpacing(3)
-                .padding(.horizontal, 18).padding(.vertical, 10)
+            if groupBy != "date" {
+                Text("Cards are opened read-only.")
+                    .font(.system(size: 12)).foregroundColor(t.sub)
+                    .lineSpacing(3)
+                    .padding(.horizontal, 18).padding(.vertical, 10)
+            }
         }
         .background(t.side)
     }
