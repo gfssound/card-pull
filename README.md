@@ -39,12 +39,18 @@ right-click → **Open** the first time if Gatekeeper blocks it.
 
 1. **Add Card…** (pick the card root, its `ZFILES` folder, or `ZDIR.ZZZ`), or **Find Cards** to scan `/Volumes`.
    Recorder and transmitter cards can be loaded together.
-2. Pick a card or a folder in the sidebar. Each loaded card is a collapsible group: click the card to see all of its
-   takes, or one of its folders (the first folder is shown by default; **All Takes** shows every card). Select takes
-   (click, ⌘-click / shift-click, **Select All**, or filter by scene/note/track name). Each folder keeps its own
-   selection; the sidebar shows how many takes are selected in each, and right-clicking a folder selects or
-   deselects all of its takes.
-3. Pick options and an **Output Folder**, then **Convert** (⌘↩). Files go to `<output>/<folder>/`.
+2. The sidebar groups takes **by date** (from user bits, or a `MMDDYY…` folder name) or **by card & folder**.
+   A day shows its recorder and transmitter takes in one list sorted by timecode; the **Source** column marks each
+   `REC` or `TX`, and **Transmitter** shows which transmitters were recording during each recorder take. Filter with
+   All / Recorder / Transmitter / Needs a transmitter. Select takes (click, ⌘-click / shift-click, **Select All**);
+   right-click a day, card or folder to select all of its takes.
+3. In the right-hand panel, **Convert** holds the output options and the Convert button (⌘↩); **Conform** lines
+   transmitter audio up with recorder takes (see below). Files go to `<output>/<folder>/`.
+4. **Appearance**: System, Dark or Daylight, from the top bar or View ▸ Appearance.
+
+**Conform in the app:** pick a mode, then either select recorder takes (they're converted first as poly WAVs with a
+sound report) or **Use Sound Report…** for files you already have. Results go to `<output>/<folder>_Conformed/`
+with a `ConformReport.csv`; **Merge transmitters** writes to `<output>/Merged_<MMDDYY>/` for the selected day.
 
 Options: BWF Poly / BWF Mono / RF64 Poly; 16-bit, 24-bit, or 32-bit float; sample-rate conversion (32, 44.1, 48 or
 48.048 kHz); maximum file size (4 GB / 2 GB / 1 GB / 660 MB); a timecode range (From/To); track selection (1–24);

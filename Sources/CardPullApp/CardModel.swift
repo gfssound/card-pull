@@ -44,6 +44,26 @@ struct TakeRow: Identifiable, Hashable {
     let trackNames: String
     let seconds: Double
     let sizeBytes: UInt64
+    /// Transmitter (TRX/ZFR) take rather than a recorder take.
+    let isTX: Bool
+    /// Transmitter unit name (card label) for transmitter takes.
+    let unit: String
+    /// Recording day as yyyymmdd (from user bits, else a MMDDYY folder name); -1 if unknown.
+    let dayKey: Int
+    /// User-bits date as MMDDYY ("111226"), used to filter transmitter takes; "" if unknown.
+    let dayCode: String
+    /// Start in real seconds since midnight.
+    let startSec: Double
+    /// Transmitter units that recorded during this (recorder) take.
+    var coverage: String = ""
+
+    var source: String { isTX ? "TX" : "REC" }
+    var takeLabel: String {
+        if isTX { return "\(unit) · take \(slot)" }
+        if scene.isEmpty && take.isEmpty { return "Take \(slot)" }
+        return take.isEmpty ? scene : "\(scene) / \(take)"
+    }
+    var endSec: Double { startSec + seconds }
 
     var duration: String {
         let s = Int(seconds)
@@ -60,6 +80,69 @@ struct FolderItem: Identifiable, Hashable {
     let name: String
     let cardID: UUID
     let takeIDs: [TakeRow.ID]
+}
+
+/// Recording dates for the date sidebar.
+enum RecDate {
+    /// BCD user bits MMDDYY.. -> (yyyymmdd, "MMDDYY")
+    static func fromUserBits(_ ub: UInt32) -> (Int, String)? {
+        let d = (0..<6).map { Int((ub >> UInt32(28 - 4 * $0)) & 0xF) }
+        guard d.allSatisfy({ $0 <= 9 }) else { return nil }
+        return make(mm: d[0] * 10 + d[1], dd: d[2] * 10 + d[3], yy: d[4] * 10 + d[5])
+    }
+    /// Folder names that start with MMDDYY ("111226_RELIANT").
+    static func fromFolder(_ name: String) -> (Int, String)? {
+        let c = Array(name.prefix(6))
+        guard c.count == 6, c.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        let n = c.compactMap { Int(String($0)) }
+        return make(mm: n[0] * 10 + n[1], dd: n[2] * 10 + n[3], yy: n[4] * 10 + n[5])
+    }
+    private static func make(mm: Int, dd: Int, yy: Int) -> (Int, String)? {
+        guard (1...12).contains(mm), (1...31).contains(dd) else { return nil }
+        return ((2000 + yy) * 10000 + mm * 100 + dd, String(format: "%02d%02d%02d", mm, dd, yy))
+    }
+    static func date(_ key: Int) -> Date? {
+        var c = DateComponents(); c.year = key / 10000; c.month = key / 100 % 100; c.day = key % 100
+        return Calendar.current.date(from: c)
+    }
+    static func short(_ key: Int) -> String {
+        guard key > 0, let d = date(key) else { return "No date" }
+        let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("MMM d"); return f.string(from: d)
+    }
+    static func long(_ key: Int) -> String {
+        guard key > 0, let d = date(key) else { return "No date" }
+        let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("EEEE MMM d yyyy"); return f.string(from: d)
+    }
+    static func month(_ key: Int) -> String {
+        guard key > 0, let d = date(key) else { return "Undated" }
+        let f = DateFormatter(); f.setLocalizedDateFormatFromTemplate("MMMM yyyy"); return f.string(from: d)
+    }
+}
+
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system = "System", dark = "Dark", light = "Light"
+    var id: String { rawValue }
+}
+
+enum ConformMode: Int, CaseIterable, Identifiable {
+    case add = 1, txOnly = 0, replace = 2, merge = 3
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .add: return "Add as new tracks"
+        case .txOnly: return "Transmitters only"
+        case .replace: return "Replace a track"
+        case .merge: return "Merge transmitters"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .add: return "Recorder file plus a TX track per transmitter"
+        case .txOnly: return "New polywav matching each recorder file"
+        case .replace: return "Swap the matching recorder track for its transmitter"
+        case .merge: return "No recorder: one polywav per stretch of timecode"
+        }
+    }
 }
 
 enum OutputType: String, CaseIterable, Identifiable {
@@ -128,6 +211,20 @@ final class CardModel: ObservableObject {
     @Published var tcFrom = "" { didSet { save(tcFrom, "tcFrom") } }
     @Published var tcTo = "" { didSet { save(tcTo, "tcTo") } }
 
+    @Published var appearance: AppAppearance = .dark { didSet { save(appearance.rawValue, "appearance") } }
+
+    // Conform
+    @Published var conformMode: ConformMode = .add { didSet { save(conformMode.rawValue, "conformMode") } }
+    @Published var conformAlign = true { didSet { save(conformAlign, "conformAlign") } }
+    @Published var conformOffsetMs: Double = 0 { didSet { save(conformOffsetMs, "conformOffsetMs") } }
+    @Published var conformReplaceTrack = "" { didSet { save(conformReplaceTrack, "conformReplaceTrack") } }
+    @Published var conformMatchLevel = true { didSet { save(conformMatchLevel, "conformMatchLevel") } }
+    @Published var conformReport: URL? = nil
+    @Published var conformResults: [String] = []
+    @Published var isConforming = false
+
+    var transmitterCards: [LoadedCard] { cards.filter { cp_card_is_transmitter($0.handle) != 0 } }
+
     private func save(_ v: Any, _ key: String) { UserDefaults.standard.set(v, forKey: key) }
 
     private var cancelFlag = CancelFlag()
@@ -148,6 +245,12 @@ final class CardModel: ObservableObject {
         if let n = d.object(forKey: "maxFileSize") as? NSNumber, let m = MaxFileSize(rawValue: n.uint64Value) { maxFileSize = m }
         tcFrom = d.string(forKey: "tcFrom") ?? ""
         tcTo = d.string(forKey: "tcTo") ?? ""
+        if let v = d.string(forKey: "appearance"), let a = AppAppearance(rawValue: v) { appearance = a }
+        if d.object(forKey: "conformMode") != nil, let m = ConformMode(rawValue: d.integer(forKey: "conformMode")) { conformMode = m }
+        if d.object(forKey: "conformAlign") != nil { conformAlign = d.bool(forKey: "conformAlign") }
+        conformOffsetMs = d.double(forKey: "conformOffsetMs")
+        conformReplaceTrack = d.string(forKey: "conformReplaceTrack") ?? ""
+        if d.object(forKey: "conformMatchLevel") != nil { conformMatchLevel = d.bool(forKey: "conformMatchLevel") }
     }
 
     // MARK: cards
@@ -207,6 +310,10 @@ final class CardModel: ObservableObject {
                     let nm = String(cString: cp_take_track_name(t, s))
                     names.append(nm.isEmpty ? "\(s + 1)" : "\(s + 1):\(nm)")
                 }
+                let isTX = p.source == 1
+                let folderName = String(cString: cp_take_folder_name(t))
+                let day = RecDate.fromUserBits(p.userbits) ?? (isTX ? nil : RecDate.fromFolder(folderName))
+                let pull = (p.fps_index == 0 || p.fps_index == 3) ? 1.001 : 1.0
                 rows.append(TakeRow(
                     id: "\(card.id.uuidString)-\(i)", cardID: card.id, index: i,
                     card: card.displayName,
@@ -223,8 +330,23 @@ final class CardModel: ObservableObject {
                     trackMask: p.track_mask,
                     trackNames: names.joined(separator: "  "),
                     seconds: p.sample_rate > 0 ? Double(p.samples) / Double(p.sample_rate) : 0,
-                    sizeBytes: p.size_lba * 512))
+                    sizeBytes: p.size_lba * 512,
+                    isTX: isTX,
+                    unit: isTX ? card.label : "",
+                    dayKey: day?.0 ?? -1,
+                    dayCode: day?.1 ?? "",
+                    startSec: p.sample_rate > 0 ? Double(p.tc_samples) / Double(p.sample_rate) * pull : 0))
             }
+        }
+        // Which transmitters were recording during each recorder take.
+        let tx = rows.filter { $0.isTX && $0.dayKey > 0 }
+        for i in rows.indices where !rows[i].isTX && rows[i].dayKey > 0 {
+            let r = rows[i]
+            var units: [String] = []
+            for t in tx where t.dayKey == r.dayKey && min(t.endSec, r.endSec) - max(t.startSec, r.startSec) > 1 {
+                if !units.contains(t.unit) { units.append(t.unit) }
+            }
+            rows[i].coverage = units.joined(separator: ", ")
         }
         takes = rows
         rebuildFolders()
@@ -257,74 +379,181 @@ final class CardModel: ObservableObject {
 
     func stop() { cancelFlag.cancelled = true }
 
+    private func currentOptions(outDir: String, forcePolyReport: Bool = false) -> OptionsSnapshot {
+        OptionsSnapshot(outDir: outDir, type: forcePolyReport && outputType == .bwfMono ? .bwfPoly : outputType,
+                        bits: bitDepth.rawValue,
+                        tracks: UInt32(truncatingIfNeeded: trackSelect) & 0xFFFFFF,
+                        sceneNames: sceneTakeNames, tc: timecodeMode, tcOffset: tcOffsetMs,
+                        force48k: force48k, skipExisting: skipExisting, report: forcePolyReport || soundReport,
+                        outRate: UInt32(outputRate.rawValue), maxBytes: maxFileSize.rawValue,
+                        tcFrom: tcFrom.trimmingCharacters(in: .whitespaces),
+                        tcTo: tcTo.trimmingCharacters(in: .whitespaces))
+    }
+
+    private func validRanges() -> Bool {
+        for (name, tc) in [("From", tcFrom), ("To", tcTo)] where !tc.isEmpty && !Self.isValidTimecode(tc) {
+            append("\(name) timecode '\(tc)' isn't valid. Use HH:MM:SS:FF, or leave it empty."); return false
+        }
+        return true
+    }
+
     func convertSelected() {
         guard let out = outputFolder else { append("Choose an output folder first."); return }
         let rows = takes.filter { selection.contains($0.id) }
             .sorted { ($0.card, $0.folder, $0.slot) < ($1.card, $1.folder, $1.slot) }
         guard !rows.isEmpty else { append("Select at least one take to convert."); return }
-        for (name, tc) in [("From", tcFrom), ("To", tcTo)] where !tc.isEmpty && !Self.isValidTimecode(tc) {
-            append("\(name) timecode '\(tc)' isn't valid. Use HH:MM:SS:FF, or leave it empty."); return
-        }
-
-        let opts = OptionsSnapshot(outDir: out.path, type: outputType, bits: bitDepth.rawValue,
-                                   tracks: UInt32(truncatingIfNeeded: trackSelect) & 0xFFFFFF,
-                                   sceneNames: sceneTakeNames, tc: timecodeMode, tcOffset: tcOffsetMs,
-                                   force48k: force48k, skipExisting: skipExisting, report: soundReport,
-                                   outRate: UInt32(outputRate.rawValue), maxBytes: maxFileSize.rawValue,
-                                   tcFrom: tcFrom.trimmingCharacters(in: .whitespaces),
-                                   tcTo: tcTo.trimmingCharacters(in: .whitespaces))
+        guard validRanges() else { return }
+        let opts = currentOptions(outDir: out.path)
         let cardsByID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
         let flag = CancelFlag(); cancelFlag = flag
         isConverting = true; progress = 0
         append("Converting \(rows.count) take(s) to \(out.path)")
-
         Task.detached(priority: .userInitiated) {
-            let total = rows.reduce(UInt64(0)) { $0 + max($1.sizeBytes, 1) }
-            var doneBytes: UInt64 = 0
-            var files = 0, failed = 0
-            var converted: [UUID: [Int32]] = [:]
-            for row in rows {
-                if flag.cancelled { break }
-                guard let card = cardsByID[row.cardID], let t = cp_card_take(card.handle, row.index) else { continue }
-                let label = "\(row.folder)/\(row.slotText)"
-                let box = ProgressBox(flag: flag) { done, all in
-                    let frac = all > 0 ? Double(done) / Double(all) : 1
-                    let overall = (Double(doneBytes) + frac * Double(max(row.sizeBytes, 1))) / Double(total)
-                    Task { @MainActor in self.progress = overall; self.progressText = label }
-                }
-                var err = [CChar](repeating: 0, count: 512)
-                let r: Int32 = withExtendedLifetime(box) {
-                    opts.withCOptions { o -> Int32 in
-                        let ctx = Unmanaged.passUnretained(box).toOpaque()
-                        return cp_convert_take(card.handle, t, o, progressTrampoline, ctx, &err, 512)
-                    }
-                }
-                let msg: String
-                if r < 0 { failed += 1; msg = "\(label): \(String(cString: err))" }
-                else if r == 0 { msg = "\(label): skipped (outside timecode range, no tracks selected, or files exist)" }
-                else { files += Int(r); msg = "\(label): \(r) file(s)"; converted[row.cardID, default: []].append(row.index) }
-                doneBytes += max(row.sizeBytes, 1)
-                await MainActor.run { self.append(msg) }
-            }
-            if opts.report {
-                for (cardID, idxs) in converted {
-                    guard let card = cardsByID[cardID] else { continue }
-                    var byFolder: [Int32: [Int32]] = [:]
-                    for i in idxs { if let t = cp_card_take(card.handle, i) { byFolder[t.pointee.folder, default: []].append(i) } }
-                    for (folder, list) in byFolder {
-                        var l = list
-                        let count = Int32(l.count)
-                        _ = opts.withCOptions { o in cp_write_sound_report(card.handle, folder, &l, count, o, "CardPull V1.0") }
-                    }
-                }
-            }
+            let r = Self.convert(rows: rows, cardsByID: cardsByID, opts: opts, flag: flag,
+                                 progress: { v, label in Task { @MainActor in self.progress = v; self.progressText = label } },
+                                 log: { msg in Task { @MainActor in self.append(msg) } })
             let cancelled = flag.cancelled
             await MainActor.run {
                 self.isConverting = false
                 self.progress = 1
                 self.progressText = ""
-                self.append(cancelled ? "Stopped. \(files) file(s) written." :
-                                        "Done: \(files) file(s) written, \(failed) failed.")
+                self.append(cancelled ? "Stopped. \(r.files) file(s) written." :
+                                        "Done: \(r.files) file(s) written, \(r.failed) failed.")
+            }
+        }
+    }
+
+    /// Converts takes (on a background thread). Returns files written, failures and the
+    /// sound reports written, as (folder output path, CSV path).
+    nonisolated static func convert(rows: [TakeRow], cardsByID: [UUID: LoadedCard], opts: OptionsSnapshot, flag: CancelFlag,
+                                    progress: @escaping (Double, String) -> Void,
+                                    log: @escaping (String) -> Void) -> (files: Int, failed: Int, reports: [String]) {
+        let total = rows.reduce(UInt64(0)) { $0 + max($1.sizeBytes, 1) }
+        var doneBytes: UInt64 = 0
+        var files = 0, failed = 0
+        var converted: [UUID: [Int32]] = [:]
+        for row in rows {
+            if flag.cancelled { break }
+            guard let card = cardsByID[row.cardID], let t = cp_card_take(card.handle, row.index) else { continue }
+            let label = "\(row.folder)/\(row.slotText)"
+            let before = doneBytes
+            let box = ProgressBox(flag: flag) { done, all in
+                let frac = all > 0 ? Double(done) / Double(all) : 1
+                progress((Double(before) + frac * Double(max(row.sizeBytes, 1))) / Double(total), label)
+            }
+            var err = [CChar](repeating: 0, count: 512)
+            let r: Int32 = withExtendedLifetime(box) {
+                opts.withCOptions { o -> Int32 in
+                    let ctx = Unmanaged.passUnretained(box).toOpaque()
+                    return cp_convert_take(card.handle, t, o, progressTrampoline, ctx, &err, 512)
+                }
+            }
+            if r < 0 { failed += 1; log("\(label): \(String(cString: err))") }
+            else if r == 0 { log("\(label): skipped (outside timecode range, no tracks selected, or files exist)"); converted[row.cardID, default: []].append(row.index) }
+            else { files += Int(r); log("\(label): \(r) file(s)"); converted[row.cardID, default: []].append(row.index) }
+            doneBytes += max(row.sizeBytes, 1)
+        }
+        var reports: [String] = []
+        if opts.report {
+            for (cardID, idxs) in converted {
+                guard let card = cardsByID[cardID] else { continue }
+                var byFolder: [Int32: [Int32]] = [:]
+                var names: [Int32: String] = [:]
+                for i in idxs {
+                    if let t = cp_card_take(card.handle, i) {
+                        byFolder[t.pointee.folder, default: []].append(i)
+                        names[t.pointee.folder] = String(cString: cp_take_folder_name(t))
+                    }
+                }
+                for (folder, list) in byFolder {
+                    var l = list
+                    let count = Int32(l.count)
+                    let ok = opts.withCOptions { o in cp_write_sound_report(card.handle, folder, &l, count, o, "CardPull V1.0") }
+                    if ok == 0, let n = names[folder] {
+                        reports.append("\(opts.outDir)/\(n)/SoundReport_\(n).csv")
+                    }
+                }
+            }
+        }
+        return (files, failed, reports)
+    }
+
+    // MARK: conform
+
+    /// Conform transmitter cards. Recorder files come from the chosen sound report, or
+    /// else the selected recorder takes are converted first (poly, with a sound report).
+    /// `dayCode` limits merge mode to one day (MMDDYY).
+    func conform(dayCode: String?) {
+        guard let out = outputFolder else { append("Choose an output folder first."); return }
+        let tx = transmitterCards
+        guard !tx.isEmpty else { append("Load a transmitter card to conform."); return }
+        let mode = conformMode
+        var reportPaths: [String] = []
+        var recRows: [TakeRow] = []
+        if mode != .merge {
+            if let r = conformReport { reportPaths = [r.path] }
+            else {
+                recRows = takes.filter { selection.contains($0.id) && !$0.isTX }
+                    .sorted { ($0.card, $0.folder, $0.slot) < ($1.card, $1.folder, $1.slot) }
+                guard !recRows.isEmpty else {
+                    append("Select recorder takes to conform, or choose a sound report."); return
+                }
+                guard validRanges() else { return }
+            }
+        }
+        let convOpts = currentOptions(outDir: out.path, forcePolyReport: true)
+        let cardsByID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+        let txHandles: [OpaquePointer?] = tx.map { $0.handle }
+        let settings = ConformSnapshot(mode: mode, align: conformAlign, offsetMs: conformOffsetMs,
+                                       replaceTrack: conformReplaceTrack.trimmingCharacters(in: .whitespaces),
+                                       matchLevel: conformMatchLevel, outRate: outputRate == .keep ? 48000 : UInt32(outputRate.rawValue),
+                                       bits: bitDepth.rawValue, dayCode: mode == .merge ? (dayCode ?? "") : "")
+        let flag = CancelFlag(); cancelFlag = flag
+        let givenReports = reportPaths, recTakes = recRows
+        isConforming = true; isConverting = true; progress = 0
+        conformResults = []
+        append("Conforming with \(tx.map(\.label).joined(separator: ", "))")
+        Task.detached(priority: .userInitiated) {
+            var reports = givenReports
+            if !recTakes.isEmpty {
+                await MainActor.run { self.append("Converting \(recTakes.count) recorder take(s) first") }
+                let r = Self.convert(rows: recTakes, cardsByID: cardsByID, opts: convOpts, flag: flag,
+                                     progress: { v, label in Task { @MainActor in self.progress = v * 0.5; self.progressText = label } },
+                                     log: { msg in Task { @MainActor in self.append(msg) } })
+                reports = r.reports
+            }
+            var written = 0, failedRuns = 0
+            let mergeDir = out.appendingPathComponent(settings.dayCode.isEmpty ? "Merged" : "Merged_" + settings.dayCode).path
+            let jobs: [(csv: String, out: String)] = mode == .merge
+                ? [(csv: "", out: mergeDir)]
+                : reports.map { (csv: $0, out: URL(fileURLWithPath: $0).deletingLastPathComponent().path + "_Conformed") }
+            for (n, job) in jobs.enumerated() where !flag.cancelled {
+                let base = recTakes.isEmpty ? 0.0 : 0.5
+                let share = (1 - base) / Double(max(jobs.count, 1))
+                let box = ProgressBox(flag: flag) { done, all in
+                    let f = all > 0 ? Double(done) / Double(all) : 1
+                    Task { @MainActor in self.progress = base + share * (Double(n) + f); self.progressText = "conforming" }
+                }
+                let logBox = LogBox { line in Task { @MainActor in self.conformResults.append(line); self.append(line) } }
+                var err = [CChar](repeating: 0, count: 512)
+                let r: Int32 = withExtendedLifetime((box, logBox)) {
+                    settings.withCOptions(report: job.csv, outDir: job.out, log: logBox) { o in
+                        txHandles.withUnsafeBufferPointer { buf in
+                            cp_conform(buf.baseAddress, Int32(buf.count), o, progressTrampoline,
+                                       Unmanaged.passUnretained(box).toOpaque(), &err, 512)
+                        }
+                    }
+                }
+                let msg = r < 0 ? "Conform failed: \(String(cString: err))" : "\(r) file(s) written to \(job.out)"
+                if r < 0 { failedRuns += 1 } else { written += Int(r) }
+                await MainActor.run { self.append(msg) }
+            }
+            let cancelled = flag.cancelled
+            await MainActor.run {
+                self.isConforming = false; self.isConverting = false
+                self.progress = 1; self.progressText = ""
+                if jobs.isEmpty { self.append("Nothing to conform: no sound report was written.") }
+                self.append(cancelled ? "Stopped." : "Conform done: \(written) file(s), see ConformReport.csv")
             }
         }
     }
@@ -355,6 +584,58 @@ final class ProgressBox {
         let pct = total > 0 ? Int(done * 200 / total) : 200
         if pct != last { last = pct; update(done, total) }
         return flag.cancelled ? 1 : 0
+    }
+}
+
+final class LogBox {
+    let f: (String) -> Void
+    init(_ f: @escaping (String) -> Void) { self.f = f }
+}
+
+let logTrampoline: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void = { ctx, line in
+    guard let ctx, let line else { return }
+    Unmanaged<LogBox>.fromOpaque(ctx).takeUnretainedValue().f(String(cString: line))
+}
+
+struct ConformSnapshot: Sendable {
+    let mode: ConformMode
+    let align: Bool
+    let offsetMs: Double
+    let replaceTrack: String
+    let matchLevel: Bool
+    let outRate: UInt32
+    let bits: Int
+    let dayCode: String
+
+    func withCOptions<R>(report: String, outDir: String, log: LogBox, _ body: (UnsafePointer<cp_conform_options>) -> R) -> R {
+        var o = cp_conform_options()
+        cp_conform_options_default(&o)
+        switch mode {
+        case .add: o.mode = CP_CONFORM_ADD_TRACKS
+        case .txOnly: o.mode = CP_CONFORM_TX_ONLY
+        case .replace: o.mode = CP_CONFORM_REPLACE_TRACK
+        case .merge: o.mode = CP_CONFORM_MERGE_TX
+        }
+        o.auto_align = align ? 1 : 0
+        o.offset_ms = offsetMs
+        o.match_level = matchLevel ? 1 : 0
+        o.out_rate = outRate
+        o.bits = Int32(bits)
+        o.log = logTrampoline
+        o.log_ctx = Unmanaged.passUnretained(log).toOpaque()
+        return report.withCString { rp in
+            outDir.withCString { od in
+                replaceTrack.withCString { rt in
+                    dayCode.withCString { dc in
+                        o.report_csv = report.isEmpty ? nil : rp
+                        o.out_dir = od
+                        o.replace_track = replaceTrack.isEmpty ? nil : rt
+                        o.only_date = dayCode.isEmpty ? nil : dc
+                        return withUnsafePointer(to: &o) { body($0) }
+                    }
+                }
+            }
+        }
     }
 }
 

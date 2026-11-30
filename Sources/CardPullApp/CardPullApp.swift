@@ -10,6 +10,7 @@ struct CardPullApp: App {
         WindowGroup("CardPull") {
             ContentView().environmentObject(model)
         }
+        .defaultSize(width: 1320, height: 840)
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About CardPull") { Updater.showAbout() }
@@ -17,6 +18,13 @@ struct CardPullApp: App {
             }
             CommandGroup(replacing: .newItem) {
                 Button("Find Cards") { model.findCards() }.keyboardShortcut("f", modifiers: [.command, .shift])
+            }
+            CommandGroup(after: .sidebar) {
+                Picker("Appearance", selection: $model.appearance) {
+                    Text("System").tag(AppAppearance.system)
+                    Text("Dark").tag(AppAppearance.dark)
+                    Text("Daylight").tag(AppAppearance.light)
+                }
             }
         }
     }
@@ -42,7 +50,7 @@ enum Updater {
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationVersion: "1.0",
             .version: "build \(build) (\(commit))",
-            .credits: NSAttributedString(string: "Converts Zaxcom Deva/Nova-style recorder cards to Broadcast WAV."),
+            .credits: NSAttributedString(string: "Converts Zaxcom recorder and transmitter cards to Broadcast WAV, and conforms transmitter audio to recorder files."),
         ])
     }
 
