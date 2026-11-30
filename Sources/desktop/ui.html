@@ -171,6 +171,7 @@ input[type=range] { accent-color: var(--accent); }
     <span id="sprog"></span>
     <button class="link" style="color:var(--sub)" data-act="log">Log</button>
     <button class="link" style="color:var(--sub)" data-act="look" id="look"></button>
+    <button class="link" style="color:var(--sub)" data-act="update" id="upd">Check for Updates</button>
     <span>Cards are opened read-only</span>
   </div>
 </div>
@@ -493,6 +494,7 @@ document.addEventListener('click', async (e) => {
     case 'tracks': trackDialog(); break;
     case 'primary': await primary(); break;
     case 'stop': await api('stop', {}); break;
+    case 'update': checkUpdates(true); break;
     case 'log': $('logpop').hidden = !$('logpop').hidden; renderStatus(); $('logpop').scrollTop = 1e9; break;
     case 'look': setS('appearance', document.body.className === 'dark' ? 'light' : 'dark'); renderChrome(); if (S.set.view === 'sync') renderSync(); break;
     case 'openreport': { const p = await pickPath({ title: 'Choose a ConformReport.csv', mode: 'file', ext: '.csv' }); if (p) await addSyncReport(p); break; }
@@ -803,17 +805,61 @@ function drawSync(ex, r) {
 window.addEventListener('resize', () => { if (S.set.view === 'sync' && S.sync.ex) renderSync(); });
 window.addEventListener('pagehide', () => { navigator.sendBeacon && fetch('/api/bye', { method: 'POST', keepalive: true, headers: { 'X-Card-Pull-Token': TOKEN } }).catch(() => {}); });
 
+/* ---------------------------------------------------------------- updates */
+// The repository is public, so this asks GitHub directly (no sign-in). It compares the
+// commit this copy was built from with the one the "latest" download was built from.
+function msgBox(title, html, buttons) {
+  return new Promise((resolve) => {
+    const close = (v) => { $('modal').innerHTML = ''; document.removeEventListener('keydown', key); resolve(v); };
+    const key = (e) => { if (e.key === 'Escape') close(''); };
+    $('modal').innerHTML = `<div class="modal-bg"><div class="modal" style="width:520px" role="dialog" aria-label="${esc(title)}"><header>${esc(title)}</header>` +
+      `<div style="padding:4px 16px 14px;font-size:13px;line-height:1.5;overflow:auto">${html}</div><footer>` +
+      buttons.map((b, i) => `<button class="btn small" data-mb="${esc(b.v)}"${i === buttons.length - 1 ? ' style="background:var(--accent);color:#fff;border:0"' : ''}>${esc(b.label)}</button>`).join('') +
+      `</footer></div></div>`;
+    $('modal').querySelectorAll('[data-mb]').forEach((el) => { el.onclick = () => close(el.dataset.mb); });
+    document.addEventListener('keydown', key);
+  });
+}
+async function checkUpdates(manual) {
+  const gh = (p) => fetch(`https://api.github.com/repos/${S.repo}/${p}`, { headers: { Accept: 'application/vnd.github+json' } })
+    .then((r) => { if (!r.ok) throw new Error('GitHub answered ' + r.status); return r.json(); });
+  let rel;
+  try { rel = await gh('releases/tags/latest'); }
+  catch (e) { if (manual) msgBox('Couldn’t check for updates', `<p>Card Pull couldn’t reach GitHub. Check your internet connection and try again.</p>`, [{ label: 'OK', v: '' }]); return; }
+  const latest = String(rel.target_commitish || '');
+  const mine = S.commit || 'local';
+  if (mine !== 'local' && latest.startsWith(mine)) {
+    S.update = null; $('upd').textContent = 'Check for Updates'; $('upd').style.color = 'var(--sub)';
+    if (manual) msgBox('Card Pull is up to date', `<p>You have the latest build (${esc(mine)}).</p>`, [{ label: 'OK', v: '' }]);
+    return;
+  }
+  let news = [];
+  if (mine !== 'local') { try { const c = await gh(`compare/${mine}...${latest}`); news = (c.commits || []).map((k) => k.commit.message.split('\n')[0]).reverse(); } catch (e) { /* older build GitHub can't compare */ } }
+  S.update = { latest, news };
+  $('upd').textContent = 'Update Available'; $('upd').style.color = 'var(--accent)';
+  if (!manual) return;
+  const list = news.length ? `<p style="margin:8px 0 4px">What’s new:</p><ul style="margin:0;padding-left:20px">${news.slice(0, 12).map((n) => `<li>${esc(n)}</li>`).join('')}${news.length > 12 ? `<li>…and ${news.length - 12} more</li>` : ''}</ul>` : '';
+  const how = S.platform === 'windows' ? 'Unzip it and replace your Card Pull folder with the new one.'
+            : S.appimage ? 'Replace your Card Pull AppImage with the new one, then make it executable (chmod +x).'
+            : 'Replace your copy with the new one.';
+  const v = await msgBox('A newer Card Pull is available', `<p>This copy was built from ${esc(mine)}; the latest is ${esc(latest.slice(0, 7))}.</p>${list}<p style="margin-top:10px">${how} Your settings are kept.</p>`,
+    [{ label: 'Later', v: '' }, { label: 'Download', v: 'dl' }]);
+  if (v === 'dl') { await api('update/download', {}); log('Opened the download for the latest Card Pull in your browser'); }
+}
+
 /* ---------------------------------------------------------------- start */
 (async function start() {
   try {
     const st = await apiGet('state');
     S.platform = st.platform; S.aac = st.aac; S.defaultOutput = st.defaultOutput;
+    S.commit = st.commit; S.repo = st.repo || 'gfssound/card-pull'; S.appimage = !!st.appimage;
     S.set = Object.assign({}, DEFAULTS, st.settings || {});
     if (!S.aac && S.set.format === 'aac') S.set.format = 'mp3';
     document.title = 'Card Pull';
   } catch (e) { document.body.innerHTML = '<p style="padding:40px">Card Pull isn’t running. Start it again from its app icon.</p>'; return; }
   fixGroup(); renderAll();
   poll();
+  setTimeout(() => checkUpdates(false), 3000);
 })();
 </script>
 </body>

@@ -225,9 +225,13 @@ Card Pull remembers your settings between launches, and updates differently on t
 
 *The same window in Daylight.*
 
-**Updating on the Mac.** **Card Pull ▸ Check for Updates…** runs **Update Card Pull.command** from the folder the app was built in. It downloads the latest code with your GitHub login, rebuilds, and reopens the app. If the build fails, it opens `build-log.txt`, and your current version stays installed. A copy downloaded as a zip from Releases can't update itself this way.
+**Checking for updates.** Card Pull asks GitHub whether there's a newer build and lists what's new; if you're up to date it says so. No GitHub account is needed.
 
-**Updating on Windows and Linux.** Download the new version from the repository's **Releases** page and replace the old one. Settings are kept.
+- **Mac, built from source:** **Card Pull ▸ Check for Updates…**, then **Update**. It runs **Update Card Pull.command** from the folder the app was built in, which downloads the latest code, rebuilds, and reopens the app. If the build fails, it opens `build-log.txt`, and your current version stays installed.
+- **Mac, downloaded from Releases:** **Card Pull ▸ Check for Updates…**, then **Download**. Unzip it and drag the new Card Pull over the old one in Applications.
+- **Windows and Linux:** click **Check for Updates** in the status bar. Card Pull also checks by itself a few seconds after it opens, and the link turns into **Update Available** when there's a newer build. **Download** opens the new zip (Windows) or AppImage (Linux) in your browser; replace your copy with it.
+
+Settings are kept across updates.
 
 | Platform | Settings are stored in |
 | --- | --- |
@@ -251,7 +255,7 @@ Most problems are a card that isn't where Card Pull looks, or a missing transmit
 | “Load the LAV02 card to compare before conform.” (Sync) | Load that transmitter card. **After conform** works without it |
 | Imported files can't be ticked | That's expected: imported audio is listed only |
 | A conformed file sounds wrong | Open it in **Sync** and play **▶ Both**. If it was played while conform was still writing it, play it again once the job finishes |
-| Check for Updates says it expected “Update Card Pull.command” | Double-click **Update Card Pull.command** in your Card Pull source folder |
+| “Couldn’t check for updates” | Card Pull couldn’t reach GitHub: check your internet connection. You can always download the newest build from the **Releases** page |
 
 **Tips**
 

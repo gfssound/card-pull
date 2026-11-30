@@ -660,6 +660,11 @@ static void handler(request *r, response *s) {
     if (!strcmp(path, "state")) {
         buf b = {0}; js_open(&b, '{');
         js_kstr(&b, "version", CARD_PULL_VERSION);
+        js_kstr(&b, "commit", CARD_PULL_COMMIT);
+        js_kstr(&b, "repo", CARD_PULL_REPO);
+#if !defined(_WIN32) && !defined(__APPLE__)
+        js_kbool(&b, "appimage", getenv("APPIMAGE") != NULL);
+#endif
 #ifdef _WIN32
         js_kstr(&b, "platform", "windows");
 #elif defined(__APPLE__)
@@ -789,6 +794,18 @@ static void handler(request *r, response *s) {
     }
     if (!strcmp(path, "sync/load")) { api_sync_load(r, s); return; }
     if (!strcmp(path, "sync/pcm")) { api_sync_pcm(r, s); return; }
+    if (!strcmp(path, "update/download")) {
+        /* Only ever opens this app's own download on GitHub: nothing from the request goes into the URL. */
+#ifdef _WIN32
+        open_url("https://github.com/" CARD_PULL_REPO "/releases/download/latest/Card-Pull-Windows-x64.zip");
+#elif defined(__APPLE__)
+        open_url("https://github.com/" CARD_PULL_REPO "/releases/download/latest/Card-Pull-macOS.zip");
+#else
+        open_url(getenv("APPIMAGE") ? "https://github.com/" CARD_PULL_REPO "/releases/download/latest/Card-Pull-Linux-x86_64.AppImage"
+                                    : "https://github.com/" CARD_PULL_REPO "/releases/tag/latest");
+#endif
+        buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
+    }
     if (!strcmp(path, "reveal")) { const char *p = req_param(r, "path"); if (p) reveal_in_file_manager(p); buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return; }
     if (!strcmp(path, "bye")) { g_quit_at = now_ms() + 8000; buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return; }
     if (!strcmp(path, "quit")) { g_quit_at = now_ms(); buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return; }
@@ -811,7 +828,7 @@ int main(int argc, char **argv) {
     random_token(g_token, sizeof g_token);
     if (server_start(&g_port)) { fprintf(stderr, "Card Pull couldn't start its window server.\n"); return 1; }
     g_last_request = now_ms();
-    app_log("Card Pull %s ready", CARD_PULL_VERSION);
+    app_log("Card Pull %s (%s) ready", CARD_PULL_VERSION, CARD_PULL_COMMIT);
     for (int i = 1; i < argc; i++) {                                         /* cards dropped on the app */
         if (!strcmp(argv[i], "--url-file")) { i++; continue; }
         if (argv[i][0] != '-') add_card(argv[i], 0);

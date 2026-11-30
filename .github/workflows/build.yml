@@ -35,6 +35,7 @@ jobs:
           for i in $(seq 1 40); do [ -s url.txt ] && break; sleep 0.25; done
           URL=$(head -1 url.txt); T=${URL##*t=}; BASE=${URL%%/?t=*}
           curl -fsS -H "X-Card-Pull-Token: $T" "$BASE/api/state" | grep -q '"platform":"linux"'
+          curl -fsS -H "X-Card-Pull-Token: $T" "$BASE/api/state" | grep -q "\"commit\":\"${GITHUB_SHA::7}\""
           curl -fsS "$URL" | grep -q 'CONFORMED FILES'
           test "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/state")" = 403
           kill %1
@@ -82,6 +83,7 @@ jobs:
           $url = (Get-Content url.txt -First 1).Trim(); $token = ($url -split '\?t=')[1]; $base = ($url -split '/\?t=')[0]
           $state = Invoke-RestMethod -Uri "$base/api/state" -Headers @{ 'X-Card-Pull-Token' = $token }
           if ($state.platform -ne 'windows') { throw "unexpected state: $($state | ConvertTo-Json)" }
+          if ($state.commit -ne $env:GITHUB_SHA.Substring(0,7)) { throw "build not stamped with its commit: $($state.commit)" }
           $page = Invoke-WebRequest -Uri $url -UseBasicParsing
           if ($page.Content -notmatch 'CONFORMED FILES') { throw 'window page missing' }
           $fs = Invoke-RestMethod -Uri "$base/api/fs" -Method Post -Headers @{ 'X-Card-Pull-Token' = $token } -Body 'path=C:/'

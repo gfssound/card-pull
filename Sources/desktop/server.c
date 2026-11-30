@@ -403,6 +403,16 @@ void open_app_window(const char *url) {
 #endif
 }
 
+void open_url(const char *url) {
+#ifdef _WIN32
+    ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
+#elif defined(__APPLE__)
+    char *argv[] = { "open", (char *)url, NULL }; spawn("open", argv);
+#else
+    char *argv[] = { "xdg-open", (char *)url, NULL }; spawn("xdg-open", argv);
+#endif
+}
+
 void reveal_in_file_manager(const char *path) {
 #ifdef _WIN32
     char p[1024]; snprintf(p, sizeof p, "%s", path);

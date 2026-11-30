@@ -35,6 +35,16 @@ else
   DESKTOP_STD  = -std=gnu11 -D_DEFAULT_SOURCE
 endif
 
+# The commit this build comes from, so the app can tell when GitHub has a newer one.
+ifneq ($(GITHUB_SHA),)
+  GIT_COMMIT := $(shell echo $(GITHUB_SHA) | cut -c1-7)
+else
+  GIT_COMMIT := $(shell git rev-parse --short=7 HEAD 2>/dev/null)
+endif
+ifeq ($(GIT_COMMIT),)
+  GIT_COMMIT := local
+endif
+
 desktop: $(DESKTOP_EXE)
 
 Sources/desktop/ui_html.c: Sources/desktop/ui.html
@@ -46,7 +56,7 @@ build/cardpull_res.o: Resources/windows/cardpull.rc Resources/windows/cardpull.i
 
 $(DESKTOP_EXE): $(DESKTOP) Sources/desktop/desktop.h $(CORE) $(HDRS) build/libmp3lame.a $(DESKTOP_RES)
 	@mkdir -p build
-	$(CC) -O2 -Wall -Wextra -Wno-format-truncation $(DESKTOP_STD) -ffp-contract=off -ISources/CardPullCore/include -ISources/CardPullCore -ISources/desktop -ISources/LAME/include \
+	$(CC) -O2 -Wall -Wextra -Wno-format-truncation $(DESKTOP_STD) -DCARD_PULL_COMMIT=\"$(GIT_COMMIT)\" -ffp-contract=off -ISources/CardPullCore/include -ISources/CardPullCore -ISources/desktop -ISources/LAME/include \
 	  -o $@ $(DESKTOP) $(CORE) build/libmp3lame.a -lm $(DESKTOP_LIBS) $(FRAMEWORKS)
 
 app:

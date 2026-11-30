@@ -1,30 +1,54 @@
 # Card Pull
 
-A Mac app and command-line tool that converts recordings on Zaxcom **Deva / Nova / Maxx-style** recorder media
-(`ZFILES/ZDIR.ZZZ` + `ZBLK####.ZAX`) and Zaxcom **wireless-transmitter (TRX / ZFR) cards** (`<unit>/ZDIR.ZZZ`)
-into Broadcast WAV files, with the same layout and metadata that ZaxConvert produces.
-It's an independent reimplementation: it contains no code, artwork, or names from the original app.
+[![Build](https://github.com/gfssound/card-pull/actions/workflows/build.yml/badge.svg)](https://github.com/gfssound/card-pull/actions/workflows/build.yml)
+
+An app for Mac, Windows and Linux, plus a command-line tool, that converts recordings on Zaxcom **Deva / Nova / Maxx-style**
+recorder media (`ZFILES/ZDIR.ZZZ` + `ZBLK####.ZAX`) and Zaxcom **wireless-transmitter (TRX / ZFR) cards** (`<unit>/ZDIR.ZZZ`)
+into Broadcast WAV files, with the same layout and metadata that ZaxConvert produces. It also conforms transmitter
+audio to the recorder's files, removing the wireless latency, and shows the result in a Sync view. Cards are only
+ever read. It's an independent reimplementation: it contains no code, artwork, or names from the original app.
 
 **[User Manual](docs/manual/README.md)**: how to load cards, convert, conform and check sync, with photos.
 
-## Build
+## Download
 
-Requires macOS 13+ and Xcode or the Xcode Command Line Tools (`xcode-select --install`).
+The newest build is on the [**Card Pull — latest build**](https://github.com/gfssound/card-pull/releases/tag/latest)
+release, rebuilt by GitHub every time the code changes. Numbered versions are on the
+[Releases](https://github.com/gfssound/card-pull/releases) page.
 
-Easiest: double-click **Build Card Pull.command** in Finder. It installs Apple's Command Line Tools if needed
-(run it again afterwards), builds the app, installs it in `/Applications` (or `~/Applications` if that isn't
-writable) and opens it. If the build fails, the output is saved in `build-log.txt`.
+| | Download | First launch |
+| --- | --- | --- |
+| **Mac** (macOS 13+, Apple silicon and Intel) | [Card-Pull-macOS.zip](https://github.com/gfssound/card-pull/releases/download/latest/Card-Pull-macOS.zip): unzip, drag **Card Pull** to Applications | The app isn't notarized: right-click → **Open**, or **System Settings → Privacy & Security → Open Anyway** |
+| **Windows 10/11** | [Card-Pull-Windows-x64.zip](https://github.com/gfssound/card-pull/releases/download/latest/Card-Pull-Windows-x64.zip): unzip, run `CardPull.exe` | If SmartScreen warns: **More info → Run anyway** |
+| **Linux** (x86-64) | [Card-Pull-Linux-x86_64.AppImage](https://github.com/gfssound/card-pull/releases/download/latest/Card-Pull-Linux-x86_64.AppImage): `chmod +x` it and run it | Opens in a Chrome/Chromium/Edge app window, or your default browser |
+
+No GitHub account is needed to download or update.
 
 ## Updating
 
-Choose **Card Pull → Check for Updates…**, or double-click **Update Card Pull.command**. It downloads the latest code
-from GitHub, shows what's new, rebuilds, replaces the installed app and reopens it. If you're already up to date it
-just says so.
+**Check for Updates** asks GitHub whether there's a newer build and lists what's new. If you're up to date it just
+says so.
 
-The first time, it links your CardPull folder to GitHub and asks you to sign in to GitHub once in your browser (the
-repository is private). It uses GitHub's official command-line tool for that; if it isn't installed, a copy is
-downloaded to `~/Library/Application Support/CardPull`. After that, updates don't ask again. If you move the
-CardPull folder, use the updater in its new location once; the app then remembers the new place.
+* **Mac, built from source** (Build Card Pull.command): **Card Pull → Check for Updates…** → **Update** runs
+  **Update Card Pull.command**, which downloads the latest code, rebuilds, replaces the installed app and reopens it.
+  You can also double-click **Update Card Pull.command** yourself. If you move the CardPull folder, use the updater in
+  its new location once; the app then remembers the new place.
+* **Mac, downloaded zip:** **Card Pull → Check for Updates…** → **Download** gets the new zip; drag the new app over
+  the old one.
+* **Windows and Linux:** **Check for Updates** in the status bar. Card Pull also checks quietly a few seconds after it
+  opens and changes the link to **Update Available** when there's a newer build. **Download** opens the new zip
+  (Windows) or AppImage (Linux) in your browser; replace your copy with it.
+
+Settings are kept across updates.
+
+## Build from source (Mac)
+
+Requires macOS 13+ and Xcode or the Xcode Command Line Tools (`xcode-select --install`).
+
+Easiest: download the code (**Code → Download ZIP**, or `git clone https://github.com/gfssound/card-pull.git`) and
+double-click **Build Card Pull.command** in Finder. It installs Apple's Command Line Tools if needed (run it again
+afterwards), builds the app, installs it in `/Applications` (or `~/Applications` if that isn't writable) and opens
+it. If the build fails, the output is saved in `build-log.txt`.
 
 Or from Terminal:
 
@@ -39,22 +63,23 @@ right-click → **Open** the first time if Gatekeeper blocks it.
 
 ## Windows and Linux
 
-Download from the repository's **Releases** page (**Card Pull — latest build**), rebuilt by GitHub on every push:
-
-* **Windows 10/11:** unzip `Card-Pull-Windows-x64.zip` and run `CardPull.exe`. It opens in its own window (an
-  Edge app window). Windows may warn the first time because the app isn't signed: choose *More info → Run anyway*.
-* **Linux (x86-64):** `chmod +x Card-Pull-Linux-x86_64.AppImage` and run it. It opens in a Chrome/Chromium/Edge
-  app window if one is installed, otherwise in your default browser. `./Card-Pull…AppImage --cli …` runs the
-  command-line tool.
-
-It's the same window as the Mac app — Files and Sync views, Convert and Conform, sound reports, Find Cards (drive
-letters on Windows; `/media`, `/run/media` and `/mnt` on Linux, including mirror cards) — around the same core, so
+It's the same window as the Mac app (Files and Sync views, Convert and Conform, sound reports, Find Cards: drive
+letters on Windows; `/media`, `/run/media` and `/mnt` on Linux, including mirror cards) around the same core, so
 the files it writes are identical. Settings are kept in `%APPDATA%\Card Pull` or `~/.config/card-pull`. AAC needs
-macOS; MP3 and WAV work everywhere. Under the hood it's a small server on `127.0.0.1` that only answers its own
-window (each launch gets a secret token); closing the window quits it a few seconds later, unless a job is running.
+macOS; MP3 and WAV work everywhere. `./Card-Pull…AppImage --cli …` runs the command-line tool on Linux, and
+`cardpull-cli.exe` is the command-line tool on Windows. Under the hood it's a small server on `127.0.0.1` that only
+answers its own window (each launch gets a secret token); closing the window quits it a few seconds later, unless a
+job is running.
 
-Build it yourself with `make desktop` (Linux: gcc; Windows: MSYS2 UCRT64 with gcc, make and python) — see
+Build it yourself with `make desktop` (Linux: gcc; Windows: MSYS2 UCRT64 with gcc, make and python); see
 `.github/workflows/build.yml`. After editing `Sources/desktop/ui.html`, run `python3 tools/embed_ui.py`.
+
+## Releases
+
+Every push to `main` rebuilds all three platforms on GitHub Actions and replaces the downloads on the
+**latest build** release. To publish a numbered version, open **Actions → Build → Run workflow** and type the
+version (for example `0.1.1`); it builds that commit and publishes a **Card Pull 0.1.1** release with the same four
+downloads.
 
 ## The app
 
@@ -65,9 +90,9 @@ Build it yourself with `make desktop` (Linux: gcc; Windows: MSYS2 UCRT64 with gc
 2. The sidebar groups takes **by date** (from user bits, or a `MMDDYY…` folder name; months collapse, the newest
    starts open) or **by card & folder** (cards start collapsed).
    A day shows its recorder and transmitter takes in one list sorted by timecode; the **Source** column marks each
-   `REC` or `TX`, and **Transmitter** shows which transmitters were recording during each recorder take. Filter with
-   All / Recorder / Transmitter / Needs a transmitter. Select takes (click, ⌘-click / shift-click, **Select All**);
-   right-click a day, card or folder to select all of its takes.
+   `REC`, `TX` or `WAV` (imported), and **Transmitter** shows which transmitters were recording during each recorder
+   take. In the date view, **File Filter** shows All, Recorder or Transmitters. Select takes (click, shift-click,
+   **Select All**); right-click a day, card or folder to select all of its takes.
 3. In the right-hand panel, **Convert** holds the output options and the Convert button (⌘↩); **Conform** lines
    transmitter audio up with recorder takes (see below). Files go to `<output>/<folder>/`.
 4. **Appearance**: Dark (default), Daylight or System, from View ▸ Appearance. **File ▸ Add Cards** (⌘O) picks a

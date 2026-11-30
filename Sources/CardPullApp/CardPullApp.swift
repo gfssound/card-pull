@@ -47,9 +47,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-/// Updates are done by "Update Card Pull.command" in the source folder the app
-/// was built from (recorded in Info.plist by build_app.sh).
+/// Check for Updates asks GitHub (the repository is public, so no sign-in) whether
+/// a newer build exists. A copy built from source updates with "Update Card Pull.command"
+/// in that source folder (recorded in Info.plist by build_app.sh); a copy downloaded
+/// from Releases is pointed at the latest download.
 enum Updater {
+    static let repo = "gfssound/card-pull"
     static var commit: String { Bundle.main.object(forInfoDictionaryKey: "CardPullCommit") as? String ?? "unknown" }
     static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?" }
     static var sourceDir: String? { Bundle.main.object(forInfoDictionaryKey: "CardPullSourceDir") as? String }
@@ -62,22 +65,77 @@ enum Updater {
         ])
     }
 
-    static func checkForUpdates() {
-        guard let dir = sourceDir else {
-            alert("This copy of Card Pull doesn't know where its source folder is.",
-                  "Double-click “Update Card Pull.command” in your CardPull folder instead.")
-            return
-        }
+    /// The updater script in the source folder this copy was built from, if it's still there.
+    static var updaterScript: URL? {
+        guard let dir = sourceDir else { return nil }
         let base = URL(fileURLWithPath: dir)
-        let named = base.appendingPathComponent("Update Card Pull.command")
-        let script = FileManager.default.fileExists(atPath: named.path) ? named : base.appendingPathComponent("Update CardPull.command")
-        guard FileManager.default.fileExists(atPath: script.path) else {
-            alert("Couldn't find the updater.",
-                  "Expected “Update Card Pull.command” in \(dir). If you moved the CardPull folder, double-click the updater there instead.")
-            return
+        for name in ["Update Card Pull.command", "Update CardPull.command"] {
+            let u = base.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: u.path) { return u }
         }
-        // Opens Terminal and runs the updater; it quits and relaunches CardPull when done.
-        NSWorkspace.shared.open(script)
+        return nil
+    }
+
+    static func checkForUpdates() {
+        let script = updaterScript
+        let mine = commit
+        // Source builds follow the main branch; downloaded copies follow the "latest" release.
+        let ref = script != nil ? "commits/main" : "releases/tags/latest"
+        fetchJSON("https://api.github.com/repos/\(repo)/\(ref)") { obj in
+            guard let obj = obj, let latest = (obj["sha"] as? String) ?? (obj["target_commitish"] as? String) else {
+                alert("Couldn't check for updates.", "Card Pull couldn't reach GitHub. Check your internet connection and try again.")
+                return
+            }
+            let known = mine != "unknown" && mine != "local"
+            if known && latest.hasPrefix(mine) {
+                alert("Card Pull is up to date.", "You have the latest build (\(mine)).")
+                return
+            }
+            let offer = { (news: [String]) in
+                var text = known ? "This copy was built from \(mine); the latest is \(latest.prefix(7))." : "The latest build is \(latest.prefix(7))."
+                if !news.isEmpty {
+                    text += "\n\nWhat's new:\n" + news.prefix(12).map { "• " + $0 }.joined(separator: "\n")
+                    if news.count > 12 { text += "\n…and \(news.count - 12) more" }
+                }
+                text += script != nil
+                    ? "\n\nUpdate downloads the new code, rebuilds Card Pull in a Terminal window and reopens it."
+                    : "\n\nDownload the new version, unzip it, and drag Card Pull to Applications to replace this one. Your settings are kept."
+                let a = NSAlert()
+                a.messageText = "A newer Card Pull is available."
+                a.informativeText = text
+                a.addButton(withTitle: script != nil ? "Update" : "Download")
+                a.addButton(withTitle: "Later")
+                guard a.runModal() == .alertFirstButtonReturn else { return }
+                if let script = script {
+                    NSWorkspace.shared.open(script)   // Terminal runs it; it reopens Card Pull when done
+                } else if let u = URL(string: "https://github.com/\(repo)/releases/download/latest/Card-Pull-macOS.zip") {
+                    NSWorkspace.shared.open(u)
+                }
+            }
+            guard known else { offer([]); return }
+            fetchJSON("https://api.github.com/repos/\(repo)/compare/\(mine)...\(latest)") { c in
+                let commits = (c?["commits"] as? [[String: Any]]) ?? []
+                let news: [String] = commits.compactMap { k in
+                    guard let m = (k["commit"] as? [String: Any])?["message"] as? String else { return nil }
+                    return m.components(separatedBy: "\n").first
+                }
+                offer(Array(news.reversed()))
+            }
+        }
+    }
+
+    /// GET a GitHub API URL; calls back on the main thread with the JSON object, or nil.
+    private static func fetchJSON(_ url: String, _ done: @escaping ([String: Any]?) -> Void) {
+        guard let u = URL(string: url) else { done(nil); return }
+        var req = URLRequest(url: u, timeoutInterval: 15)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
+            var obj: [String: Any]? = nil
+            if (resp as? HTTPURLResponse)?.statusCode == 200, let data = data {
+                obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            }
+            DispatchQueue.main.async { done(obj) }
+        }.resume()
     }
 
     private static func alert(_ title: String, _ text: String) {

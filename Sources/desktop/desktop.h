@@ -9,6 +9,10 @@
 #include <stdarg.h>
 
 #define CARD_PULL_VERSION "0.1.0"
+#ifndef CARD_PULL_COMMIT
+#define CARD_PULL_COMMIT "local"     /* set by the Makefile: the git commit this was built from */
+#endif
+#define CARD_PULL_REPO "gfssound/card-pull"
 
 /* ---------------------------------------------------------------- buffer */
 typedef struct { char *p; size_t n, cap; } buf;
@@ -64,6 +68,7 @@ void     config_dir(char *dst, size_t n);             /* created if missing */
 void     home_dir(char *dst, size_t n);
 void     open_app_window(const char *url);
 void     reveal_in_file_manager(const char *path);
+void     open_url(const char *url);                   /* default browser */
 /* Places to look for cards / start browsing: drive letters on Windows; /, home,
    /media/<user>, /run/media/<user>, /mnt on Linux; /Volumes on macOS. */
 int      list_roots(char roots[][512], const char *labels[], int max);
