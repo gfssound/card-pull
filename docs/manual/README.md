@@ -207,6 +207,7 @@ The **Sync** view lets you see and hear that a conform lined up: it puts the rec
 - **The list** on the left shows the takes in the day, card or folder chosen in Files. **Open File…** plays any other WAV, such as a converted or conformed file.
 - **Card takes** are turned into a temporary WAV the first time you play them (a second or two; the status reads *Preparing the take for playback…*). Imported and opened files play straight away.
 - **▶ Play / ❚❚ Pause** and **■ Stop** run the transport; the space bar plays and pauses. Drag the position bar to move; the timecode beside it follows.
+- **Each track's waveform** runs across the whole file, with a white playhead line through all of them. Click anywhere in a waveform to play from there. Dropouts found by the RF dropout check are marked in red.
 - **S** solos a track and **M** mutes it, instantly, while it plays. Several tracks can be soloed at once; **Reset** clears them all. The meters show each track's level (grey when it isn't heard).
 - Tracks with dropouts list where they are; click a time to jump to a second before it.
 
@@ -214,7 +215,7 @@ Every track is heard in both ears, and the mix level drops a little as more trac
 
 ![Playback with BOOM soloed](images/15-playback.png)
 
-*101 / 1 playing with BOOM soloed. BOOM and DAD show the dropouts the RF dropout check found, with links to each one.*
+*101 / 1 playing with BOOM soloed: muted tracks' waveforms dim, the dropouts on BOOM and DAD are marked in red, and the white line is where playback is.*
 
 ## RF dropout check
 
@@ -278,11 +279,14 @@ Card Pull remembers your settings between launches, and updates differently on t
 
 *The same window in Daylight.*
 
-**Checking for updates.** Card Pull asks GitHub whether there's a newer build and lists what's new; if you're up to date it says so. No GitHub account is needed.
+**Checking for updates.** Card Pull checks GitHub for a newer version each time it opens. If there is one, a pop-up lists what's new (the release notes) with **Update Now** and **Later**. If you're up to date, or offline, nothing appears. To check yourself: **Card Pull ▸ Check for Updates…** on the Mac, or **Check for Updates** in the status bar on Windows and Linux. No GitHub account is needed.
 
-- **Mac, built from source:** **Card Pull ▸ Check for Updates…**, then **Update**. It runs **Update Card Pull.command** from the folder the app was built in, which downloads the latest code, rebuilds, and reopens the app. If the build fails, it opens `build-log.txt`, and your current version stays installed.
-- **Mac, downloaded from Releases:** **Card Pull ▸ Check for Updates…**, then **Download**. Unzip it and drag the new Card Pull over the old one in Applications.
-- **Windows and Linux:** click **Check for Updates** in the status bar. Card Pull also checks by itself a few seconds after it opens, and the link turns into **Update Available** when there's a newer build. **Download** opens the new zip (Windows) or AppImage (Linux) in your browser; replace your copy with it.
+**Update Now** downloads the new version, swaps it in and reopens Card Pull, all inside the app: no Terminal window, and nothing to drag around. A small window shows the download. If anything goes wrong, your current copy stays as it was.
+
+- **Mac:** the app is replaced wherever it is. If macOS is running Card Pull from a temporary place (opened straight from Downloads), move it to Applications first; if you can't write to its folder, the new version downloads in your browser instead.
+- **Windows:** the new version downloads in the background, Card Pull restarts, and the window comes back by itself.
+- **Linux:** the AppImage updates the same way. The `.tar.gz` version opens the download in your browser instead.
+- Let a convert or conform finish first: updating restarts Card Pull.
 
 Settings are kept across updates.
 
@@ -311,6 +315,7 @@ Most problems are a card that isn't where Card Pull looks, or a missing transmit
 | A dropout is reported where you hear none | Play it in **Playback** (click the time in the report). A deliberate digital mute in the middle of a take also counts |
 | A conformed file sounds wrong | Open it in **Sync** and play **▶ Both**. If it was played while conform was still writing it, play it again once the job finishes |
 | “Couldn’t check for updates” | Card Pull couldn’t reach GitHub: check your internet connection. You can always download the newest build from the **Releases** page |
+| “Move Card Pull to Applications first.” (Mac) | macOS is running it from a temporary place. Drag Card Pull into Applications, open it from there, and update again |
 
 **Tips**
 
