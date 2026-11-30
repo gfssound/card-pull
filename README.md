@@ -87,8 +87,8 @@ downloads.
 1. **Add Cards** (pick the card root, its `ZFILES` folder, or `ZDIR.ZZZ`), or **Find Cards** to scan `/Volumes`.
    **Import Audio** lists WAV / BWF files from outside a card (or folders of them) with your takes, by date and
    timecode from their metadata, marked **WAV**. They can be selected, played and removed, and are checked for RF
-   dropouts; Convert and Conform work from cards, so they skip them. **Remove** takes the selected files (or the card
-   picked in the Card & folder view) out of Card Pull; nothing on disk is deleted.
+   dropouts; Convert and Conform work from cards, so they skip them. **Remove ▾** (next to Select All / Clear) takes the
+   selected files, or a whole card, out of Card Pull; nothing on disk is deleted.
    Recorder and transmitter cards can be loaded together.
 2. The sidebar groups takes **by date** (from user bits, or a `MMDDYY…` folder name; months collapse, the newest
    starts open) or **by card & folder** (cards start collapsed).

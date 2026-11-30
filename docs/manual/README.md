@@ -43,9 +43,9 @@ Then:
 Card Pull is one window: what's loaded on the left, the takes in the middle, and what to do with them on the right. The numbers match the photo below.
 
 1. **Files / Sync / Playback**: the take list, the Sync view for checking conformed files, or Playback for listening with any track soloed or muted.
-2. **Import Audio, Add Cards, Find Cards, Remove**: load audio, or take it out of Card Pull again. **Search** finds takes by scene, take, folder, unit, note or timecode.
+2. **Import Audio, Add Cards, Find Cards**: load audio. **Search** finds takes by scene, take, folder, unit, note or timecode.
 3. **Sidebar**: browse by **Date** or by **Card & folder**.
-4. **File Filter**: show All, Recorder or Transmitters takes (Date view only). **Select All** and **Clear** sit on the right of this row.
+4. **File Filter**: show All, Recorder or Transmitters takes (Date view only). **Select All**, **Clear** and **Remove ▾** sit on the right of this row.
 5. **Take list**: one row per take, ticked rows are selected.
 6. **Convert / Conform**: the settings for what happens to the selected takes.
 7. **Save To** and the action button: where results go, and the button that starts the job.
@@ -102,17 +102,17 @@ The **Date** view puts every card's takes for a shooting day in one list, sorted
 
 **Selecting.** Click a row to tick or untick it. Shift-click ticks every row between it and the last one you clicked. **Select All** ticks everything in the current list, and **Clear** unticks everything. On the Mac, right-click a day, card or folder to select or deselect all of its takes.
 
-**Removing.** **Remove** (top right) takes audio out of Card Pull; nothing on a card or disk is deleted.
+**Removing.** **Remove ▾**, next to Select All and Clear, takes audio out of Card Pull; nothing on a card or disk is deleted.
 
-- With files ticked, it removes those files from the list. Remove every take of a card and the card goes too.
-- With nothing ticked, in the **Card & folder** view, it removes the card or folder selected in the sidebar (or all the imported audio, when **Imported Audio** is selected).
-- On the Mac, **File ▸ Remove Selected Files** (⌘⌫) does the same, **File ▸ Remove Everything** (⇧⌘⌫) empties Card Pull, and right-clicking a card or folder offers **Remove Card** / **Remove Folder**.
+- **Remove N Selected Files** removes the ticked files from the list. Remove every take of a card and the card goes too.
+- **Remove Card …** (one item per loaded card) removes a whole card, and **Remove Imported Audio** removes every imported file.
+- On the Mac, **File ▸ Remove Selected Files** (⌘⌫) and **File ▸ Remove Everything** (⇧⌘⌫) work too, and right-clicking a card or folder in the sidebar offers **Remove Card** / **Remove Folder**.
 
 To get a removed card back, use **Find Cards** or **Add Cards** again.
 
 ![Imported files in the take list, two of them ticked](images/17-list-imported.png)
 
-*Two imported files ticked, ready for Remove. The ⚠ beside the WAV badge marks a file with RF dropouts; hover it for the tracks.*
+*The Remove menu with two imported files ticked: remove those, or a whole card. The ⚠ beside the WAV badge marks a file with RF dropouts; hover it for the tracks.*
 
 ## Converting
 

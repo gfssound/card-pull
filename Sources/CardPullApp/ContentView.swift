@@ -188,6 +188,45 @@ struct PopupButton: View {
     }
 }
 
+/// "Remove ▾" beside Select All / Clear: removes the selected files, or a whole card.
+/// Only takes them out of Card Pull; nothing on disk is deleted.
+struct RemoveMenuButton: View {
+    @EnvironmentObject var model: CardModel
+    @State var anchor = MenuAnchorBox()   // not private: keeps the memberwise init internal
+
+    var body: some View {
+        Button { show() } label: {
+            HStack(spacing: 5) {
+                Text("Remove")
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+            }
+        }
+        .buttonStyle(ThemedButtonStyle(height: 28, small: true))
+        .background(MenuAnchor(box: anchor))
+        .disabled(model.isBusy || (model.selection.isEmpty && model.cards.isEmpty && model.importedRows.isEmpty))
+        .help("Take the selected files, or a whole card, out of Card Pull. Nothing on disk is deleted.")
+    }
+
+    private func show() {
+        guard let v = anchor.view else { return }
+        let m = model
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let n = m.selection.count
+        let sel = ClosureMenuItem(title: n == 0 ? "Remove Selected Files" : "Remove \(n) Selected File\(n == 1 ? "" : "s")", checked: false) { m.removeSelected() }
+        sel.isEnabled = n > 0
+        menu.addItem(sel)
+        if !m.cards.isEmpty || !m.importedRows.isEmpty { menu.addItem(.separator()) }
+        for card in m.cards {
+            menu.addItem(ClosureMenuItem(title: "Remove Card \(card.displayName)", checked: false) { m.removeCard(card) })
+        }
+        if !m.importedRows.isEmpty {
+            menu.addItem(ClosureMenuItem(title: "Remove Imported Audio", checked: false) { m.removeImportedAudio() })
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: v)
+    }
+}
+
 struct FieldMenu<T: Hashable>: View {
     @Environment(\.theme) var t
     let label: String
@@ -417,34 +456,10 @@ struct ContentView: View {
             Button("Find Cards") { model.findCards() }
                 .buttonStyle(ThemedButtonStyle())
                 .help("Look in /Volumes for Zaxcom recorder and transmitter cards")
-            Button("Remove") { removeTarget?.run() }
-                .buttonStyle(ThemedButtonStyle())
-                .disabled(model.isBusy || removeTarget == nil)
-                .help((removeTarget?.label ?? "Select files, or a card in the sidebar, to take them out of Card Pull.") + " Nothing on disk is deleted.")
         }
         .padding(.leading, 16).padding(.trailing, 16)
         .frame(height: 52)
         .background(t.bar)
-    }
-
-    /// What Remove acts on: the selected files, or else the card / folder picked in the sidebar.
-    private var removeTarget: (label: String, run: () -> Void)? {
-        let m = model
-        if !m.selection.isEmpty {
-            let n = m.selection.count
-            return ("Remove the \(n) selected file\(n == 1 ? "" : "s") from Card Pull.", { m.removeSelected() })
-        }
-        guard groupBy != "date", let key = selectedGroup else { return nil }
-        if key == Self.cardPrefix + CardModel.importedCardID.uuidString, !m.importedRows.isEmpty {
-            return ("Remove the imported audio from Card Pull.", { m.removeImportedAudio() })
-        }
-        if let card = m.cards.first(where: { Self.cardPrefix + $0.id.uuidString == key }) {
-            return ("Remove \(card.displayName) from Card Pull.", { m.removeCard(card) })
-        }
-        if let f = m.folders.first(where: { $0.id == key }) {
-            return ("Remove folder \(f.name) from Card Pull.", { m.removeTakes(Set(f.takeIDs)) })
-        }
-        return nil
     }
 
     // MARK: sidebar
@@ -663,6 +678,7 @@ struct ContentView: View {
                 Button("Clear") { model.clearSelection() }
                     .buttonStyle(ThemedButtonStyle(height: 28, small: true))
                     .disabled(model.selection.isEmpty)
+                RemoveMenuButton()
             }
             .frame(height: 30)
             .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 8)

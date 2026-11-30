@@ -107,6 +107,11 @@ details > div { display: flex; flex-direction: column; gap: 10px; padding-top: 1
 .drop { color: #e5534b; font-size: 12px; }
 .droplink { border: 0; background: transparent; padding: 0 2px; color: #e5534b; font-size: 12px; text-decoration: underline; cursor: pointer; }
 .transport { display: flex; align-items: center; gap: 10px; }
+.pmenu { position: fixed; z-index: 8; min-width: 240px; max-width: 420px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 12px 36px rgba(0,0,0,.35); }
+.pmenu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: var(--text); padding: 6px 10px; border-radius: 6px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pmenu button:hover:not(:disabled) { background: var(--accent); color: #fff; }
+.pmenu button:disabled { color: var(--sub); }
+.pmenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 6px; }
 .transport input[type=range] { flex: 1; }
 .status .last { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 progress { width: 160px; height: 6px; accent-color: var(--accent); }
@@ -147,7 +152,6 @@ input[type=range] { accent-color: var(--accent); }
     <button class="btn" data-act="import" title="List WAV / BWF files from outside a card with your takes">Import Audio</button>
     <button class="btn" data-act="addcard">Add Cards</button>
     <button class="btn" data-act="find">Find Cards</button>
-    <button class="btn" data-act="remove" id="removeBtn">Remove</button>
   </div>
   <div class="body" id="files">
     <nav class="side" aria-label="Library">
@@ -201,6 +205,7 @@ input[type=range] { accent-color: var(--accent); }
   </div>
 </div>
 <div id="modal"></div>
+<div id="rmenu" class="pmenu" role="menu" hidden></div>
 <div id="logpop" class="logpop mono" hidden></div>
 <script>
 'use strict';
@@ -381,7 +386,8 @@ function renderMain() {
   $('subtitle').textContent = [nRec - nWav ? (nRec - nWav) + ' recorder take' + (nRec - nWav === 1 ? '' : 's') : '', nTx ? nTx + ' transmitter take' + (nTx === 1 ? '' : 's') : '', nWav ? nWav + ' imported file' + (nWav === 1 ? '' : 's') : ''].filter(Boolean).join(' · ') + (S.set.groupBy === 'date' && rows.length ? ', sorted by timecode' : '');
   const filt = S.set.groupBy === 'date'
     ? `<label>File Filter<select class="field inline" data-chg="filter">${['All', 'Recorder', 'Transmitters'].map((f) => `<option${f === S.filter ? ' selected' : ''}>${f}</option>`).join('')}</select></label>` : '';
-  $('tools').innerHTML = `${filt}<div style="flex:1"></div><button class="btn small" data-act="selall"${rows.length ? '' : ' disabled'}>Select All</button><button class="btn small" data-act="clear"${S.picked.size ? '' : ' disabled'}>Clear</button>`;
+  $('tools').innerHTML = `${filt}<div style="flex:1"></div><button class="btn small" data-act="selall"${rows.length ? '' : ' disabled'}>Select All</button><button class="btn small" data-act="clear"${S.picked.size ? '' : ' disabled'}>Clear</button><button class="btn small" data-act="removemenu" id="removeBtn" title="Take the selected files, or a whole card, out of Card Pull. Nothing on disk is deleted.">Remove ▾</button>`;
+  renderRemove();
   if (!S.cards.length) {
     $('list').innerHTML = `<div class="empty"><div style="font-size:34px">▭</div><b>Insert a recorder or transmitter card</b><span>Cards are read, never written.</span><div style="display:flex;gap:8px"><button class="btn" style="background:var(--accent);color:#fff;border:0" data-act="find">Find Cards</button><button class="btn" data-act="addcard">Add Cards</button></div></div>`;
     return;
@@ -504,6 +510,7 @@ function renderStatus() {
 
 /* ------------------------------------------------------------ events */
 document.addEventListener('click', async (e) => {
+  if (!$('rmenu').hidden && !e.target.closest('#rmenu') && !e.target.closest('[data-act=removemenu]')) closeRemoveMenu();
   const row = e.target.closest('.row');
   if (row) { clickRow(row.dataset.id, e.shiftKey); return; }
   const b = e.target.closest('[data-act]');
@@ -533,7 +540,9 @@ document.addEventListener('click', async (e) => {
     case 'addcard': { const p = await pickPath({ title: 'Add a card — choose the card, its ZFILES folder, or a transmitter unit folder', mode: 'dir', cards: true }); if (p) { await api('cards/add', { path: p }); await loadTakes(); } break; }
     case 'import': { const p = await pickPath({ title: 'Import Audio — choose a WAV / BWF file, or a folder of them', mode: 'import', ext: '.wav' }); if (p) { await api('import', { path: p }); await loadTakes(); } break; }
     case 'clearimport': await api('import/clear', {}); await loadTakes(); break;
-    case 'remove': { const r = removeTarget(); if (r) await r.run(); break; }
+    case 'removemenu': openRemoveMenu(b); break;
+    case 'rmsel': closeRemoveMenu(); await removeFiles([...S.picked]); break;
+    case 'rmcard': { closeRemoveMenu(); const c = S.cards.find((k) => String(k.id) === v); if (c && c.imported) { await api('import/clear', {}); log('Removed the imported audio'); await loadTakes(); } else if (c) await removeCard(c); break; }
     case 'find': { const r = await api('cards/find', {}); if (r.mirrors && r.mirrors.length && !S.set.recFolder) { setS('recFolder', r.mirrors[0]); setS('recSource', 'folder'); log('Mirror card ' + r.mirrors[0] + ': set as the recorder files for Conform'); } await loadTakes(); break; }
     case 'output': { const p = await pickPath({ title: 'Choose the output folder', mode: 'dir', start: S.set.output || S.defaultOutput, create: true }); if (p) { setS('output', p); renderFoot(); } break; }
     case 'tracks': trackDialog(); break;
@@ -573,22 +582,22 @@ function clickRow(id, shift) {
   S.anchor = id;
   renderSide(); renderMain(); renderPanel(); renderFoot();
 }
-/* Remove: takes the selected files out of Card Pull, or else the card / folder picked in
-   the sidebar. Imported files leave the list; card takes are hidden, and a card with
-   nothing left is closed. Nothing on disk is touched. */
-function removeTarget() {
-  if (S.picked.size) { const n = S.picked.size; return { label: `Remove the ${n} selected file${n === 1 ? '' : 's'} from Card Pull.`, run: () => removeFiles([...S.picked]) }; }
-  if (S.set.groupBy === 'date' || !S.sel) return null;
-  if (S.sel.startsWith('card|')) {
-    const id = +S.sel.slice(5), c = S.cards.find((k) => k.id === id);
-    if (!c) return null;
-    if (c.imported) return { label: 'Remove the imported audio from Card Pull.', run: async () => { await api('import/clear', {}); log('Removed the imported audio'); await loadTakes(); } };
-    return { label: `Remove ${c.label || c.path} from Card Pull.`, run: () => removeCard(c) };
-  }
-  const ids = S.takes.filter((t) => t.folderKey === S.sel).map((t) => t.id);
-  if (!ids.length) return null;
-  return { label: `Remove folder ${S.sel.split('|').slice(1).join('|')} from Card Pull.`, run: () => removeFiles(ids) };
+/* Remove ▾ (beside Select All / Clear): the selected files, or a whole card. Imported files
+   leave the list; card takes are hidden, and a card with nothing left is closed. Nothing on
+   disk is touched. */
+function openRemoveMenu(btn) {
+  const m = $('rmenu');
+  if (!m.hidden) { closeRemoveMenu(); return; }
+  const n = S.picked.size;
+  let h = `<button data-act="rmsel"${n ? '' : ' disabled'}>${n ? `Remove ${n} Selected File${n === 1 ? '' : 's'}` : 'Remove Selected Files'}</button>`;
+  if (S.cards.length) h += '<hr>' + S.cards.map((c) => `<button data-act="rmcard" data-v="${c.id}">${c.imported ? 'Remove Imported Audio' : 'Remove Card ' + esc(c.label || c.path)}</button>`).join('');
+  m.innerHTML = h; m.hidden = false;
+  const r = btn.getBoundingClientRect();
+  m.style.top = (r.bottom + 4) + 'px';
+  m.style.left = Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)) + 'px';
 }
+function closeRemoveMenu() { $('rmenu').hidden = true; }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeRemoveMenu(); });
 async function removeCard(c) {
   if (S.job.running) { log('Wait for the current job to finish before removing cards.'); return; }
   await api('cards/remove', { id: c.id });
@@ -612,9 +621,8 @@ async function removeFiles(ids) {
   await loadTakes();
 }
 function renderRemove() {
-  const r = removeTarget(), b = $('removeBtn');
-  b.disabled = !r || S.job.running;
-  b.title = (r ? r.label : 'Select files, or a card in the sidebar, to take them out of Card Pull.') + ' Nothing on disk is deleted.';
+  const b = $('removeBtn'); if (!b) return;
+  b.disabled = S.job.running || (!S.picked.size && !S.cards.length);
 }
 function log(msg) { const d = new Date(); S.log.push(d.toTimeString().slice(0, 8) + '  ' + msg); renderStatus(); }
 
