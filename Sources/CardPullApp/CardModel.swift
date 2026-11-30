@@ -347,10 +347,10 @@ final class CardModel: ObservableObject {
                 cp_timecode_string(&tc, p.tc_samples, p.sample_rate, Int32(p.fps_index), 58 /* ':' */)
                 // Timecode runs 0.1% slow at 23.976/29.97, so a take spans samples/1.001 of timecode.
                 let tcPull = (p.fps_index == 0 || p.fps_index == 3) ? 1.001 : 1.0
-                let day = UInt64(p.sample_rate) * 86400
+                let samplesPerDay = UInt64(p.sample_rate) * 86400
                 var endTC = [CChar](repeating: 0, count: 16)
-                if day > 0 {
-                    let endSamples = (p.tc_samples + UInt64((Double(p.samples) / tcPull).rounded())) % day
+                if samplesPerDay > 0 {
+                    let endSamples = (p.tc_samples + UInt64((Double(p.samples) / tcPull).rounded())) % samplesPerDay
                     cp_timecode_string(&endTC, endSamples, p.sample_rate, Int32(p.fps_index), 58)
                 }
                 var names: [String] = []

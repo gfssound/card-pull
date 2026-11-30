@@ -9,13 +9,17 @@ REPO_URL="https://github.com/gfssound/card-pull.git"
 BRANCH="main"
 
 # Run from a temporary copy so updating this very file can't confuse bash.
-if [[ -z "${CARDPULL_UPDATER_COPY:-}" ]]; then
+# (Passed as arguments, not environment variables: those would leak into the
+# CardPull app opened at the end, and from there into the next update.)
+unset CARDPULL_UPDATER_COPY CARDPULL_SRC
+if [[ "${1:-}" != "--from-copy" ]]; then
   SRC="$(cd "$(dirname "$0")" && pwd)"
   TMP="$(mktemp -t cardpull-update)" || exit 1
   cp "$0" "$TMP" && chmod +x "$TMP"
-  CARDPULL_UPDATER_COPY=1 CARDPULL_SRC="$SRC" exec /bin/bash "$TMP"
+  exec /bin/bash "$TMP" --from-copy "$SRC"
 fi
-SRC="$CARDPULL_SRC"
+SRC="$2"
+COPY="$0"
 cd "$SRC" || exit 1
 set -o pipefail
 clear
@@ -23,7 +27,7 @@ echo "=== Updating CardPull ==="
 echo
 
 finish() {
-  rm -f "$0" 2>/dev/null
+  [[ "$COPY" != "$SRC/"* ]] && rm -f "$COPY" 2>/dev/null   # the temporary copy, never the real updater
   echo
   read -r -p "Press Return to close this window. " _
   exit "$1"
