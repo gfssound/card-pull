@@ -236,8 +236,8 @@ void cp_options_default(cp_options *o) {
     o->layout = CP_POLY;
     o->bits = 24;
     o->out_dir = ".";
-    o->originator = "CardPull";
-    o->history_tag = "CardPull";
+    o->originator = "Card Pull";
+    o->history_tag = "Card Pull";
 }
 
 static int track_on(const cp_take *t, const cp_options *o, int i) {

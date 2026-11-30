@@ -382,7 +382,7 @@ struct ContentView: View {
     private func topBar(_ t: Theme) -> some View {
         HStack(spacing: 16) {
             Color.clear.frame(width: 62)          // traffic lights
-            Text("CardPull").font(.system(size: 14, weight: .semibold))
+            Text("Card Pull").font(.system(size: 14, weight: .semibold))
             SegControl(items: [("files", "Files"), ("sync", "Sync")], selection: $mainView).frame(width: 150)
             Spacer()
             HStack(spacing: 8) {

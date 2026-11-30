@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds build/CardPull.app and build/cardpull (command-line tool).
+# Builds "build/Card Pull.app" and build/cardpull (command-line tool).
 # Requires Xcode or the Xcode Command Line Tools (Swift 5.7+), macOS 13+.
 #   ./build_app.sh                    native architecture
 #   ./build_app.sh universal          Apple silicon + Intel
@@ -21,7 +21,7 @@ swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --product CardPullApp
 swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --product cardpull
 BIN="$(swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --show-bin-path)"
 
-APP=build/CardPull.app
+APP="build/Card Pull.app"
 rm -rf "$APP" build/AppIcon.iconset
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/AppIcon.iconset
 cp "$BIN/CardPullApp" "$APP/Contents/MacOS/CardPull"
@@ -53,11 +53,11 @@ if [[ $INSTALL == 1 ]]; then
   DEST=/Applications
   if [[ ! -w "$DEST" ]]; then DEST="$HOME/Applications"; mkdir -p "$DEST"; fi
   if pgrep -xq CardPull; then
-    osascript -e 'quit app "CardPull"' >/dev/null 2>&1 || true
+    osascript -e 'quit app id "local.cardpull.converter"' >/dev/null 2>&1 || true
     for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -xq CardPull || break; sleep 0.5; done
   fi
-  rm -rf "$DEST/CardPull.app"
-  ditto "$APP" "$DEST/CardPull.app"
-  echo "$DEST/CardPull.app" > build/installed-path.txt
-  echo "Installed $DEST/CardPull.app"
+  rm -rf "$DEST/CardPull.app" "$DEST/Card Pull.app"     # the old name too
+  ditto "$APP" "$DEST/Card Pull.app"
+  echo "$DEST/Card Pull.app" > build/installed-path.txt
+  echo "Installed $DEST/Card Pull.app"
 fi

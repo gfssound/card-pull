@@ -74,7 +74,7 @@ cp_enc *cp__enc_open(const char *path, const cp_options *o, uint32_t rate, int c
         tag_text(buf, sizeof buf, title); id3tag_set_title(e->lame, buf);
         if (t) {
             id3tag_set_album(e->lame, t->folder_name);
-            id3tag_set_artist(e->lame, artist && artist[0] ? artist : (o->originator ? o->originator : "CardPull"));
+            id3tag_set_artist(e->lame, artist && artist[0] ? artist : (o->originator ? o->originator : "Card Pull"));
             cp_timecode_string(tc, t->tc_samples, t->sample_rate, t->fps_index, ':');
             snprintf(buf, sizeof buf, "TC %s  UB %08X%s%s%s%s%s%s", tc, t->userbits,
                      t->scene[0] ? "  Scene " : "", t->scene, t->take[0] ? "  Take " : "", t->take,

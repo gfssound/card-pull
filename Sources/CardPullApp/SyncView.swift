@@ -108,7 +108,7 @@ struct SyncView: View {
     @MainActor private func load() async {
         guard let r = row else { excerpt = nil; loadedID = ""; return }
         if model.isConverting {
-            loadError = "CardPull is busy; the waveforms load when the current job finishes."
+            loadError = "Card Pull is busy; the waveforms load when the current job finishes."
             return
         }
         loading = true

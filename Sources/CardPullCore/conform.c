@@ -515,7 +515,7 @@ static char *make_ixml(const char *src, const outfmt *of, const char *tape, cons
     } else {
         char tp[128]; xml_escape(tp, sizeof tp, tape ? tape : "");
         snprintf(x, cap, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r<BWFXML>\r<IXML_VERSION>1.27</IXML_VERSION>\r"
-                 "<TAPE>%s</TAPE>\r%s%s<BEXT>\r<BWF_ORIGINATOR>CardPull</BWF_ORIGINATOR>\r"
+                 "<TAPE>%s</TAPE>\r%s%s<BEXT>\r<BWF_ORIGINATOR>Card Pull</BWF_ORIGINATOR>\r"
                  "<BWF_TIME_REFERENCE_LOW>%u</BWF_TIME_REFERENCE_LOW>\r<BWF_TIME_REFERENCE_HIGH>%u</BWF_TIME_REFERENCE_HIGH>\r"
                  "</BEXT>\r</BWFXML>\r", tp, speed_xml ? speed_xml : "", tl, (uint32_t)tref, (uint32_t)(tref >> 32));
     }
@@ -529,7 +529,7 @@ static uint8_t *make_bext(const uint8_t *src, size_t srclen, const outfmt *of, s
     char hist_src[4096] = "";
     if (src && srclen > 602) { size_t l = srclen - 602; if (l > sizeof hist_src - 1) l = sizeof hist_src - 1; memcpy(hist_src, src + 602, l); hist_src[l] = 0; }
     char add[256];
-    snprintf(add, sizeof add, "A=%s,F=%u,W=%d,M=%d,T=CardPull conform\r\n", of->fmt_tag == 3 ? "FLOAT" : "PCM", of->rate, of->bits, of->nch);
+    snprintf(add, sizeof add, "A=%s,F=%u,W=%d,M=%d,T=Card Pull conform\r\n", of->fmt_tag == 3 ? "FLOAT" : "PCM", of->rate, of->bits, of->nch);
     size_t hl = strlen(hist_src) + strlen(add);
     size_t n = 602 + hl; n += n & 1;
     uint8_t *b = calloc(1, n + 2); if (!b) return NULL;
@@ -551,7 +551,7 @@ static uint8_t *make_bext(const uint8_t *src, size_t srclen, const outfmt *of, s
         }
     memset(b, 0, 256); memcpy(b, desc, strlen(desc));
     if (!src) {
-        snprintf((char *)b + 256, 32, "%s", orig ? orig : "CardPull");
+        snprintf((char *)b + 256, 32, "%s", orig ? orig : "Card Pull");
         put32(b + 338, (uint32_t)tref); put32(b + 342, (uint32_t)(tref >> 32));
         put16(b + 346, 1);
     }
@@ -564,7 +564,7 @@ static uint8_t *make_bext(const uint8_t *src, size_t srclen, const outfmt *of, s
 static int write_header(FILE *f, const outfmt *of, const wavin *src, const char *tape, const char *speed_xml,
                         const char *desc_extra, uint64_t tref) {
     size_t blen = 0;
-    uint8_t *bext = make_bext(src ? src->bext : NULL, src ? src->bext_len : 0, of, &blen, desc_extra, tref, "CardPull");
+    uint8_t *bext = make_bext(src ? src->bext : NULL, src ? src->bext_len : 0, of, &blen, desc_extra, tref, "Card Pull");
     char *ixml = make_ixml(src ? src->ixml : NULL, of, tape, speed_xml, tref);
     if (!bext || !ixml) { free(bext); free(ixml); return -1; }
     size_t xl = strlen(ixml);
@@ -1113,7 +1113,7 @@ static void write_tx_sound_report(const cp_conform_options *o, const outlist *ol
     if (!f) { free(e); logf_(o, "couldn't write %s", path); return; }
     for (int i = 0; i < ol->n; i++) { e[i].id = ol->id[i] ? ol->id[i] : 100000 + i; e[i].name = ol->name[i]; }
     qsort(e, (size_t)ol->n, sizeof *e, cmp_repent);
-    fprintf(f, "Sound Report created by CardPull conform     FolderName = %s\n", folder);
+    fprintf(f, "Sound Report created by Card Pull conform     FolderName = %s\n", folder);
     fputs("FileID    ,FileName  ,Tracks    ,FrameRate ,TimeCode  ,UserBits  ,Duration  ,SampleRate,"
           "Scene     ,Take      ,Note      ,", f);
     for (int i = 1; i <= CP_MAX_TRACKS; i++) fprintf(f, "Track%d,", i);

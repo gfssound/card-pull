@@ -1,4 +1,4 @@
-# CardPull
+# Card Pull
 
 A Mac app and command-line tool that converts recordings on Zaxcom **Deva / Nova / Maxx-style** recorder media
 (`ZFILES/ZDIR.ZZZ` + `ZBLK####.ZAX`) and Zaxcom **wireless-transmitter (TRX / ZFR) cards** (`<unit>/ZDIR.ZZZ`)
@@ -9,13 +9,13 @@ It's an independent reimplementation: it contains no code, artwork, or names fro
 
 Requires macOS 13+ and Xcode or the Xcode Command Line Tools (`xcode-select --install`).
 
-Easiest: double-click **Build CardPull.command** in Finder. It installs Apple's Command Line Tools if needed
+Easiest: double-click **Build Card Pull.command** in Finder. It installs Apple's Command Line Tools if needed
 (run it again afterwards), builds the app, installs it in `/Applications` (or `~/Applications` if that isn't
 writable) and opens it. If the build fails, the output is saved in `build-log.txt`.
 
 ## Updating
 
-Choose **CardPull → Check for Updates…**, or double-click **Update CardPull.command**. It downloads the latest code
+Choose **Card Pull → Check for Updates…**, or double-click **Update Card Pull.command**. It downloads the latest code
 from GitHub, shows what's new, rebuilds, replaces the installed app and reopens it. If you're already up to date it
 just says so.
 
@@ -27,7 +27,7 @@ CardPull folder, use the updater in its new location once; the app then remember
 Or from Terminal:
 
 ```sh
-./build_app.sh              # → build/CardPull.app and build/cardpull
+./build_app.sh              # → build/Card Pull.app and build/cardpull
 ./build_app.sh universal    # Apple silicon + Intel
 make                        # command-line tool only (plain C, also builds on Linux)
 ```
@@ -85,7 +85,7 @@ scene/take file-name prefix; TC pull-up / pull-down and a timecode offset (appli
 ### Transmitter (TRX / ZFR) cards
 
 Transmitter cards record 32 kHz audio in Zaxcom's sub-band codec, up to 500 segments per card whatever its size.
-CardPull lists each recorded segment as a take (named after the transmitter, e.g. `LAV02`), decodes it, and converts to 48 kHz by default (or 44.1,
+Card Pull lists each recorded segment as a take (named after the transmitter, e.g. `LAV02`), decodes it, and converts to 48 kHz by default (or 44.1,
 48.048 or native 32 kHz with the sample-rate option). Files are named like ZaxConvert's: `<userbits>_<HHMMSS>_<name>_<###>.WAV`.
 Bit depth, timecode range, max file size (splits at the card's internal sync points), pull-up/down, timecode offset,
 RF64 and sound reports all work. A segment left open (transmitter switched off or battery died mid-recording) is
@@ -101,7 +101,7 @@ recovered up to where its audio stops.
   by default the track that matches the transmitter, level-matched, renamed `<track> TX`
 * `--mode merge` — no recorder: one polywav per stretch of shared transmitter timecode (`--date MMDDYY` for one day)
 
-Wireless latency is removed automatically. CardPull cross-correlates short windows of the transmitter against every
+Wireless latency is removed automatically. Card Pull cross-correlates short windows of the transmitter against every
 recorder track, finds the one carrying the same mic, and fits the delay plus the transmitter's clock drift per
 transmitter take (pooling every recorder file it overlaps). On a real day's work the latency was 9–24 ms, varying by
 transmitter take, with ~1.4 ppm of drift; after conforming, the transmitter track matched the recorder's track to
@@ -152,9 +152,9 @@ ZaxConvert's arithmetic exactly, including the fused multiply-adds of its Apple-
 ## Differences from ZaxConvert
 
 * **Correct recording dates.** ZaxConvert decodes the user-bits date incorrectly (each two-digit BCD value is masked to
-  4 bits), so a take recorded on 2026-08-31 is stamped 2010-08-15. CardPull writes the real date.
+  4 bits), so a take recorded on 2026-08-31 is stamped 2010-08-15. Card Pull writes the real date.
   `--compat-zaxconvert` reproduces the original behaviour exactly (also sets the originator to ZaxConvert's).
-* BWF originator / coding history say `CardPull`.
+* BWF originator / coding history say `Card Pull`.
 * Sample-rate conversion, max file size and timecode range work on Deva/Nova-style cards. ZaxConvert 6.73 shows these
   options but applies them only to TRX transmitter cards; for Deva-style media it ignores them (verified by running its
   conversion engine with each setting changed: output was identical).
@@ -168,4 +168,4 @@ ZaxConvert's arithmetic exactly, including the fused multiply-adds of its Apple-
 
 MP3 encoding uses [LAME](https://lame.sourceforge.io) 3.100, under the GNU LGPL v2 (`Sources/LAME/COPYING`). Its
 encoder source is included unmodified in `Sources/LAME/src` (plus a hand-written `config.h`), so it can be rebuilt or
-replaced; if you distribute CardPull, include that license and offer the LAME source.
+replaced; if you distribute Card Pull, include that license and offer the LAME source.

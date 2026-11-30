@@ -7,7 +7,7 @@ struct CardPullApp: App {
     @StateObject private var model = CardModel()
 
     var body: some Scene {
-        WindowGroup("CardPull") {
+        WindowGroup("Card Pull") {
             ContentView().environmentObject(model)
                 .tint(Color(red: 0.85, green: 0.23, blue: 0.2))   // checkboxes, progress bar
         }
@@ -15,7 +15,7 @@ struct CardPullApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("About CardPull") { Updater.showAbout() }
+                Button("About Card Pull") { Updater.showAbout() }
                 Button("Check for Updates…") { Updater.checkForUpdates() }
             }
             CommandGroup(replacing: .newItem) {
@@ -45,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-/// Updates are done by "Update CardPull.command" in the source folder the app
+/// Updates are done by "Update Card Pull.command" in the source folder the app
 /// was built from (recorded in Info.plist by build_app.sh).
 enum Updater {
     static var commit: String { Bundle.main.object(forInfoDictionaryKey: "CardPullCommit") as? String ?? "unknown" }
@@ -62,14 +62,16 @@ enum Updater {
 
     static func checkForUpdates() {
         guard let dir = sourceDir else {
-            alert("This copy of CardPull doesn't know where its source folder is.",
-                  "Double-click “Update CardPull.command” in your CardPull folder instead.")
+            alert("This copy of Card Pull doesn't know where its source folder is.",
+                  "Double-click “Update Card Pull.command” in your CardPull folder instead.")
             return
         }
-        let script = URL(fileURLWithPath: dir).appendingPathComponent("Update CardPull.command")
+        let base = URL(fileURLWithPath: dir)
+        let named = base.appendingPathComponent("Update Card Pull.command")
+        let script = FileManager.default.fileExists(atPath: named.path) ? named : base.appendingPathComponent("Update CardPull.command")
         guard FileManager.default.fileExists(atPath: script.path) else {
             alert("Couldn't find the updater.",
-                  "Expected “Update CardPull.command” in \(dir). If you moved the CardPull folder, double-click the updater there instead.")
+                  "Expected “Update Card Pull.command” in \(dir). If you moved the CardPull folder, double-click the updater there instead.")
             return
         }
         // Opens Terminal and runs the updater; it quits and relaunches CardPull when done.

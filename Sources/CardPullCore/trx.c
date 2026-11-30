@@ -648,8 +648,8 @@ typedef struct {
 } trx_hdr;
 
 static void trx_make_header(uint8_t *buf, const cp_take *t, const cp_options *o, const trx_hdr *h) {
-    const char *orig = o->compat_zaxconvert ? "Zaxcom ZAXFILE" : (o->originator ? o->originator : "CardPull");
-    const char *tag  = o->compat_zaxconvert ? "ZAXFILE" : (o->history_tag ? o->history_tag : "CardPull");
+    const char *orig = o->compat_zaxconvert ? "Zaxcom ZAXFILE" : (o->originator ? o->originator : "Card Pull");
+    const char *tag  = o->compat_zaxconvert ? "ZAXFILE" : (o->history_tag ? o->history_tag : "Card Pull");
     const int pad = o->rf64 ? 36 : 0;
     const int bps = h->bits / 8;
     char *b = (char *)buf;

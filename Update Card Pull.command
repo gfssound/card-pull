@@ -1,6 +1,6 @@
 #!/bin/bash
-# Double-click in Finder (or use CardPull > Check for Updates…) to download the
-# latest CardPull from GitHub, rebuild it, and reinstall it in Applications.
+# Double-click in Finder (or use Card Pull > Check for Updates…) to download the
+# latest Card Pull from GitHub, rebuild it, and reinstall it in Applications.
 #
 # First run only: links this folder to GitHub and signs you in to GitHub once
 # in your browser (the repository is private).
@@ -10,7 +10,7 @@ BRANCH="main"
 
 # Run from a temporary copy so updating this very file can't confuse bash.
 # (Passed as arguments, not environment variables: those would leak into the
-# CardPull app opened at the end, and from there into the next update.)
+# Card Pull app opened at the end, and from there into the next update.)
 unset CARDPULL_UPDATER_COPY CARDPULL_SRC
 if [[ "${1:-}" != "--from-copy" ]]; then
   SRC="$(cd "$(dirname "$0")" && pwd)"
@@ -23,7 +23,7 @@ COPY="$0"
 cd "$SRC" || exit 1
 set -o pipefail
 clear
-echo "=== Updating CardPull ==="
+echo "=== Updating Card Pull ==="
 echo
 
 finish() {
@@ -54,7 +54,7 @@ find_gh() {
 can_reach_repo() { GIT_TERMINAL_PROMPT=0 git ls-remote "$REPO_URL" "$BRANCH" >/dev/null 2>&1; }
 
 if ! can_reach_repo; then
-  echo "CardPull's code is in a private GitHub repository, so this Mac needs to"
+  echo "Card Pull's code is in a private GitHub repository, so this Mac needs to"
   echo "sign in to GitHub once. Your browser will open for that."
   echo
   GH="$(find_gh)"
@@ -105,18 +105,22 @@ echo "Checking for updates…"
 git fetch -q origin "$BRANCH" || { echo "Couldn't download updates from GitHub."; finish 1; }
 NEW="$(git rev-parse "origin/$BRANCH")"
 INSTALLED_APP=""
-for d in /Applications "$HOME/Applications"; do [[ -d "$d/CardPull.app" ]] && INSTALLED_APP="$d/CardPull.app" && break; done
+for d in /Applications "$HOME/Applications"; do
+  for n in "Card Pull.app" "CardPull.app"; do
+    [[ -z "$INSTALLED_APP" && -d "$d/$n" ]] && INSTALLED_APP="$d/$n"
+  done
+done
 INSTALLED_COMMIT=""
 [[ -n "$INSTALLED_APP" ]] && INSTALLED_COMMIT="$(/usr/libexec/PlistBuddy -c 'Print :CardPullCommit' "$INSTALLED_APP/Contents/Info.plist" 2>/dev/null)"
 
 if [[ "$OLD" == "$NEW" && -n "$INSTALLED_COMMIT" && "$NEW" == "$INSTALLED_COMMIT"* ]]; then
   echo
-  echo "CardPull is up to date (build $(git rev-list --count HEAD), ${NEW:0:7})."
+  echo "Card Pull is up to date (build $(git rev-list --count HEAD), ${NEW:0:7})."
   finish 0
 fi
 
 git reset -q --hard "origin/$BRANCH" && git branch -q --set-upstream-to="origin/$BRANCH" 2>/dev/null
-chmod +x "Build CardPull.command" "Update CardPull.command" build_app.sh 2>/dev/null
+chmod +x "Build Card Pull.command" "Update Card Pull.command" build_app.sh 2>/dev/null
 
 if [[ -n "$OLD" && "$OLD" != "$NEW" ]]; then
   echo
@@ -138,7 +142,7 @@ else
   echo
   echo "The build failed. The full output is saved in:"
   echo "  $SRC/$LOG"
-  echo "Send that file to Claude to get it fixed. Your previous CardPull is still installed."
+  echo "Send that file to Claude to get it fixed. Your previous Card Pull is still installed."
   open -R "$LOG"
   finish 1
 fi
