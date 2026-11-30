@@ -89,19 +89,21 @@ struct SegControl<T: Hashable>: View {
 
 struct ThemedButtonStyle: ButtonStyle {
     @Environment(\.theme) var t
+    @Environment(\.isEnabled) var isEnabled
     var prominent = false
     var height: CGFloat = 32
     var fullWidth = false
+    var small = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: prominent ? .semibold : .medium))
+            .font(.system(size: small ? 12 : 13, weight: prominent ? .semibold : .medium))
             .foregroundColor(prominent ? .white : t.text)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, small ? 12 : 14)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .frame(height: height)
-            .background(RoundedRectangle(cornerRadius: 8).fill(prominent ? t.accent : t.button))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(prominent ? Color.clear : t.buttonLine))
-            .opacity(configuration.isPressed ? 0.8 : 1)
+            .background(RoundedRectangle(cornerRadius: small ? 7 : 8).fill(prominent ? t.accent : t.button))
+            .overlay(RoundedRectangle(cornerRadius: small ? 7 : 8).stroke(prominent ? Color.clear : t.buttonLine))
+            .opacity(!isEnabled ? 0.45 : (configuration.isPressed ? 0.8 : 1))
             .contentShape(Rectangle())
     }
 }
@@ -118,6 +120,72 @@ struct Badge: View {
     }
 }
 
+/// One entry of a PopupButton menu.
+struct PopupItem {
+    let title: String
+    var checked = false
+    let action: () -> Void
+}
+
+final class MenuAnchorBox { weak var view: NSView? }
+
+/// Invisible view behind a PopupButton, used to place its menu.
+struct MenuAnchor: NSViewRepresentable {
+    let box: MenuAnchorBox
+    func makeNSView(context: Context) -> NSView { let v = NSView(); box.view = v; return v }
+    func updateNSView(_ nsView: NSView, context: Context) { box.view = nsView }
+}
+
+final class ClosureMenuItem: NSMenuItem {
+    private let handler: () -> Void
+    init(title: String, checked: Bool, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        self.target = self
+        self.state = checked ? .on : .off
+    }
+    required init(coder: NSCoder) { fatalError("not used") }
+    @objc private func fire() { handler() }
+}
+
+/// A themed dropdown field. (SwiftUI's Menu on macOS drops a custom label's box and
+/// background, so this draws the field itself and pops up a standard menu under it.)
+struct PopupButton: View {
+    @Environment(\.theme) var t
+    let title: String
+    let items: [PopupItem]
+    var height: CGFloat = 32
+    var fullWidth = true
+    @State var anchor = MenuAnchorBox()   // not private: keeps the memberwise init internal
+
+    var body: some View {
+        Button { show() } label: {
+            HStack(spacing: 8) {
+                Text(title).foregroundColor(t.text).lineLimit(1)
+                if fullWidth { Spacer(minLength: 4) }
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundColor(t.sub)
+            }
+            .font(.system(size: 13))
+            .padding(.horizontal, fullWidth ? 8 : 10)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .frame(height: height)
+            .background(RoundedRectangle(cornerRadius: 7).fill(t.field))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(t.line))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(MenuAnchor(box: anchor))
+    }
+
+    private func show() {
+        guard let v = anchor.view else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for item in items { menu.addItem(ClosureMenuItem(title: item.title, checked: item.checked, handler: item.action)) }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: v)
+    }
+}
+
 struct FieldMenu<T: Hashable>: View {
     @Environment(\.theme) var t
     let label: String
@@ -126,23 +194,8 @@ struct FieldMenu<T: Hashable>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.system(size: 12)).foregroundColor(t.sub)
-            Menu {
-                ForEach(options.indices, id: \.self) { i in Button(options[i].1) { selection = options[i].0 } }
-            } label: {
-                HStack {
-                    Text(options.first { $0.0 == selection }?.1 ?? "").foregroundColor(t.text).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundColor(t.sub)
-                }
-                .font(.system(size: 13))
-                .padding(.horizontal, 8)
-                .frame(height: 32)
-                .background(RoundedRectangle(cornerRadius: 7).fill(t.field))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(t.line))
-                .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            PopupButton(title: options.first { $0.0 == selection }?.1 ?? "",
+                        items: options.map { o in PopupItem(title: o.1, checked: o.0 == selection, action: { selection = o.0 }) })
         }
     }
 }
@@ -503,24 +556,11 @@ struct ContentView: View {
     private func fileFilter(_ t: Theme) -> some View {
         HStack(spacing: 6) {
             Text("File Filter").font(.system(size: 12)).foregroundColor(t.sub)
-            Menu {
-                ForEach(ShowFilter.allCases) { f in Button(f.rawValue) { show = f } }
-            } label: {
-                HStack(spacing: 8) {
-                    Text(show.rawValue).foregroundColor(t.text).lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundColor(t.sub)
-                }
-                .font(.system(size: 13))
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(RoundedRectangle(cornerRadius: 7).fill(t.field))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(t.line))
-                .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel("File Filter")
+            PopupButton(title: show.rawValue,
+                        items: ShowFilter.allCases.map { f in PopupItem(title: f.rawValue, checked: f == show, action: { show = f }) },
+                        height: 30, fullWidth: false)
+                .fixedSize()
+                .accessibilityLabel("File Filter")
         }
     }
 
@@ -536,10 +576,10 @@ struct ContentView: View {
                 if groupBy == "date" { fileFilter(t) }
                 Spacer()
                 Button("Select All") { model.select(visibleTakes.map(\.id)) }
-                    .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundColor(t.accent)
+                    .buttonStyle(ThemedButtonStyle(height: 28, small: true))
                     .disabled(visibleTakes.isEmpty)
                 Button("Clear") { model.clearSelection() }
-                    .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundColor(t.accent)
+                    .buttonStyle(ThemedButtonStyle(height: 28, small: true))
                     .disabled(model.selection.isEmpty)
             }
             .frame(height: 30)
@@ -936,26 +976,13 @@ struct ConformPanel: View {
     private func recorderSource(_ t: Theme) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Recorder files").font(.system(size: 12)).foregroundColor(t.sub)
-            Menu {
-                Button("Selected recorder takes") { model.conformRecorderFolder = nil; model.conformReport = nil }
-                Button("Mirror card or BWF folder…") { chooseRecorderFolder() }
-                Button("Sound report…") { chooseReport() }
-            } label: {
-                HStack {
-                    Text(recSource == .folder ? "Mirror card or BWF folder" : recSource == .report ? "Sound report" : "Selected recorder takes")
-                        .foregroundColor(t.text).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundColor(t.sub)
-                }
-                .font(.system(size: 13))
-                .padding(.horizontal, 8)
-                .frame(height: 32)
-                .background(RoundedRectangle(cornerRadius: 7).fill(t.field))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(t.line))
-                .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            PopupButton(title: recSource == .folder ? "Mirror card or BWF folder" : recSource == .report ? "Sound report" : "Selected recorder takes",
+                        items: [
+                            PopupItem(title: "Selected recorder takes", checked: recSource == .selected,
+                                      action: { model.conformRecorderFolder = nil; model.conformReport = nil }),
+                            PopupItem(title: "Mirror card or BWF folder…", checked: recSource == .folder, action: { chooseRecorderFolder() }),
+                            PopupItem(title: "Sound report…", checked: recSource == .report, action: { chooseReport() }),
+                        ])
             Group {
                 if let f = model.conformRecorderFolder {
                     Text("\(f.path) — every WAV in it is conformed as it is; nothing is written to it.")
