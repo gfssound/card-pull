@@ -980,16 +980,16 @@ final class CardModel: ObservableObject {
                 await MainActor.run { self.append(msg) }
             }
             let cancelled = flag.cancelled
-            let written = written, failedRuns = failedRuns
+            let writtenTotal = written, failedTotal = failedRuns
             await MainActor.run {
                 self.isConforming = false; self.isConverting = false
                 self.progress = 1; self.progressText = ""
                 if jobs.isEmpty { self.append("Nothing to conform: no sound report was written.") }
-                let msg = cancelled ? "Stopped. \(written) file(s) written."
+                let msg = cancelled ? "Stopped. \(writtenTotal) file(s) written."
                         : jobs.isEmpty ? "Nothing to conform: no sound report was written."
-                        : "Done: \(written) file(s) written\(failedRuns > 0 ? ", \(failedRuns) failed" : ""). See ConformReport.csv."
-                self.append(cancelled ? "Stopped." : "Conform done: \(written) file(s), see ConformReport.csv")
-                self.finishJobPanel(msg, problem: cancelled || failedRuns > 0 || jobs.isEmpty)
+                        : "Done: \(writtenTotal) file(s) written\(failedTotal > 0 ? ", \(failedTotal) failed" : ""). See ConformReport.csv."
+                self.append(cancelled ? "Stopped." : "Conform done: \(writtenTotal) file(s), see ConformReport.csv")
+                self.finishJobPanel(msg, problem: cancelled || failedTotal > 0 || jobs.isEmpty)
             }
         }
     }

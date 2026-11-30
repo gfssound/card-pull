@@ -138,7 +138,8 @@ jobs:
 
   release:
     needs: [linux, windows, macos]
-    if: always() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && needs.linux.result == 'success' && needs.windows.result == 'success' && (needs.macos.result == 'success' || github.event_name == 'push' && github.ref == 'refs/heads/main')
+    # Only when every platform built: a "latest" without one of the downloads would break that platform's in-app update.
+    if: always() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && needs.linux.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6          # for docs/release-notes/<version>.md
