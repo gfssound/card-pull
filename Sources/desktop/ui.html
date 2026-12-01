@@ -563,6 +563,10 @@ function renderStatus() {
   $('sdot').classList.toggle('busy', !!j.running || !!S.dropChecking);
   const last = S.log.length ? S.log[S.log.length - 1].replace(/^\S+\s+/, '') : 'Ready';
   $('slast').textContent = last;
+  // During a dropout check the progress takes the place of the status text, at the left.
+  const dropBar = !j.running && !!S.dropChecking && !!(S.drop && S.drop.files);
+  $('slast').hidden = dropBar;
+  $('sprog').style.flex = dropBar ? '1' : '';
   if (j.running) {
     const f = j.phaseFraction || 0, el = (j.phaseElapsedMs || 0) / 1000;
     const eta = f > 0.01 && f < 1 && el > 3 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';

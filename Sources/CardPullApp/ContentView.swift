@@ -792,9 +792,20 @@ struct ContentView: View {
     private func statusBar(_ t: Theme) -> some View {
         HStack(spacing: 12) {
             Circle().fill(model.isConverting || !model.dropChecking.isEmpty ? t.orange : t.ok).frame(width: 8, height: 8)
-            Text(model.log.last.map { String($0.drop { $0 != " " }).trimmingCharacters(in: .whitespaces) } ?? "Ready")
-                .lineLimit(1).truncationMode(.middle)
-            Spacer()
+            if !model.isConverting && !model.dropChecking.isEmpty {
+                // RF dropout check: the progress takes the place of the status text
+                ProgressView(value: model.dropFraction).frame(width: 160)
+                Text("Checking for dropouts: \(Int(model.dropFraction * 100))%").monospacedDigit().foregroundColor(t.text)
+                    .lineLimit(1).fixedSize().frame(minWidth: 176, alignment: .leading)
+                Text(model.dropTimeLeft).monospacedDigit().lineLimit(1).fixedSize().frame(minWidth: 80, alignment: .leading)
+                Text("\(model.dropFilesDone) of \(model.dropFilesTotal) file\(model.dropFilesTotal == 1 ? "" : "s")")
+                    .monospacedDigit().lineLimit(1).fixedSize()
+                Spacer(minLength: 12)
+            } else {
+                Text(model.log.last.map { String($0.drop { $0 != " " }).trimmingCharacters(in: .whitespaces) } ?? "Ready")
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer()
+            }
             if model.isConverting {
                 Button { model.jobPanelShown = true } label: {
                     HStack(spacing: 12) {
@@ -811,17 +822,7 @@ struct ContentView: View {
                     Text(model.progressText).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
                 }
                 Button("Stop") { model.stop() }.buttonStyle(.plain).foregroundColor(t.accent)
-            } else if !model.dropChecking.isEmpty {
-                // RF dropout check: how far, how long, how many files
-                HStack(spacing: 12) {
-                    ProgressView(value: model.dropFraction).frame(width: 160)
-                    Text("Checking for dropouts: \(Int(model.dropFraction * 100))%").monospacedDigit().foregroundColor(t.text).lineLimit(1)
-                        .frame(width: 200, alignment: .leading)
-                    Text(model.dropTimeLeft).monospacedDigit().frame(width: 96, alignment: .leading).lineLimit(1)
-                    Text("\(model.dropFilesDone) of \(model.dropFilesTotal) file\(model.dropFilesTotal == 1 ? "" : "s")").monospacedDigit().lineLimit(1)
-                }
-                .help("Checking the imported files for RF dropouts")
-            } else if let fin = model.dropFinished {
+            } else if model.dropChecking.isEmpty, let fin = model.dropFinished {
                 Text("✓ Dropout check finished · \(fin.files) file\(fin.files == 1 ? "" : "s")")
                     .fontWeight(.semibold).foregroundColor(t.ok).lineLimit(1)
                     .help("The RF dropout check has finished")
