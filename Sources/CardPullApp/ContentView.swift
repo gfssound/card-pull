@@ -469,7 +469,7 @@ struct ContentView: View {
 
     private func sidebar(_ t: Theme) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            SegControl(items: [("date", "Date"), ("card", "Card & folder")], selection: $groupBy, height: 30)
+            SegControl(items: [("date", "Date"), ("card", "Card & Folder")], selection: $groupBy, height: 30)
                 .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 6)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
@@ -600,7 +600,7 @@ struct ContentView: View {
         if !model.importedRows.isEmpty { importedGroup(t) }
     }
 
-    /// "Imported Audio" in the Card & folder view, with a row per source folder.
+    /// "Imported Audio" in the Card & Folder view, with a row per source folder.
     @ViewBuilder private func importedGroup(_ t: Theme) -> some View {
         let id = CardModel.importedCardID
         let open = expandedCards.contains(id)

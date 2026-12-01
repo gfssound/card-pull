@@ -44,7 +44,7 @@ Card Pull is one window: what's loaded on the left, the takes in the middle, and
 
 1. **Files / Sync / Playback**: the take list, the Sync view for checking conformed files, or Playback for listening with any track soloed or muted.
 2. **Import Audio, Add Cards, Find Cards**: load audio. **Search** finds takes by scene, take, folder, unit, note or timecode.
-3. **Sidebar**: browse by **Date** or by **Card & folder**.
+3. **Sidebar**: browse by **Date** or by **Card & Folder**.
 4. **File Filter**: show All, Recorder or Transmitters takes (Date view only). **Select All**, **Clear** and **Remove ▾** sit on the right of this row.
 5. **Take list**: one row per take, ticked rows are selected.
 6. **Convert / Conform**: the settings for what happens to the selected takes.
@@ -69,15 +69,15 @@ Use **Find Cards** for cards in a card reader, **Add Cards** for a card or folde
 - **Mirror cards** (a recorder's second card of Broadcast WAV files): Find Cards lists their files under **Imported Audio**, one row per folder, checks them for RF dropouts like any imported file, and sets the card as the **Recorder Files** source for Conform.
 - **Imported files** appear with a grey **WAV** badge, at their own date and timecode, next to the card takes. You can select them, play them and remove them; Convert and Conform work from cards, so they skip imported files. Each imported file is also checked for RF dropouts (see [RF dropout check](#rf-dropout-check)).
 
-In the Card & folder view, imported files are grouped under **Imported Audio**, by the folder they came from.
+In the Card & Folder view, imported files are grouped under **Imported Audio**, by the folder they came from.
 
-![The Card & folder view with the Imported Audio group](images/06-card-view.png)
+![The Card & Folder view with the Imported Audio group](images/06-card-view.png)
 
-*The Card & folder view: the recorder card's folders, and five imported files from a mirror card under Imported Audio.*
+*The Card & Folder view: the recorder card's folders, and five imported files from a mirror card under Imported Audio.*
 
 ## Browsing takes
 
-The **Date** view puts every card's takes for a shooting day in one list, sorted by timecode; the **Card & folder** view shows one card or folder at a time.
+The **Date** view puts every card's takes for a shooting day in one list, sorted by timecode; the **Card & Folder** view shows one card or folder at a time.
 
 **Date view.** Days are grouped by month, newest first; the newest month starts open and the others are collapsed. Each day shows how many recorder (REC), transmitter (TX) and imported (WAV) takes it has. A red number before the counts is how many of that day's takes are selected. Dates come from the timecode user bits recorded with each take, so a take lands on the day it was recorded even when its folder is named for another day. A take without a user-bits date uses its folder's name (for example `111226`), and an imported file without either uses the date stored in the file.
 
@@ -85,7 +85,7 @@ The **Date** view puts every card's takes for a shooting day in one list, sorted
 
 *November is open; Nov 12 has 27 recorder, 9 transmitter and 5 imported takes, and the red 4 shows four of them are selected.*
 
-**Card & folder view.** Cards start collapsed. Click the arrow to see a card's folders, or click the card itself to list all of its takes. The File Filter is hidden here because a card view always shows the whole card.
+**Card & Folder view.** Cards start collapsed. Click the arrow to see a card's folders, or click the card itself to list all of its takes. The File Filter is hidden here because a card view always shows the whole card.
 
 | Column | Shows |
 | --- | --- |
