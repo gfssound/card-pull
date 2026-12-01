@@ -50,7 +50,7 @@ typedef struct {
 } imported_t;
 static imported_t *g_imp;
 static int      g_nimp, g_capimp;
-static int      g_drop_running;     /* the dropout-check thread is working through the queue */
+static int      g_drop_running;     /* dropout-check threads working through the queue */
 
 /* playback: a card take converted to a temporary WAV, and the file being played */
 static struct { char id[48]; char path[1100]; int state; char err[256]; } g_prep;   /* state 1 working, 2 ready, -1 failed */
@@ -326,7 +326,7 @@ static void *drop_worker(void *arg) {
         for (int i = 0; i < g_nimp; i++) if (g_imp[i].drop_state == 0) {
             g_imp[i].drop_state = 1; snprintf(path, sizeof path, "%s", g_imp[i].path); found = 1; break;
         }
-        if (!found) g_drop_running = 0;
+        if (!found) g_drop_running--;
         mutex_unlock(g_lock);
         if (!found) return NULL;
         cp_dropout_report *rep = calloc(1, sizeof *rep);
@@ -349,12 +349,20 @@ static void *drop_worker(void *arg) {
     }
 }
 
+/* Several files at once: up to one thread per CPU core (at most 6), each taking the next
+   unchecked file. */
 static void drop_check_start(void) {
-    mutex_lock(g_lock);
-    int start = !g_drop_running;
-    if (start) g_drop_running = 1;
-    mutex_unlock(g_lock);
-    if (start && thread_start(drop_worker, NULL)) { mutex_lock(g_lock); g_drop_running = 0; mutex_unlock(g_lock); }
+    int want = cpu_count(); if (want > 6) want = 6;
+    for (;;) {
+        mutex_lock(g_lock);
+        int queued = 0;
+        for (int i = 0; i < g_nimp; i++) queued += g_imp[i].drop_state == 0;
+        int start = g_drop_running < want && queued > g_drop_running;
+        if (start) g_drop_running++;
+        mutex_unlock(g_lock);
+        if (!start) break;
+        if (thread_start(drop_worker, NULL)) { mutex_lock(g_lock); g_drop_running--; mutex_unlock(g_lock); break; }
+    }
 }
 
 /* ======================================================= playback */

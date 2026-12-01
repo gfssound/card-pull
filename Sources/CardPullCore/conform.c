@@ -1516,6 +1516,7 @@ void cp_wav_reader_close(cp_wav_reader *r) {
 
 typedef struct {
     float    prev;
+    int32_t  iprev;                  /* the same sample as stored (integer PCM) */
     uint64_t run_start, run_len;     /* current run of identical samples */
     uint64_t dead;                   /* frames inside long runs (silence, dropouts) */
     int      have_last; uint64_t last_end;
@@ -1559,16 +1560,48 @@ int cp_dropouts_scan(const char *path, double min_ms, cp_dropout_report *rep,
     uint64_t lost[CP_MAX_TRACKS] = {0};
     if (!buf || !scratch || !ds) { free(buf); free(scratch); free(ds); wav_close(&w); seterr(err, errlen, "%s", "out of memory"); return -1; }
     int rc = 0;
+    const int bps = w.bits / 8;
+    const size_t fb = (size_t)w.ch * (size_t)bps;
+    const int raw_int = w.fmt_tag != 3 && (bps == 2 || bps == 3 || bps == 4);
     for (uint64_t pos = 0; pos < w.frames; pos += B) {
         size_t n = (size_t)(w.frames - pos < B ? w.frames - pos : B);
-        if (wav_read(&w, pos, n, buf, scratch) < 0) { seterr(err, errlen, "%s: read error", path); rc = -1; break; }
-        for (int c = 0; c < nch; c++) {
-            dropstate *d = &ds[c]; cp_dropout_track *t = &rep->track[c];
-            for (size_t i = 0; i < n; i++) {
-                float v = buf[i * (size_t)w.ch + (size_t)c];
-                if (pos + i > 0 && v == d->prev) { d->run_len++; continue; }
-                drop_run_end(t, d, w.frames, min_run, merge, &lost[c]);
-                d->prev = v; d->run_start = pos + i; d->run_len = 1;
+        if (raw_int) {
+            /* Integer PCM: compare the samples as they are stored, a channel at a time, with
+               the current run kept in registers; only a long run (a possible dropout) takes
+               the slow path. Equal integers <=> equal floats, so results are unchanged. */
+            if (cp_fseek(w.f, w.data_off + pos * fb, SEEK_SET) != 0) { seterr(err, errlen, "%s: read error", path); rc = -1; break; }
+            size_t got = fread(scratch, 1, n * fb, w.f) / fb;
+            if (got < n) memset(scratch + got * fb, 0, (n - got) * fb);
+            for (int c = 0; c < nch; c++) {
+                dropstate *d = &ds[c]; cp_dropout_track *t = &rep->track[c];
+                const uint8_t *p = scratch + (size_t)c * (size_t)bps;
+                int32_t prev = d->iprev; uint64_t rs = d->run_start, rl = d->run_len;
+                #define SCAN(GET)                                                                    \
+                    for (size_t i = 0; i < n; i++, p += fb) {                                        \
+                        int32_t v = GET;                                                             \
+                        if (v == prev && (pos | i)) { rl++; continue; }                              \
+                        if (rl >= min_run) {                                                         \
+                            d->prev = (float)prev; d->run_start = rs; d->run_len = rl;              \
+                            drop_run_end(t, d, w.frames, min_run, merge, &lost[c]);                 \
+                        }                                                                            \
+                        prev = v; rs = pos + i; rl = 1;                                              \
+                    }
+                if (bps == 2) { SCAN((int32_t)((uint32_t)(p[0] | (p[1] << 8)) << 16)) }
+                else if (bps == 3) { SCAN((int32_t)(((uint32_t)p[0] << 8) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 24))) }
+                else { SCAN((int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24))) }
+                #undef SCAN
+                d->iprev = prev; d->prev = (float)prev; d->run_start = rs; d->run_len = rl;
+            }
+        } else {
+            if (wav_read(&w, pos, n, buf, scratch) < 0) { seterr(err, errlen, "%s: read error", path); rc = -1; break; }
+            for (int c = 0; c < nch; c++) {
+                dropstate *d = &ds[c]; cp_dropout_track *t = &rep->track[c];
+                for (size_t i = 0; i < n; i++) {
+                    float v = buf[i * (size_t)w.ch + (size_t)c];
+                    if (pos + i > 0 && v == d->prev) { d->run_len++; continue; }
+                    drop_run_end(t, d, w.frames, min_run, merge, &lost[c]);
+                    d->prev = v; d->run_start = pos + i; d->run_len = 1;
+                }
             }
         }
         if (progress && progress(ctx, pos + n, w.frames, path)) { rc = 1; break; }

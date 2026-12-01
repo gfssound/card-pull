@@ -645,3 +645,12 @@ int self_update_write_script(const char *path) {
 #endif
     fclose(f); return 0;
 }
+
+/* Processor cores (at least 1). */
+int cpu_count(void) {
+#ifdef _WIN32
+    SYSTEM_INFO si; GetSystemInfo(&si); return si.dwNumberOfProcessors > 0 ? (int)si.dwNumberOfProcessors : 1;
+#else
+    long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (int)n : 1;
+#endif
+}

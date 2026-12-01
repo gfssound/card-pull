@@ -93,4 +93,6 @@ void     mutex_unlock(cp_mutex *m);
 /* ------------------------------------------------------------------- UI */
 extern const char  ui_html[];
 extern const size_t ui_html_len;
+int cpu_count(void);                  /* processor cores, at least 1 */
+
 #endif

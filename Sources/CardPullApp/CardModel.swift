@@ -409,22 +409,36 @@ final class CardModel: ObservableObject {
         guard !todo.isEmpty else { return }
         dropChecking.formUnion(todo)
         append("Checking the imported files for RF dropouts…")
-        Task.detached(priority: .utility) { [weak self] in
-            for path in todo {
-                let found = Self.scanDropouts(path)
-                await MainActor.run {
-                    guard let self = self else { return }
-                    self.dropChecking.remove(path)
-                    let name = URL(fileURLWithPath: path).lastPathComponent
-                    if let tracks = found {
-                        self.drops[path] = tracks
-                        let n = tracks.reduce(0) { $0 + $1.count }
-                        if n > 0 { self.append("Dropout check: \(name) has \(n) dropout\(n == 1 ? "" : "s") on \(tracks.count) track\(tracks.count == 1 ? "" : "s")") }
-                    } else {
-                        self.append("Dropout check: couldn't read \(name)")
+        // Several files at once (one per CPU core, up to 6); results arrive as each one finishes.
+        let workers = max(1, min(6, ProcessInfo.processInfo.activeProcessorCount, todo.count))
+        Task.detached(priority: .userInitiated) { [weak self] in
+            await withTaskGroup(of: (String, [DropTrack]?).self) { group in
+                var next = 0
+                while next < workers {
+                    let p = todo[next]; next += 1
+                    group.addTask(priority: .userInitiated) { (p, CardModel.scanDropouts(p)) }
+                }
+                while let (path, found) = await group.next() {
+                    if next < todo.count {
+                        let p = todo[next]; next += 1
+                        group.addTask(priority: .userInitiated) { (p, CardModel.scanDropouts(p)) }
                     }
+                    await self?.dropScanned(path, found)
                 }
             }
+        }
+    }
+
+    /// One file's dropout check finished.
+    @MainActor private func dropScanned(_ path: String, _ found: [DropTrack]?) {
+        dropChecking.remove(path)
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        if let tracks = found {
+            drops[path] = tracks
+            let n = tracks.reduce(0) { $0 + $1.count }
+            if n > 0 { append("Dropout check: \(name) has \(n) dropout\(n == 1 ? "" : "s") on \(tracks.count) track\(tracks.count == 1 ? "" : "s")") }
+        } else {
+            append("Dropout check: couldn't read \(name)")
         }
     }
 
