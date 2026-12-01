@@ -607,7 +607,14 @@ document.addEventListener('click', async (e) => {
     case 'removemenu': openRemoveMenu(b); break;
     case 'rmsel': closeRemoveMenu(); await removeFiles([...S.picked]); break;
     case 'rmcard': { closeRemoveMenu(); const c = S.cards.find((k) => String(k.id) === v); if (c && c.imported) { await api('import/clear', {}); log('Removed the imported audio'); await loadTakes(); } else if (c) await removeCard(c); break; }
-    case 'find': { const r = await api('cards/find', {}); if (r.mirrors && r.mirrors.length && !S.set.recFolder) { setS('recFolder', r.mirrors[0]); setS('recSource', 'folder'); log('Mirror card ' + r.mirrors[0] + ': set as the recorder files for Conform'); } await loadTakes(); break; }
+    case 'find': {
+      const r = await api('cards/find', {});
+      if (r.mirrors && r.mirrors.length) {
+        if (!S.set.recFolder) { setS('recFolder', r.mirrors[0]); setS('recSource', 'folder'); log('Mirror card ' + r.mirrors[0] + ': set as the recorder files for Conform'); }
+        await api('import', { path: r.mirrors });      // list the mirror cards' files too, under Imported Audio
+      }
+      await loadTakes(); break;
+    }
     case 'output': { const p = await pickPath({ title: 'Choose the output folder', mode: 'dir', start: S.set.output || S.defaultOutput, create: true }); if (p) { setS('output', p); renderFoot(); } break; }
     case 'tracks': trackDialog(); break;
     case 'primary': await primary(); break;

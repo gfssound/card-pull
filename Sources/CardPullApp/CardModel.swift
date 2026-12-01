@@ -622,8 +622,9 @@ final class CardModel: ObservableObject {
         append("Removed all cards and audio")
     }
 
-    /// Scan mounted volumes for Zaxcom media: recorder cards (ZFILES/ZDIR.ZZZ) and
-    /// transmitter cards (<unit>/ZDIR.ZZZ).
+    /// Scan mounted volumes for Zaxcom media: recorder cards (ZFILES/ZDIR.ZZZ), transmitter
+    /// cards (<unit>/ZDIR.ZZZ) and mirror cards (the recorder's Broadcast WAV copies, which are
+    /// listed under Imported Audio and used as the recorder files for Conform).
     func findCards() {
         let fm = FileManager.default
         let vols = (try? fm.contentsOfDirectory(atPath: "/Volumes")) ?? []
@@ -659,6 +660,8 @@ final class CardModel: ObservableObject {
             for other in mirrors.dropFirst() {
                 append("Also a mirror card: \(other.lastPathComponent) (choose it under Conform ▸ Recorder files)")
             }
+            // List the mirror cards' files too, under Imported Audio (one row per folder).
+            importAudio(mirrors)
         }
         if found == 0 { append("No Zaxcom cards found in /Volumes") }
     }

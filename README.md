@@ -110,7 +110,8 @@ takes (converted first as poly WAVs with a sound report), a **mirror card or BWF
 it is, a few folders deep; nothing is written to it), or an existing **sound report**. Results go to
 `<output>/<folder>_Conformed/` with a `ConformReport.csv`; **Merge transmitters** writes to `<output>/Merged_<MMDDYY>/`
 for the selected day. Files without user bits take their date from a `MMDDYY` folder in their path. **Find Cards** also spots a
-recorder's mirror card (a volume of Zaxcom Broadcast WAV files) and sets it as the recorder files for Conform.
+recorder's mirror card (a volume of Zaxcom Broadcast WAV files): it lists the card's files under Imported Audio and sets
+the card as the recorder files for Conform.
 
 **Playback tab:** plays the takes shown in Files (card takes are turned into a temporary WAV first) or any WAV you
 open, with a strip per track: its waveform across the whole file (click to play from there; dropouts marked in red;
