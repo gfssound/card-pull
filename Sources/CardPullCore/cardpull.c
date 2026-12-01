@@ -1004,19 +1004,27 @@ const char *cp_take_track_name(const cp_take *t, int i) { return (t && i >= 0 &&
 
 /* ------------------------------------------------------------- threads */
 
+#define CP_THREAD_STACK (8u << 20)   /* worker threads get a main thread's stack */
 #ifdef _WIN32
 typedef struct { void *(*fn)(void *); void *arg; } cp__tstart;
 static DWORD WINAPI cp__thread_tramp(LPVOID p) { cp__tstart s = *(cp__tstart *)p; free(p); s.fn(s.arg); return 0; }
 int cp__thread_start(cp_thread *t, void *(*fn)(void *), void *arg) {
     cp__tstart *s = malloc(sizeof *s); if (!s) return -1;
     s->fn = fn; s->arg = arg;
-    *t = CreateThread(NULL, 0, cp__thread_tramp, s, 0, NULL);
+    *t = CreateThread(NULL, CP_THREAD_STACK, cp__thread_tramp, s, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (!*t) { free(s); return -1; }
     return 0;
 }
 void cp__thread_join(cp_thread t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
 #else
-int cp__thread_start(cp_thread *t, void *(*fn)(void *), void *arg) { return pthread_create(t, NULL, fn, arg) ? -1 : 0; }
+int cp__thread_start(cp_thread *t, void *(*fn)(void *), void *arg) {
+    pthread_attr_t a;                                  /* macOS gives other threads only 512 KB */
+    if (pthread_attr_init(&a)) return pthread_create(t, NULL, fn, arg) ? -1 : 0;
+    pthread_attr_setstacksize(&a, CP_THREAD_STACK);
+    int r = pthread_create(t, &a, fn, arg);
+    pthread_attr_destroy(&a);
+    return r ? -1 : 0;
+}
 void cp__thread_join(cp_thread t) { pthread_join(t, NULL); }
 #endif
 

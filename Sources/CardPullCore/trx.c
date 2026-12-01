@@ -910,7 +910,7 @@ int cp__trx_convert(cp_card *c, const cp_take *t, const cp_options *o,
     if (size < 11) return 0;
 
     int64_t lba = skip_dir_sector(c, start);
-    uint8_t sec[SECTOR];
+    uint8_t sec[SECTOR + 2] = {0};        /* zax2pcm reads 2 bytes past the sector */
     if (read_audio(c, (uint64_t)lba, 1, sec) != 1) { seterr(err, errlen, "can't read transmitter audio (card files missing?)%s", NULL); return -1; }
     int stereo = (be16(sec) & 0xf00) == 0x200;
     cp_take tt = *t;
@@ -1038,7 +1038,7 @@ static int64_t trx_audio_lba(const cp_trx_reader *r, int64_t a) {
 }
 
 static int trx_reader_fill(cp_trx_reader *r) {
-    uint8_t sec[SECTOR];
+    uint8_t sec[SECTOR + 2] = {0};        /* zax2pcm reads 2 bytes past the sector */
     if (read_audio(r->c, (uint64_t)trx_audio_lba(r, r->asec), 1, sec) != 1) return 0;
     r->bn = zax2pcm(&r->st, sec, r->b1, r->b2);
     r->bi = 0;

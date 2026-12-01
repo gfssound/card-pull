@@ -261,7 +261,9 @@ static int folder_day(const char *rel) {
 static float *g_kern;       /* (KP+1) x 2KZ */
 
 static double bessel0(double x) { double s = 1, t = 1; for (int k = 1; k < 40; k++) { t *= (x / (2 * k)) * (x / (2 * k)); s += t; } return s; }
+static void fft_tables_init(void);
 static void kern_init(void) {
+    fft_tables_init();
     if (g_kern) return;
     float *k = malloc(sizeof(float) * (KP + 1) * 2 * KZ);
     if (!k) return;
@@ -339,7 +341,8 @@ static int txsrc_render(txsrc *s, double p0, double step, int n, float *out) {
 
 /* ================================================================ FFT */
 
-static void fft(double *re, double *im, int n, int inv) {
+/* Any power-of-two size (the Sync view's); conform's measuring uses the faster fft4 below. */
+static void fft_any(double *re, double *im, int n, int inv) {
     for (int i = 1, j = 0; i < n; i++) {
         int bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit;
         if (i < j) { double t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
@@ -362,6 +365,57 @@ static void fft(double *re, double *im, int n, int inv) {
 
 #define WIN  (1 << 16)
 #define NFFT (1 << 17)
+
+/* NFFT-point transforms with a twiddle table and radix-4 passes (half as many passes over
+   memory as radix-2): about 1.8x faster than fft_any, same results to rounding. */
+static double *g_twc, *g_tws;   /* cos / sin(2 pi k / NFFT), k < NFFT/2 */
+static int    *g_rev;           /* bit-reversed index */
+static void fft_tables_init(void) {
+    if (g_rev) return;
+    double *c = malloc(sizeof(double) * NFFT / 2), *sn = malloc(sizeof(double) * NFFT / 2);
+    int *r = malloc(sizeof(int) * NFFT);
+    if (!c || !sn || !r) { free(c); free(sn); free(r); return; }
+    for (int k = 0; k < NFFT / 2; k++) { c[k] = cos(2 * M_PI * k / NFFT); sn[k] = sin(2 * M_PI * k / NFFT); }
+    for (int i = 0, j = 0; i < NFFT; i++) { r[i] = j; int bit = NFFT >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; }
+    g_twc = c; g_tws = sn; g_rev = r;
+}
+static void fft4(double *re, double *im, int inv) {
+    for (int i = 0; i < NFFT; i++) {
+        int j = g_rev[i];
+        if (i < j) { double t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    const double sg = inv ? 1 : -1;
+    int len = 1, lg = 0;
+    while ((1 << lg) < NFFT) lg++;
+    if (lg & 1) {                                   /* odd log2: one radix-2 pass first */
+        for (int i = 0; i < NFFT; i += 2) {
+            double ar = re[i], ai = im[i], br = re[i + 1], bi = im[i + 1];
+            re[i] = ar + br; im[i] = ai + bi; re[i + 1] = ar - br; im[i + 1] = ai - bi;
+        }
+        len = 2;
+    }
+    for (; len < NFFT; len <<= 2) {                 /* two radix-2 stages per pass */
+        const int step = NFFT / (len * 4);
+        for (int i = 0; i < NFFT; i += len * 4)
+            for (int k = 0; k < len; k++) {
+                const double w1r = g_twc[2 * k * step], w1i = sg * g_tws[2 * k * step];
+                const double w2r = g_twc[k * step],     w2i = sg * g_tws[k * step];
+                const int a = i + k, b = a + len, c = b + len, d = c + len;
+                double xr = re[b] * w1r - im[b] * w1i, xi = re[b] * w1i + im[b] * w1r;
+                const double a0r = re[a] + xr, a0i = im[a] + xi, a1r = re[a] - xr, a1i = im[a] - xi;
+                xr = re[d] * w1r - im[d] * w1i; xi = re[d] * w1i + im[d] * w1r;
+                const double c0r = re[c] + xr, c0i = im[c] + xi, c1r = re[c] - xr, c1i = im[c] - xi;
+                const double yr = c0r * w2r - c0i * w2i, yi = c0r * w2i + c0i * w2r;
+                re[a] = a0r + yr; im[a] = a0i + yi; re[c] = a0r - yr; im[c] = a0i - yi;
+                const double zr = c1r * w2r - c1i * w2i, zi = c1r * w2i + c1i * w2r;
+                const double tr = -sg * zi, ti = sg * zr;          /* times sg*i */
+                re[b] = a1r + tr; im[b] = a1i + ti; re[d] = a1r - tr; im[d] = a1i - ti;
+            }
+    }
+}
+static void fft(double *re, double *im, int n, int inv) {
+    if (n == NFFT && g_rev) fft4(re, im, inv); else fft_any(re, im, n, inv);
+}
 
 typedef struct { double t, lag, corr, gain; } meas;
 
@@ -397,7 +451,7 @@ typedef struct { int ok, n, track; double c0, c1, corr, gain, se; } mfit;
 static int find_peak(const double *x, int maxlag, double *lag, double *val) {
     int bi = 0; double bv = -1e300;
     for (int l = -maxlag; l <= maxlag; l++) { double v = x[(l + NFFT) % NFFT]; if (v > bv) { bv = v; bi = l; } }
-    double y0 = x[(bi - 1 + NFFT) % NFFT], y2 = x[(bi + 1) % NFFT], den = y0 - 2 * bv + y2;
+    double y0 = x[(bi - 1 + NFFT) % NFFT], y2 = x[(bi + 1 + NFFT) % NFFT], den = y0 - 2 * bv + y2;   /* bi may be negative */
     *lag = bi + (den != 0 ? 0.5 * (y0 - y2) / den : 0);
     *val = bv;
     return bi;
@@ -458,12 +512,13 @@ static int measure(wavin *w, txsrc *s, posmap m, uint64_t f0, uint64_t f1, const
     double *re = malloc(sizeof(double) * NFFT), *im = malloc(sizeof(double) * NFFT);
     double *tr = malloc(sizeof(double) * NFFT), *ti = malloc(sizeof(double) * NFFT);
     double *pr = malloc(sizeof(double) * NFFT), *pi = malloc(sizeof(double) * NFFT);
+    double *ar = malloc(sizeof(double) * NFFT), *ai = malloc(sizeof(double) * NFFT);
     float *rec = malloc(sizeof(float) * (size_t)WIN * (size_t)w->ch), *tx = malloc(sizeof(float) * WIN);
     uint8_t *scr = malloc((size_t)WIN * (size_t)w->ch * 4);
     meas *mp = calloc((size_t)nw * (size_t)w->ch, sizeof *mp), *mh = calloc((size_t)nw * (size_t)w->ch, sizeof *mh);
     double sp[MAX_CH] = {0}, sh[MAX_CH] = {0};
     int rc = -1;
-    if (!re || !im || !tr || !ti || !pr || !pi || !rec || !tx || !scr || !mp || !mh) goto out;
+    if (!re || !im || !tr || !ti || !pr || !pi || !ar || !ai || !rec || !tx || !scr || !mp || !mh) goto out;
     const double flo = 100.0 * NFFT / w->rate, fhi = 8000.0 * NFFT / w->rate, nbins = 2.0 * (fhi - flo);
     const int debug = getenv("CARDPULL_MEASURE_DEBUG") != NULL;
     for (int wi = 0; wi < nw; wi++) {
@@ -474,33 +529,59 @@ static int measure(wavin *w, txsrc *s, posmap m, uint64_t f0, uint64_t f1, const
         for (int i = 0; i < NFFT; i++) { tr[i] = i < WIN ? tx[i] : 0; ti[i] = 0; et += i < WIN ? (double)tx[i] * tx[i] : 0; }
         if (et < 1e10 * WIN) continue;                                   /* transmitter silent here */
         fft(tr, ti, NFFT, 0);
-        for (int c = 0; c < w->ch; c++) {
-            double er = 0;
-            for (int i = 0; i < NFFT; i++) { double v = i < WIN ? rec[(size_t)i * (size_t)w->ch + (size_t)c] : 0; re[i] = v; im[i] = 0; er += v * v; }
-            if (er < 1e10 * WIN) continue;
-            fft(re, im, NFFT, 0);
-            for (int i = 0; i < NFFT; i++) {                              /* R * conj(T), and its PHAT-weighted copy */
-                double a = re[i], b = im[i];
-                double xr = a * tr[i] + b * ti[i], xi = b * tr[i] - a * ti[i];
-                re[i] = xr; im[i] = xi;
-                int k = i <= NFFT / 2 ? i : NFFT - i;
-                double mg = sqrt(xr * xr + xi * xi);
-                if (k < flo || k > fhi || mg <= 0) { pr[i] = pi[i] = 0; } else { pr[i] = xr / mg; pi[i] = xi / mg; }
+        /* Two recorder tracks per transform: c0 in the real part, c1 in the imaginary part, then
+           split apart. Each track's plain and GCC-PHAT correlations come back from one inverse
+           transform too (plain in the real part, PHAT in the imaginary): both are real signals. */
+        for (int c0 = 0; c0 < w->ch; c0 += 2) {
+            const int c1 = c0 + 1 < w->ch ? c0 + 1 : -1;
+            double er0 = 0, er1 = 0;
+            for (int i = 0; i < NFFT; i++) {
+                double v0 = i < WIN ? rec[(size_t)i * (size_t)w->ch + (size_t)c0] : 0;
+                double v1 = (i < WIN && c1 >= 0) ? rec[(size_t)i * (size_t)w->ch + (size_t)c1] : 0;
+                re[i] = v0; im[i] = v1; er0 += v0 * v0; er1 += v1 * v1;
             }
-            fft(re, im, NFFT, 1);
-            fft(pr, pi, NFFT, 1);
-            double lp, vp, lh, vh;
-            find_peak(re, maxlag, &lp, &vp);
-            find_peak(pr, maxlag, &lh, &vh);
-            vp /= NFFT;
-            double gain = vp / et;                                        /* plain least-squares level */
-            meas *a = &mp[wi * w->ch + c], *b = &mh[wi * w->ch + c];
-            a->t = b->t = (double)st + WIN / 2.0;
-            a->lag = lp; a->corr = vp / sqrt(er * et); a->gain = gain;
-            b->lag = lh; b->corr = vh / nbins;      b->gain = gain;
-            if (a->corr > 0) sp[c] += a->corr;
-            if (b->corr > 0) sh[c] += b->corr;
-            if (debug) fprintf(stderr, "win %d ch %d plain %.3f (%.3f) phat %.3f (%.3f)\n", wi, c, lp, a->corr, lh, b->corr);
+            const int use0 = er0 >= 1e10 * WIN, use1 = c1 >= 0 && er1 >= 1e10 * WIN;
+            if (!use0 && !use1) continue;
+            fft(re, im, NFFT, 0);
+            for (int i = 0; i <= NFFT / 2; i++) {                     /* track c0 -> (ar, ai), c1 -> (pr, pi) */
+                const int j = (NFFT - i) & (NFFT - 1);
+                const double zr = re[i], zi = im[i], yr = re[j], yi = im[j];
+                ar[i] = 0.5 * (zr + yr); ai[i] = 0.5 * (zi - yi);
+                pr[i] = 0.5 * (zi + yi); pi[i] = -0.5 * (zr - yr);
+                ar[j] = ar[i]; ai[j] = -ai[i]; pr[j] = pr[i]; pi[j] = -pi[i];
+            }
+            for (int h = 0; h < 2; h++) {
+                const int c = h ? c1 : c0;
+                if (!(h ? use1 : use0)) continue;
+                const double er = h ? er1 : er0;
+                const double *sr = h ? pr : ar, *si = h ? pi : ai;
+                /* PHAT is scaled up to the plain correlation's size, so the plain one's rounding
+                   doesn't swamp it in the shared transform, and back down after. */
+                const double sc = sqrt(er * et), isc = 1.0 / sc;
+                for (int i = 0; i < NFFT; i++) {                      /* X = S conj(T); X + i * PHAT(X) */
+                    const double a = sr[i], b = si[i];
+                    const double xr = a * tr[i] + b * ti[i], xi = b * tr[i] - a * ti[i];
+                    const int k = i <= NFFT / 2 ? i : NFFT - i;
+                    const double mg = sqrt(xr * xr + xi * xi);
+                    double hr = 0, hi = 0;
+                    if (!(k < flo || k > fhi || mg <= 0)) { hr = sc * xr / mg; hi = sc * xi / mg; }
+                    re[i] = xr - hi; im[i] = xi + hr;
+                }
+                fft(re, im, NFFT, 1);
+                double lp, vp, lh, vh;
+                find_peak(re, maxlag, &lp, &vp);
+                find_peak(im, maxlag, &lh, &vh);
+                vh *= isc;
+                vp /= NFFT;
+                double gain = vp / et;                                    /* plain least-squares level */
+                meas *a = &mp[wi * w->ch + c], *b = &mh[wi * w->ch + c];
+                a->t = b->t = (double)st + WIN / 2.0;
+                a->lag = lp; a->corr = vp / sqrt(er * et); a->gain = gain;
+                b->lag = lh; b->corr = vh / nbins;      b->gain = gain;
+                if (a->corr > 0) sp[c] += a->corr;
+                if (b->corr > 0) sh[c] += b->corr;
+                if (debug) fprintf(stderr, "win %d ch %d plain %.3f (%.3f) phat %.3f (%.3f)\n", wi, c, lp, a->corr, lh, b->corr);
+            }
         }
     }
     rc = 0;
@@ -523,7 +604,7 @@ static int measure(wavin *w, txsrc *s, posmap m, uint64_t f0, uint64_t f1, const
     for (int wi = 0; wi < nw; wi++) { meas *x = &ms[wi * w->ch + F->track]; if (x->corr >= th) wout[(*nwout)++] = *x; }
     fit->lag_start = fit->c0 + fit->c1 * (double)f0; fit->lag_end = fit->c0 + fit->c1 * (double)f1;
 out:
-    free(re); free(im); free(tr); free(ti); free(pr); free(pi); free(rec); free(tx); free(scr); free(mp); free(mh);
+    free(re); free(im); free(tr); free(ti); free(pr); free(pi); free(ar); free(ai); free(rec); free(tx); free(scr); free(mp); free(mh);
     return rc;
 }
 
@@ -860,6 +941,62 @@ static int recorder_day(const wavin *w, const char *rel) {
     return d >= 0 ? d : folder_day(rel);
 }
 
+/* Pass 1 (measuring) runs on several threads, a recorder file each at a time; each thread reads
+   the transmitter cards through its own copy of them. */
+typedef struct { int card, slot; double a, b; int nw; meas w[64]; } pwin;   /* one piece's windows */
+typedef struct {
+    txcard *cards; int ncards; const cp_conform_options *o; csvrow *rows; int nr; const char *rdir;
+    pres (*res)[MAX_TX * 4]; int *nres; pwin **pw; int *npw;
+    int next, stop, oom; uint64_t total, done;      /* stop: 1 out of memory, 2 cancelled */
+    cp_progress_fn progress; void *ctx; cp_mutex lock;
+} m1job;
+
+static void *measure_worker(void *arg) {
+    m1job *J = arg;
+    const cp_conform_options *o = J->o;
+    txcard wc[MAX_TX];
+    int ok = 1;
+    for (int c = 0; c < J->ncards; c++) { wc[c] = J->cards[c]; wc[c].card = cp_card_dup(J->cards[c].card); if (!wc[c].card) ok = 0; }
+    if (!ok) { cp_mutex_lock(&J->lock); J->oom = 1; J->stop = 1; cp_mutex_unlock(&J->lock); goto out; }
+    for (;;) {
+        cp_mutex_lock(&J->lock);
+        int i = J->stop ? J->nr : J->next++;
+        cp_mutex_unlock(&J->lock);
+        if (i >= J->nr) break;
+        if (o->only_file && o->only_file[0] && strcmp(o->only_file, J->rows[i].file)) continue;
+        char path[1800]; snprintf(path, sizeof path, "%s/%s", J->rdir, J->rows[i].file);
+        wavin w; char e2[512];
+        if (wav_open(&w, path, e2, sizeof e2)) continue;
+        piece pcs[MAX_TX * 4]; int np = 0;
+        for (int c = 0; c < J->ncards; c++) np += find_pieces(&wc[c], recorder_day(&w, J->rows[i].file), (double)w.tref / w.rate, w.rate, w.frames, pcs + np, MAX_TX * 4 - np);
+        pwin *pw = calloc((size_t)(np > 0 ? np : 1), sizeof *pw);
+        int bad = !pw;
+        for (int pi = 0; pi < np; pi++) {
+            piece *p = &pcs[pi];
+            const int cidx = (int)(p->tc - wc);
+            pres *r = &J->res[i][J->nres[i]++];          /* only this thread touches file i */
+            r->tc = &J->cards[cidx]; r->slot = p->t->slot; r->track = -1;
+            if (o->auto_align && pw) {
+                posmap m = { p->a, p->b }; lagfit ft; int nw = 0;
+                if (measure(&w, &p->src, m, (uint64_t)p->k0, (uint64_t)p->k1, o, &ft, pw[pi].w, &nw) < 0) bad = 1;
+                if (ft.ok) { r->ok = 1; r->track = ft.track; r->corr = ft.corr; r->gain = ft.gain; r->phat = ft.phat; }
+                pw[pi].card = cidx; pw[pi].slot = p->t->slot; pw[pi].a = p->a; pw[pi].b = p->b; pw[pi].nw = nw;
+            }
+            txsrc_close(&p->src);
+        }
+        J->pw[i] = pw; J->npw[i] = pw ? np : 0;
+        cp_mutex_lock(&J->lock);
+        J->done += w.frames;
+        if (bad) { J->oom = 1; J->stop = 1; }
+        if (J->progress && J->progress(J->ctx, J->done, J->total ? J->total : 1, "measuring")) J->stop = 2;
+        cp_mutex_unlock(&J->lock);
+        wav_close(&w);
+    }
+out:
+    for (int c = 0; c < J->ncards; c++) if (wc[c].card && wc[c].card != J->cards[c].card) cp_card_close(wc[c].card);
+    return NULL;
+}
+
 static int conform_recorder(txcard *cards, int ncards, const cp_conform_options *o, FILE *rep, outlist *ol,
                             cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
     csvrow *rows = NULL;
@@ -875,37 +1012,46 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
     pres (*res)[MAX_TX * 4] = calloc((size_t)nr + 1, sizeof *res);
     int *nres = calloc((size_t)nr + 1, sizeof *nres);
     takemodel *models = NULL; int nmod = 0, capmod = 0;
-    meas *win = malloc(sizeof(meas) * 64);
     int files = 0, rcall = 0;
     uint64_t total = 0, done = 0;
-    if (!res || !nres || !win) { seterr(err, errlen, "out of memory%s", NULL); rcall = -1; goto end; }
+    if (!res || !nres) { seterr(err, errlen, "out of memory%s", NULL); rcall = -1; goto end; }
 
-    /* Pass 1: measure every recorder file against the transmitter takes it overlaps. */
+    /* Pass 1: measure every recorder file against the transmitter takes it overlaps, several
+       files at once. */
     for (int i = 0; i < nr; i++) {
         if (o->only_file && o->only_file[0] && strcmp(o->only_file, rows[i].file)) continue;
         char path[1800]; snprintf(path, sizeof path, "%s/%s", rdir, rows[i].file);
         wavin w; char e2[512];
         if (wav_open(&w, path, e2, sizeof e2)) continue;
         total += w.frames * 2;
-        piece pcs[MAX_TX * 4]; int np = 0;
-        for (int c = 0; c < ncards; c++) np += find_pieces(&cards[c], recorder_day(&w, rows[i].file), (double)w.tref / w.rate, w.rate, w.frames, pcs + np, MAX_TX * 4 - np);
-        for (int pi = 0; pi < np; pi++) {
-            piece *p = &pcs[pi];
-            pres *r = &res[i][nres[i]++];
-            r->tc = p->tc; r->slot = p->t->slot; r->track = -1;
-            if (o->auto_align) {
-                posmap m = { p->a, p->b }; lagfit ft; int nw = 0;
-                if (measure(&w, &p->src, m, (uint64_t)p->k0, (uint64_t)p->k1, o, &ft, win, &nw) < 0) { seterr(err, errlen, "out of memory%s", NULL); rcall = -1; }
-                if (ft.ok) { r->ok = 1; r->track = ft.track; r->corr = ft.corr; r->gain = ft.gain; r->phat = ft.phat; }
-                takemodel *tm = model_for(&models, &nmod, &capmod, p->tc, p->t->slot);
-                for (int k = 0; tm && k < nw; k++) model_add(tm, p->a + p->b * win[k].t, win[k].lag);
-            }
-            txsrc_close(&p->src);
-        }
-        done += w.frames;
-        if (progress && progress(ctx, done, total ? total : 1, "measuring")) { rcall = -2; }
         wav_close(&w);
-        if (rcall) goto end;
+    }
+    {
+        m1job J; memset(&J, 0, sizeof J);
+        J.cards = cards; J.ncards = ncards; J.o = o; J.rows = rows; J.nr = nr; J.rdir = rdir;
+        J.res = res; J.nres = nres; J.total = total; J.progress = progress; J.ctx = ctx;
+        J.pw = calloc((size_t)nr + 1, sizeof *J.pw); J.npw = calloc((size_t)nr + 1, sizeof *J.npw);
+        if (!J.pw || !J.npw) { free(J.pw); free(J.npw); seterr(err, errlen, "out of memory%s", NULL); rcall = -1; goto end; }
+        cp_mutex_init(&J.lock);
+        int threads = cp_ncpu(); if (threads > 8) threads = 8; if (threads > nr) threads = nr; if (threads < 1) threads = 1;
+        cp_thread th[8]; int started = 0;
+        for (int k = 1; k < threads; k++) { if (cp__thread_start(&th[started], measure_worker, &J) == 0) started++; else break; }
+        measure_worker(&J);                                   /* this thread works too */
+        for (int k = 0; k < started; k++) cp__thread_join(th[k]);
+        cp_mutex_destroy(&J.lock);
+        done = J.done;
+        /* the take models, from the windows in file order (as before) */
+        for (int i = 0; i < nr; i++) {
+            for (int k = 0; k < J.npw[i] && o->auto_align; k++) {
+                const pwin *pw = &J.pw[i][k];
+                takemodel *tm = model_for(&models, &nmod, &capmod, &cards[pw->card], pw->slot);
+                for (int q = 0; tm && q < pw->nw; q++) model_add(tm, pw->a + pw->b * pw->w[q].t, pw->w[q].lag);
+            }
+            free(J.pw[i]);
+        }
+        free(J.pw); free(J.npw);
+        if (J.oom) { seterr(err, errlen, "out of memory%s", NULL); rcall = -1; goto end; }
+        if (J.stop == 2) { rcall = -2; goto end; }
     }
     for (int m = 0; m < nmod; m++) model_fit(&models[m], 32000.0);
 
@@ -1032,7 +1178,7 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
 end:
     if (rcall == -2) { seterr(err, errlen, "cancelled%s", NULL); rcall = -1; }
     for (int m = 0; m < nmod; m++) { free(models[m].x); free(models[m].y); }
-    free(models); free(res); free(nres); free(win); free(rows);
+    free(models); free(res); free(nres); free(rows);
     return rcall < 0 ? rcall : files;
 }
 
