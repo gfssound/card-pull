@@ -50,7 +50,11 @@ static void usage(void) {
         "  --no-level          replace mode: don't match the replaced track's level\n"
         "  --rate HZ --bits N  merge mode output format (default 48000, 24)\n"
         "  --file NAME         only this recorder file\n"
-        "  --date MMDDYY       only transmitter takes from this date (user bits)\n");
+        "  --date MMDDYY       only transmitter takes from this date (user bits)\n"
+        "\n"
+        "  cardpull resync <tx card>... --report ConformReport.csv --file <recorder WAV path> --unit <transmitter> --latency MS\n"
+        "                      conform one recorder file again with that transmitter's latency set by hand\n"
+        "                      (as listed in the report); replaces the file and updates its report rows\n");
 }
 
 static int show_progress(void *ctx, uint64_t done, uint64_t total, const char *what) {
@@ -77,6 +81,34 @@ static void cli_item_done(void *ctx, int i, int r, const char *err) {
 }
 
 static void print_line(void *ctx, const char *line) { (void)ctx; fprintf(stderr, "\r  %s\n", line); }
+
+/* cardpull resync <tx card>... --report ConformReport.csv --file RECORDER.WAV --unit NAME --latency MS */
+static int resync_main(int argc, char **argv) {
+    const char *cards[16]; int ncards = 0; const char *report = NULL, *file = NULL, *unit = NULL; double ms = 0; int have = 0;
+    for (int i = 2; i < argc; i++) {
+        const char *a = argv[i];
+        #define NEXT() (i + 1 < argc ? argv[++i] : "")
+        if (!strcmp(a, "--report")) report = NEXT();
+        else if (!strcmp(a, "--file")) file = NEXT();
+        else if (!strcmp(a, "--unit")) unit = NEXT();
+        else if (!strcmp(a, "--latency")) { ms = atof(NEXT()); have = 1; }
+        else if (a[0] == '-') { fprintf(stderr, "unknown option %s\n", a); return 2; }
+        else if (ncards < 16) cards[ncards++] = a;
+        #undef NEXT
+    }
+    if (!ncards || !report || !file || !unit || !have) { usage(); return 2; }
+    cp_card *tx[16]; char err[512] = "";
+    for (int c = 0; c < ncards; c++) {
+        tx[c] = cp_card_open(cards[c], err, sizeof err);
+        if (!tx[c]) { fprintf(stderr, "error: %s\n", err); return 1; }
+    }
+    int last = -1;
+    int r = cp_conform_redo(tx, ncards, report, file, unit, ms, isatty(2) ? show_progress : NULL, &last, err, sizeof err);
+    for (int c = 0; c < ncards; c++) cp_card_close(tx[c]);
+    if (r < 0) { fprintf(stderr, "\nerror: %s\n", err); return 1; }
+    fprintf(stderr, "%s conformed again with %s at %.3f ms; %s updated\n", file, unit, ms, report);
+    return 0;
+}
 
 static int conform_main(int argc, char **argv) {
     cp_conform_options co; cp_conform_options_default(&co);
@@ -127,6 +159,7 @@ static int conform_main(int argc, char **argv) {
 int main(int argc, char **argv) {
     if (argc < 3) { usage(); return 2; }
     if (!strcmp(argv[1], "conform")) return conform_main(argc, argv);
+    if (!strcmp(argv[1], "resync")) return resync_main(argc, argv);
     const char *cmd = argv[1], *card_path = argv[2];
     char err[512] = "";
     cp_card *c = cp_card_open(card_path, err, sizeof err);

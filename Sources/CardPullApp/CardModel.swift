@@ -1026,6 +1026,47 @@ final class CardModel: ObservableObject {
         return "\(s) s"
     }
 
+    /// Sync tab: conform one recorder file again with a transmitter's latency set by hand,
+    /// replacing the conformed file and its rows in the report.
+    func applySyncShift(row: SyncRow, latencyMs: Double) {
+        guard !isBusy else { return }
+        let tx = transmitterCards
+        guard tx.contains(where: { $0.label == row.unit }) else {
+            append("Load the \(row.unit) card to conform \(row.fileName) again"); return
+        }
+        let txHandles: [OpaquePointer?] = tx.map { $0.handle }
+        let flag = CancelFlag(); cancelFlag = flag
+        isConforming = true; isConverting = true; progress = 0
+        beginPhase("Conforming", base: 0, share: 1)
+        let title = "Conforming \(row.label) again at " + String(format: "%+.2f ms", latencyMs)
+        append(title)
+        openJobPanel(title: title, output: (row.outputPath as NSString).deletingLastPathComponent)
+        Task.detached(priority: .userInitiated) {
+            let box = ProgressBox(flag: flag) { done, all in
+                let f = all > 0 ? Double(done) / Double(all) : 1
+                Task { @MainActor in self.progress = f; self.progressText = "" }
+            }
+            var err = [CChar](repeating: 0, count: 512)
+            let r: Int32 = withExtendedLifetime((box, tx)) {
+                txHandles.withUnsafeBufferPointer { buf in
+                    cp_conform_redo(buf.baseAddress, Int32(buf.count), row.report, row.recorderPath, row.unit, latencyMs,
+                                    progressTrampoline, Unmanaged.passUnretained(box).toOpaque(), &err, 512)
+                }
+            }
+            let cancelled = flag.cancelled
+            let problem = r < 0
+            let msg = cancelled ? "Stopped. \(row.fileName) is unchanged."
+                    : problem ? "Couldn't conform \(row.fileName) again: \(String(cString: err))"
+                    : "Done: \(row.fileName) conformed again with \(row.unit) at " + String(format: "%+.2f ms", latencyMs) + "."
+            await MainActor.run {
+                self.isConforming = false; self.isConverting = false; self.progress = 1
+                self.append(msg)
+                self.finishJobPanel(msg, problem: cancelled || problem)
+                if !problem { self.addSyncReport(URL(fileURLWithPath: row.report)) }
+            }
+        }
+    }
+
     /// Add (or refresh) the conformed files of a ConformReport.csv in the Sync tab.
     func addSyncReport(_ url: URL) {
         let rows = ConformReportReader.read(url)

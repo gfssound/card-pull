@@ -180,7 +180,7 @@ Conform takes the audio a transmitter recorded onto its own card and lines it up
 
 *Replace a Track: choose Recorder Files first, then the Track to Replace.*
 
-**Measure Latency and Drift** (on by default) places each transmitter take by timecode, then measures the exact delay against the recorder tracks and removes it. Under **More Options**, an offset in milliseconds is used when a file can't be measured (or always, with measuring off). **Merge Transmitters** places takes by timecode only. With a day selected in the sidebar it merges just that day; otherwise every day.
+**Measure Latency and Drift** (on by default) places each transmitter take by timecode, then measures the exact delay against the recorder tracks and removes it. It measures two ways, plain cross-correlation and GCC-PHAT (which treats every frequency equally), and uses whichever gives the more consistent result across the take; the report says which. Under **More Options**, an offset in milliseconds is used when a file can't be measured (or always, with measuring off). **Merge Transmitters** places takes by timecode only. With a day selected in the sidebar it merges just that day; otherwise every day.
 
 Results go in `‹output›/‹recorder folder›_Conformed`, or `Merged_‹date›` for Merge. Each run writes a `ConformReport.csv`; Transmitters Only and Merge also write a sound report. After a run, **Measured** in the panel lists each file's matched track and latency.
 
@@ -196,8 +196,9 @@ The **Sync** view lets you see and hear that a conform lined up: it puts the rec
 - **Before conform**: the transmitter card's audio at the timecode it stamped. The transmitter card must be loaded.
 - **After conform**: the transmitter track in the conformed file.
 - **Overlay / Stacked** and **±10 / 25 / 75 ms**: how the two waveforms are drawn, and how far either side of the moment you see.
-- **Shift transmitter**: slide the transmitter later until the waves line up. **Snap to Measured** moves it by the latency conform measured.
-- **Cross-correlation**: how well the two match at each offset. The red line is the best match; the blue line is where the slider is.
+- **Shift transmitter**: drag the transmitter's waveform left or right, or use the slider, until the waves line up. **Snap to Measured** moves it by the latency conform measured.
+- **Apply**: appears once you've shifted the transmitter away from the measured latency. It conforms that one file again with the transmitter at your shift, replacing the conformed file; its rows in the Conform Report are updated and marked *set by hand*. The progress window shows it working.
+- **Cross-correlation**: how well the two match at each offset. The red line is the best match, measured with GCC-PHAT to a fraction of a sample; the blue line is where the slider is.
 - **▶ Recorder, ▶ Transmitter, ▶ Both**: plays four seconds. **Both** puts the recorder in your left ear and the transmitter in your right, so any offset is audible.
 
 ![Shift transmitter snapped to the measured latency](images/10-sync-nudged.png)
@@ -272,6 +273,7 @@ Converted files go into a folder per recorder folder inside your output folder, 
 
 - which recorder track it matched, and the correlation
 - latency at the start and end, in ms
+- how it was measured: **GCC-PHAT**, **cross-correlation**, or **set by hand** (Apply in the Sync view)
 - the transmitter's clock drift in ppm, and the gain applied
 - any notes, and the recorder file's full path
 

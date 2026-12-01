@@ -17,6 +17,7 @@ struct SyncRow: Identifiable, Hashable {
     let lat1: Double
     let drift: Double
     let note: String
+    let method: String        // "GCC-PHAT", "cross-correlation", "set by hand", or "" (older reports)
 
     var fileName: String { (recorderFile as NSString).lastPathComponent }
 
@@ -70,7 +71,8 @@ enum ConformReportReader {
         guard let cRec = col("RecorderFile"), let cOut = col("OutputFile"),
               let cUnit = col("Transmitter"), let cTake = col("TransmitterTake") else { return [] }
         let cTrack = col("MatchedTrack"), cCorr = col("Correlation"), cLat0 = col("LatencyStartMs"),
-            cLat1 = col("LatencyEndMs"), cDrift = col("DriftPpm"), cNotes = col("Notes"), cPath = col("RecorderPath")
+            cLat1 = col("LatencyEndMs"), cDrift = col("DriftPpm"), cNotes = col("Notes"), cPath = col("RecorderPath"),
+            cMethod = col("Method")
         let dir = url.deletingLastPathComponent().path
         // Older reports have no RecorderPath: conform wrote <recorder folder>_Conformed.
         let fallbackDir = dir.hasSuffix("_Conformed") ? String(dir.dropLast("_Conformed".count)) : dir
@@ -88,7 +90,7 @@ enum ConformReportReader {
             rows.append(SyncRow(id: url.path + "#\(i)", report: url.path, recorderFile: rec, recorderPath: recPath,
                                 outputPath: dir + "/" + out, unit: v(cUnit), take: take, track: v(cTrack),
                                 corr: Double(v(cCorr)) ?? 0, lat0: Double(v(cLat0)) ?? 0, lat1: Double(v(cLat1)) ?? 0,
-                                drift: Double(v(cDrift)) ?? 0, note: note))
+                                drift: Double(v(cDrift)) ?? 0, note: note, method: v(cMethod)))
         }
         return rows
     }

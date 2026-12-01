@@ -19,6 +19,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <unistd.h>
 
 #define MAX_CH 64
 #define MAX_TX 16
@@ -366,6 +367,10 @@ typedef struct { double t, lag, corr, gain; } meas;
 
 typedef struct {
     int     ok, nwin, track;      /* best-matching recorder channel (0-based), -1 none */
+    int     phat;                 /* measured by GCC-PHAT (it fitted more tightly than plain correlation) */
+    int     other_ok;             /* the other method also matched ... */
+    double  other_mid;            /* ... at this lag (samples, middle of the take) */
+    int     manual;               /* latency set by hand (Sync view) */
     double  c0, c1;               /* lag (recorder samples) = c0 + c1 * frame */
     double  corr, gain;
     double  lag_start, lag_end;
@@ -376,8 +381,71 @@ typedef struct { double a, b; } posmap;
 
 static int cmp_d(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
 
+/* Each window is measured two ways:
+     plain cross-correlation, which follows where most of the energy is (in speech, the
+       low-mid frequencies), and
+     GCC-PHAT, which weighs every frequency from 100 Hz to 8 kHz equally, so a filtered
+       path or a strong low end can't pull it.
+   Both are fitted to a line (latency + clock drift) and the one whose windows sit more
+   tightly on its line (smaller standard error) is used. GCC-PHAT confidence is the peak
+   as a share of a perfect match (1.0). */
+#define PHAT_MIN 0.25
+#define PLAIN_MIN 0.5
+
+typedef struct { int ok, n, track; double c0, c1, corr, gain, se; } mfit;
+
+static int find_peak(const double *x, int maxlag, double *lag, double *val) {
+    int bi = 0; double bv = -1e300;
+    for (int l = -maxlag; l <= maxlag; l++) { double v = x[(l + NFFT) % NFFT]; if (v > bv) { bv = v; bi = l; } }
+    double y0 = x[(bi - 1 + NFFT) % NFFT], y2 = x[(bi + 1) % NFFT], den = y0 - 2 * bv + y2;
+    *lag = bi + (den != 0 ? 0.5 * (y0 - y2) / den : 0);
+    *val = bv;
+    return bi;
+}
+
+/* Fit lag = c0 + c1*t to the best track's confident windows: around the median, then
+   again without outliers. se: standard error of the fitted line (samples). */
+static void fit_windows(const meas *ms, int nw, int ch, const double *score, double th, uint64_t span, mfit *f) {
+    memset(f, 0, sizeof *f); f->track = -1; f->se = 1e9;
+    int best = -1;
+    for (int c = 0; c < ch; c++) if (score[c] > 0 && (best < 0 || score[c] > score[best])) best = c;
+    if (best < 0) return;
+    double lags[64]; int nl = 0;
+    for (int wi = 0; wi < nw && nl < 64; wi++) { const meas *x = &ms[wi * ch + best]; if (x->corr >= th) lags[nl++] = x->lag; }
+    if (nl == 0) return;
+    qsort(lags, (size_t)nl, sizeof *lags, cmp_d);
+    double c0 = lags[nl / 2], c1 = 0; int n = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        double sw = 0, st = 0, sl = 0, stt = 0, stl = 0, sc = 0, sg = 0; n = 0;
+        for (int wi = 0; wi < nw; wi++) {
+            const meas *x = &ms[wi * ch + best];
+            if (x->corr < th) continue;
+            if (fabs(x->lag - (c0 + c1 * x->t)) > (pass ? 3.0 : 40.0)) continue;
+            sw += 1; st += x->t; sl += x->lag; stt += x->t * x->t; stl += x->t * x->lag; sc += x->corr; sg += x->gain; n++;
+        }
+        if (n == 0) return;
+        double den = sw * stt - st * st;
+        if (n >= 2 && den > 0) {
+            double cc1 = (sw * stl - st * sl) / den, cc0 = (sl - cc1 * st) / sw;
+            if (fabs(cc1) * (double)span < 200) { c1 = cc1; c0 = cc0; } else { c1 = 0; c0 = sl / sw; }
+        } else { c1 = 0; c0 = sl / sw; }
+        f->corr = sc / n; f->gain = sg / n;
+    }
+    double ss = 0;
+    for (int wi = 0; wi < nw; wi++) {
+        const meas *x = &ms[wi * ch + best];
+        if (x->corr < th) continue;
+        double r = x->lag - (c0 + c1 * x->t);
+        if (fabs(r) <= 3.0) ss += r * r;
+    }
+    f->ok = 1; f->n = n; f->track = best; f->c0 = c0; f->c1 = c1;
+    /* precision of the line; with few windows, fall back to a coarse figure */
+    f->se = n >= 3 ? sqrt(ss / (n - 2)) / sqrt((double)n) : 1.0 / n;
+}
+
 static int measure(wavin *w, txsrc *s, posmap m, uint64_t f0, uint64_t f1, const cp_conform_options *o, lagfit *fit,
                    meas *wout, int *nwout) {
+    (void)o;
     *nwout = 0;
     memset(fit, 0, sizeof *fit); fit->track = -1;
     int maxlag = (int)(o->max_latency_ms * w->rate / 1000.0);
@@ -389,12 +457,15 @@ static int measure(wavin *w, txsrc *s, posmap m, uint64_t f0, uint64_t f1, const
     if (nw < 1) return 0;
     double *re = malloc(sizeof(double) * NFFT), *im = malloc(sizeof(double) * NFFT);
     double *tr = malloc(sizeof(double) * NFFT), *ti = malloc(sizeof(double) * NFFT);
+    double *pr = malloc(sizeof(double) * NFFT), *pi = malloc(sizeof(double) * NFFT);
     float *rec = malloc(sizeof(float) * (size_t)WIN * (size_t)w->ch), *tx = malloc(sizeof(float) * WIN);
     uint8_t *scr = malloc((size_t)WIN * (size_t)w->ch * 4);
-    meas *ms = calloc((size_t)nw * (size_t)w->ch, sizeof *ms);
-    double score[MAX_CH] = {0};
+    meas *mp = calloc((size_t)nw * (size_t)w->ch, sizeof *mp), *mh = calloc((size_t)nw * (size_t)w->ch, sizeof *mh);
+    double sp[MAX_CH] = {0}, sh[MAX_CH] = {0};
     int rc = -1;
-    if (!re || !im || !tr || !ti || !rec || !tx || !scr || !ms) goto out;
+    if (!re || !im || !tr || !ti || !pr || !pi || !rec || !tx || !scr || !mp || !mh) goto out;
+    const double flo = 100.0 * NFFT / w->rate, fhi = 8000.0 * NFFT / w->rate, nbins = 2.0 * (fhi - flo);
+    const int debug = getenv("CARDPULL_MEASURE_DEBUG") != NULL;
     for (int wi = 0; wi < nw; wi++) {
         uint64_t st = f0 + (nw == 1 ? (span - WIN) / 2 : (uint64_t)((double)(span - WIN) * wi / (nw - 1)));
         if (txsrc_render(s, m.a + m.b * (double)st, m.b, WIN, tx)) goto out;
@@ -408,59 +479,51 @@ static int measure(wavin *w, txsrc *s, posmap m, uint64_t f0, uint64_t f1, const
             for (int i = 0; i < NFFT; i++) { double v = i < WIN ? rec[(size_t)i * (size_t)w->ch + (size_t)c] : 0; re[i] = v; im[i] = 0; er += v * v; }
             if (er < 1e10 * WIN) continue;
             fft(re, im, NFFT, 0);
-            for (int i = 0; i < NFFT; i++) {                              /* R * conj(T) */
+            for (int i = 0; i < NFFT; i++) {                              /* R * conj(T), and its PHAT-weighted copy */
                 double a = re[i], b = im[i];
-                re[i] = a * tr[i] + b * ti[i]; im[i] = b * tr[i] - a * ti[i];
+                double xr = a * tr[i] + b * ti[i], xi = b * tr[i] - a * ti[i];
+                re[i] = xr; im[i] = xi;
+                int k = i <= NFFT / 2 ? i : NFFT - i;
+                double mg = sqrt(xr * xr + xi * xi);
+                if (k < flo || k > fhi || mg <= 0) { pr[i] = pi[i] = 0; } else { pr[i] = xr / mg; pi[i] = xi / mg; }
             }
             fft(re, im, NFFT, 1);
-            int bi = 0; double bv = -1e300;
-            for (int l = -maxlag; l <= maxlag; l++) { double v = re[(l + NFFT) % NFFT]; if (v > bv) { bv = v; bi = l; } }
-            double y0 = re[(bi - 1 + NFFT) % NFFT], y2 = re[(bi + 1) % NFFT], den = y0 - 2 * bv + y2;
-            double frac = den != 0 ? 0.5 * (y0 - y2) / den : 0;
-            bv /= NFFT;
-            double corr = bv / sqrt(er * et);
-            meas *x = &ms[wi * w->ch + c];
-            x->t = (double)st + WIN / 2.0; x->lag = bi + frac; x->corr = corr; x->gain = bv / et;
-            if (corr > 0) score[c] += corr;
+            fft(pr, pi, NFFT, 1);
+            double lp, vp, lh, vh;
+            find_peak(re, maxlag, &lp, &vp);
+            find_peak(pr, maxlag, &lh, &vh);
+            vp /= NFFT;
+            double gain = vp / et;                                        /* plain least-squares level */
+            meas *a = &mp[wi * w->ch + c], *b = &mh[wi * w->ch + c];
+            a->t = b->t = (double)st + WIN / 2.0;
+            a->lag = lp; a->corr = vp / sqrt(er * et); a->gain = gain;
+            b->lag = lh; b->corr = vh / nbins;      b->gain = gain;
+            if (a->corr > 0) sp[c] += a->corr;
+            if (b->corr > 0) sh[c] += b->corr;
+            if (debug) fprintf(stderr, "win %d ch %d plain %.3f (%.3f) phat %.3f (%.3f)\n", wi, c, lp, a->corr, lh, b->corr);
         }
     }
-    int best = -1;
-    for (int c = 0; c < w->ch; c++) if (score[c] > 0 && (best < 0 || score[c] > score[best])) best = c;
     rc = 0;
-    if (best < 0) goto out;
-    /* windows of the best track that clearly match */
-    double *lags = malloc(sizeof(double) * (size_t)nw); int nl = 0;
-    if (!lags) { rc = -1; goto out; }
-    for (int wi = 0; wi < nw; wi++) { meas *x = &ms[wi * w->ch + best]; if (x->corr >= 0.5) lags[nl++] = x->lag; }
-    if (nl == 0) { free(lags); goto out; }
-    qsort(lags, (size_t)nl, sizeof *lags, cmp_d);
-    double med = lags[nl / 2];
-    free(lags);
-    /* least squares on windows near the median, then once more without outliers */
-    double c0 = med, c1 = 0;
-    for (int pass = 0; pass < 2; pass++) {
-        double sw = 0, st = 0, sl = 0, stt = 0, stl = 0, sc = 0, sg = 0; int n = 0;
-        for (int wi = 0; wi < nw; wi++) {
-            meas *x = &ms[wi * w->ch + best];
-            if (x->corr < 0.5) continue;
-            double pred = c0 + c1 * x->t;
-            if (fabs(x->lag - pred) > (pass ? 3.0 : 40.0)) continue;
-            sw += 1; st += x->t; sl += x->lag; stt += x->t * x->t; stl += x->t * x->lag; sc += x->corr; sg += x->gain; n++;
-        }
-        if (n == 0) break;
-        double den = sw * stt - st * st;
-        if (n >= 2 && den > 0) {
-            double cc1 = (sw * stl - st * sl) / den;
-            double cc0 = (sl - cc1 * st) / sw;
-            if (fabs(cc1) * (double)span < 200) { c1 = cc1; c0 = cc0; } else { c1 = 0; c0 = sl / sw; }
-        } else { c1 = 0; c0 = sl / sw; }
-        fit->ok = 1; fit->nwin = n; fit->corr = sc / n; fit->gain = sg / n;
-    }
-    fit->track = best; fit->c0 = c0; fit->c1 = c1;
-    for (int wi = 0; wi < nw; wi++) { meas *x = &ms[wi * w->ch + best]; if (x->corr >= 0.5) wout[(*nwout)++] = *x; }
-    fit->lag_start = c0 + c1 * (double)f0; fit->lag_end = c0 + c1 * (double)f1;
+    mfit P, H;
+    fit_windows(mp, nw, w->ch, sp, PLAIN_MIN, span, &P);
+    fit_windows(mh, nw, w->ch, sh, PHAT_MIN, span, &H);
+    const char *force = getenv("CARDPULL_METHOD");                       /* testing: "plain" or "phat" */
+    int usephat = !P.ok ? 1 : !H.ok ? 0 : H.se < P.se;
+    if (force && !strcmp(force, "plain") && P.ok) usephat = 0;
+    if (force && !strcmp(force, "phat") && H.ok) usephat = 1;
+    if (debug) fprintf(stderr, "plain: %s n %d lag %.3f se %.4f | GCC-PHAT: %s n %d lag %.3f se %.4f -> %s\n",
+                       P.ok ? "ok" : "--", P.n, P.c0 + P.c1 * (f0 + f1) / 2.0, P.se, H.ok ? "ok" : "--", H.n, H.c0 + H.c1 * (f0 + f1) / 2.0, H.se, usephat ? "GCC-PHAT" : "plain");
+    mfit *F = usephat ? &H : &P;
+    if (!F->ok) goto out;
+    meas *ms = usephat ? mh : mp; double th = usephat ? PHAT_MIN : PLAIN_MIN;
+    fit->ok = 1; fit->nwin = F->n; fit->track = F->track; fit->corr = F->corr; fit->gain = F->gain;
+    fit->c0 = F->c0; fit->c1 = F->c1; fit->phat = usephat;
+    fit->other_ok = usephat ? P.ok : H.ok;
+    fit->other_mid = usephat ? P.c0 + P.c1 * (f0 + f1) / 2.0 : H.c0 + H.c1 * (f0 + f1) / 2.0;
+    for (int wi = 0; wi < nw; wi++) { meas *x = &ms[wi * w->ch + F->track]; if (x->corr >= th) wout[(*nwout)++] = *x; }
+    fit->lag_start = fit->c0 + fit->c1 * (double)f0; fit->lag_end = fit->c0 + fit->c1 * (double)f1;
 out:
-    free(re); free(im); free(tr); free(ti); free(rec); free(tx); free(scr); free(ms);
+    free(re); free(im); free(tr); free(ti); free(pr); free(pi); free(rec); free(tx); free(scr); free(mp); free(mh);
     return rc;
 }
 
@@ -770,7 +833,7 @@ static void model_fit(takemodel *m, double take_rate) {
     m->ok = 1; m->d0 = d0; m->d1 = d1;
 }
 
-typedef struct { txcard *tc; int slot, track; double corr, gain; int ok; } pres;
+typedef struct { txcard *tc; int slot, track; double corr, gain; int ok, phat; } pres;
 
 /* Files written in this run, for the sound report. */
 typedef struct { char (*name)[600]; int *id; int n, cap; } outlist;
@@ -833,7 +896,7 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
             if (o->auto_align) {
                 posmap m = { p->a, p->b }; lagfit ft; int nw = 0;
                 if (measure(&w, &p->src, m, (uint64_t)p->k0, (uint64_t)p->k1, o, &ft, win, &nw) < 0) { seterr(err, errlen, "out of memory%s", NULL); rcall = -1; }
-                if (ft.ok) { r->ok = 1; r->track = ft.track; r->corr = ft.corr; r->gain = ft.gain; }
+                if (ft.ok) { r->ok = 1; r->track = ft.track; r->corr = ft.corr; r->gain = ft.gain; r->phat = ft.phat; }
                 takemodel *tm = model_for(&models, &nmod, &capmod, p->tc, p->t->slot);
                 for (int k = 0; tm && k < nw; k++) model_add(tm, p->a + p->b * win[k].t, win[k].lag);
             }
@@ -871,9 +934,17 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
             if (tm) { ft->ok = 1; ft->c0 = tm->d0 + tm->d1 * p->a; ft->c1 = tm->d1 * p->b; }
             else { ft->c0 = o->offset_ms * w.rate / 1000.0; ft->c1 = 0; }
             for (int k = 0; k < nres[i]; k++) if (res[i][k].tc == p->tc && res[i][k].slot == p->t->slot && res[i][k].ok) {
-                ft->track = res[i][k].track; ft->corr = res[i][k].corr; ft->gain = res[i][k].gain;
+                ft->track = res[i][k].track; ft->corr = res[i][k].corr; ft->gain = res[i][k].gain; ft->phat = res[i][k].phat;
             }
             ft->lag_start = ft->c0 + ft->c1 * (double)p->k0; ft->lag_end = ft->c0 + ft->c1 * (double)p->k1;
+            if (o->set_unit && o->set_unit[0] && !strcmp(p->tc->unit, o->set_unit)) {
+                /* Latency set by hand: shift the measured line (keeping drift) so its middle is there. */
+                double want = o->set_latency_ms * w.rate / 1000.0;
+                if (ft->ok) ft->c0 += want - 0.5 * (ft->lag_start + ft->lag_end);
+                else { ft->ok = 1; ft->c0 = want; ft->c1 = 0; }
+                ft->manual = 1;
+                ft->lag_start = ft->c0 + ft->c1 * (double)p->k0; ft->lag_end = ft->c0 + ft->c1 * (double)p->k1;
+            }
         }
         outfmt of; memset(&of, 0, sizeof of);
         of.bits = w.bits; of.fmt_tag = w.fmt_tag == 3 ? 3 : 1; of.rate = w.rate; of.frames = w.frames;
@@ -943,13 +1014,15 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
             const char *tn = (p->fit.track >= 0 && p->fit.track < w.ch) ? w.names[p->fit.track] : "";
             double ppm = -p->fit.c1 * 1e6;   /* transmitter clock vs recorder */
             char lat[200];
-            if (p->fit.ok) snprintf(lat, sizeof lat, "latency %.3f → %.3f ms, transmitter clock %+.2f ppm", p->fit.lag_start * 1000.0 / w.rate, p->fit.lag_end * 1000.0 / w.rate, ppm);
+            if (p->fit.ok) snprintf(lat, sizeof lat, "latency %.3f → %.3f ms, transmitter clock %+.2f ppm%s", p->fit.lag_start * 1000.0 / w.rate, p->fit.lag_end * 1000.0 / w.rate, ppm,
+                                    p->fit.manual ? " (set in the Sync view)" : p->fit.phat ? " · GCC-PHAT" : " · cross-correlation");
             else snprintf(lat, sizeof lat, "latency not measured, used %.3f ms", o->offset_ms);
             if (tn[0]) logf_(o, "%s ← %s take %d: matches %s, %s", name, p->tc->unit, p->t->slot, tn, lat);
             else logf_(o, "%s ← %s take %d: %s", name, p->tc->unit, p->t->slot, lat);
-            fprintf(rep, "\"%s\",\"%s\",\"%s\",%d,\"%s\",%.3f,%.3f,%.3f,%.2f,%.2f,\"%s\",\"%s\"\n", rows[i].file, dest[pi] >= 0 ? name : "", p->tc->unit, p->t->slot,
+            fprintf(rep, "\"%s\",\"%s\",\"%s\",%d,\"%s\",%.3f,%.3f,%.3f,%.2f,%.2f,\"%s\",\"%s\",\"%s\"\n", rows[i].file, dest[pi] >= 0 ? name : "", p->tc->unit, p->t->slot,
                     tn, p->fit.corr, p->fit.lag_start * 1000.0 / w.rate, p->fit.lag_end * 1000.0 / w.rate, p->fit.ok ? ppm : 0,
-                    p->gain > 0 ? 20 * log10(p->gain) : 0, !p->fit.ok ? "latency not measured" : (dest[pi] < 0 ? note : (tn[0] ? "" : "latency from other files on this take")), path);
+                    p->gain > 0 ? 20 * log10(p->gain) : 0, !p->fit.ok ? "latency not measured" : (dest[pi] < 0 ? note : (p->fit.manual ? "latency set in the Sync view" : tn[0] ? "" : "latency from other files on this take")), path,
+                    !p->fit.ok ? "" : p->fit.manual ? "set by hand" : p->fit.phat ? "GCC-PHAT" : "cross-correlation");
             txsrc_close(&p->src);
         }
         wav_close(&w);
@@ -1174,7 +1247,7 @@ int cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *o
     int r;
     if (!rep) { seterr(err, errlen, "can't create %s", rp); r = -1; }
     else {
-        fprintf(rep, "RecorderFile,OutputFile,Transmitter,TransmitterTake,MatchedTrack,Correlation,LatencyStartMs,LatencyEndMs,DriftPpm,GainDb,Notes,RecorderPath\n");
+        fprintf(rep, "RecorderFile,OutputFile,Transmitter,TransmitterTake,MatchedTrack,Correlation,LatencyStartMs,LatencyEndMs,DriftPpm,GainDb,Notes,RecorderPath,Method\n");
         outlist ol; memset(&ol, 0, sizeof ol);
         int want = o->mode == CP_CONFORM_MERGE_TX || o->mode == CP_CONFORM_TX_ONLY;
         r = o->mode == CP_CONFORM_MERGE_TX ? conform_merge(cards, ncards, o, rep, want ? &ol : NULL, progress, ctx, err, errlen)
@@ -1222,6 +1295,50 @@ void cp_sync_free(cp_sync_view *v) {
     if (!v) return;
     free(v->rec); free(v->conf); free(v->tx); free(v->cc);
     v->rec = v->conf = v->tx = v->cc = NULL;
+}
+
+/* Cross-correlation of the excerpts (whole excerpt, by FFT): the plain curve for the
+   picture, and the peak from GCC-PHAT (every frequency from 100 Hz to 8 kHz weighed
+   equally, to a fraction of a sample), which a strong low end or one loud pitch can't
+   pull off. cc[l + L] matches rec[i] with tx[i + tx_margin - l]. */
+static void sync_correlate(cp_sync_view *v, uint32_t rate) {
+    int n = v->n, m = v->tx_margin, L = (int)llround(0.04 * rate);
+    int N = 1; while (N < n + 2 * m + L) N <<= 1;
+    double *ar = calloc((size_t)N, sizeof(double)), *ai = calloc((size_t)N, sizeof(double));
+    double *br = calloc((size_t)N, sizeof(double)), *bi = calloc((size_t)N, sizeof(double));
+    double *pr = malloc(sizeof(double) * (size_t)N), *pi = malloc(sizeof(double) * (size_t)N);
+    v->ncc = 2 * L + 1;
+    v->cc = calloc((size_t)v->ncc, sizeof(float));
+    if (!ar || !ai || !br || !bi || !pr || !pi || !v->cc) { free(v->cc); v->cc = NULL; goto out; }
+    for (int i = 0; i < n; i++) ar[i] = v->rec[i];
+    for (int i = 0; i < n + 2 * m; i++) br[i] = v->tx[i];
+    fft(ar, ai, N, 0); fft(br, bi, N, 0);
+    double flo = 100.0 * N / rate, fhi = 8000.0 * N / rate;
+    for (int i = 0; i < N; i++) {                         /* A * conj(B) */
+        double x = ar[i] * br[i] + ai[i] * bi[i], y = ai[i] * br[i] - ar[i] * bi[i];
+        ar[i] = x; ai[i] = y;
+        int k = i <= N / 2 ? i : N - i;
+        double mg = sqrt(x * x + y * y);
+        if (k < flo || k > fhi || mg <= 0) { pr[i] = pi[i] = 0; } else { pr[i] = x / mg; pi[i] = y / mg; }
+    }
+    fft(ar, ai, N, 1); fft(pr, pi, N, 1);
+    /* c[k] = sum rec[i + k] tx[i]; lag l (transmitter early by l) is k = l - m */
+    double cm = 0, best = -1e300; int bl = 0;
+    for (int l = -L; l <= L; l++) {
+        int k = ((l - m) % N + N) % N;
+        v->cc[l + L] = (float)ar[k];
+        if (fabs(ar[k]) > cm) cm = fabs(ar[k]);
+        if (pr[k] > best) { best = pr[k]; bl = l; }
+    }
+    if (cm > 0) for (int i = 0; i < v->ncc; i++) v->cc[i] /= (float)cm;
+    double frac = 0;
+    if (bl > -L && bl < L) {
+        double y0 = pr[((bl - 1 - m) % N + N) % N], y1 = best, y2 = pr[((bl + 1 - m) % N + N) % N], den = y0 - 2 * y1 + y2;
+        if (den != 0) frac = 0.5 * (y0 - y2) / den;
+    }
+    v->peak_ms = (bl + frac) * 1000.0 / rate;
+out:
+    free(ar); free(ai); free(br); free(bi); free(pr); free(pi);
 }
 
 int cp_sync_load(const char *rec_path, const char *rec_track, const char *conf_path, const char *conf_track,
@@ -1328,22 +1445,7 @@ int cp_sync_load(const char *rec_path, const char *rec_track, const char *conf_p
             free(v->tx); v->tx = NULL;
         } else {
             for (int i = 0; i < n + 2 * m; i++) v->tx[i] /= 2147483648.0f;
-            int W = (int)llround(0.075 * w.rate), L = (int)llround(0.04 * w.rate);
-            if (W > half) W = half;
-            v->ncc = 2 * L + 1;
-            v->cc = calloc((size_t)v->ncc, sizeof(float));
-            if (v->cc) {
-                double best = -1e300; int bl = 0, mid = half;
-                for (int l = -L; l <= L; l++) {
-                    double sum = 0;
-                    for (int i = mid - W; i < mid + W; i++) sum += (double)v->rec[i] * v->tx[i + m - l];
-                    v->cc[l + L] = (float)sum;
-                    if (sum > best) { best = sum; bl = l; }
-                }
-                float cm = 0; for (int i = 0; i < v->ncc; i++) if (fabsf(v->cc[i]) > cm) cm = fabsf(v->cc[i]);
-                if (cm > 0) for (int i = 0; i < v->ncc; i++) v->cc[i] /= cm;
-                v->peak_ms = bl * 1000.0 / w.rate;
-            }
+            sync_correlate(v, w.rate);
         }
         txsrc_close(&p->src);
     }
@@ -1519,4 +1621,124 @@ int cp_wav_peaks(const char *path, int bins, int max_ch, float *out,
     }
     free(buf); free(scratch); wav_close(&w);
     return rc;
+}
+
+/* ===================================================== conform one file again */
+
+/* Split one CSV line into fields (quotes removed). Returns the field count. */
+static int csv_fields(const char *line, char f[][1100], int max) {
+    int n = 0; const char *p = line;
+    while (n < max) {
+        size_t o = 0;
+        if (*p == '"') {
+            p++;
+            while (*p && !(*p == '"' && p[1] != '"')) { if (*p == '"') p++; if (o < 1099) f[n][o++] = *p; p++; }
+            if (*p == '"') p++;
+        } else while (*p && *p != ',' && *p != '\n' && *p != '\r') { if (o < 1099) f[n][o++] = *p; p++; }
+        f[n][o] = 0; n++;
+        if (*p != ',') break;
+        p++;
+    }
+    return n;
+}
+
+static void dir_of(const char *path, char *out, size_t n) {
+    snprintf(out, n, "%s", path);
+    char *s1 = strrchr(out, '/'), *s2 = strrchr(out, '\\'), *s = s1 > s2 ? s1 : s2;
+    if (s) *s = 0; else snprintf(out, n, ".");
+}
+static const char *base_of(const char *path) {
+    const char *s1 = strrchr(path, '/'), *s2 = strrchr(path, '\\'), *s = s1 > s2 ? s1 : s2;
+    return s ? s + 1 : path;
+}
+
+int cp_conform_redo(cp_card *const *tx_cards, int ncards, const char *report_csv, const char *recorder_path,
+                    const char *unit, double latency_ms, cp_progress_fn progress, void *ctx,
+                    char *err, size_t errlen) {
+    if (err && errlen) err[0] = 0;
+    static char f[12][1100];
+    char outdir[1100], outfile[1100] = "", track[1100] = "", line[8192];
+    int level = 1, found = 0;
+    dir_of(report_csv, outdir, sizeof outdir);
+    FILE *in = fopen(report_csv, "r");
+    if (!in) { seterr(err, errlen, "can't open %s", report_csv); return -1; }
+    while (fgets(line, sizeof line, in)) {
+        if (!strncmp(line, "RecorderFile", 12)) continue;
+        int nf = csv_fields(line, f, 12);
+        if (nf < 12 || strcmp(f[11], recorder_path)) continue;
+        if (f[1][0] && !outfile[0]) snprintf(outfile, sizeof outfile, "%s", f[1]);
+        if (!strcmp(f[2], unit)) { found = 1; snprintf(track, sizeof track, "%s", f[4]); level = atof(f[9]) != 0; }
+    }
+    fclose(in);
+    if (!found || !outfile[0]) {
+        char m[700]; snprintf(m, sizeof m, "%s isn't conformed with %s in this report", base_of(recorder_path), unit);
+        seterr(err, errlen, "%s", m); return -1;
+    }
+
+    /* The mode it was conformed in: _TX file = transmitters only; a "TX <unit>" track = added; else replaced. */
+    cp_conform_options o; cp_conform_options_default(&o);
+    char outpath[1700], rdir[1100], tmp[1200], want[300];
+    snprintf(outpath, sizeof outpath, "%s/%s", outdir, outfile);
+    size_t ol = strlen(outfile);
+    if (ol > 7 && !strcasecmp(outfile + ol - 7, "_TX.WAV")) o.mode = CP_CONFORM_TX_ONLY;
+    else {
+        wavin w; memset(&w, 0, sizeof w);
+        if (wav_open(&w, outpath, err, errlen)) return -1;
+        snprintf(want, sizeof want, "TX %s", unit);
+        o.mode = CP_CONFORM_REPLACE_TRACK;
+        for (int c = 0; c < w.ch; c++) if (!strcmp(w.names[c], want)) o.mode = CP_CONFORM_ADD_TRACKS;
+        wav_close(&w);
+    }
+    dir_of(recorder_path, rdir, sizeof rdir);
+    snprintf(tmp, sizeof tmp, "%s/.cardpull-redo", outdir);
+    o.recorder_dir = rdir; o.only_file = base_of(recorder_path); o.out_dir = tmp;
+    o.replace_track = o.mode == CP_CONFORM_REPLACE_TRACK ? track : NULL;
+    o.match_level = level;
+    o.set_unit = unit; o.set_latency_ms = latency_ms;
+    int r = cp_conform(tx_cards, ncards, &o, progress, ctx, err, errlen);
+
+    char tmprep[1300], newout[1800];
+    snprintf(tmprep, sizeof tmprep, "%s/ConformReport.csv", tmp);
+    snprintf(newout, sizeof newout, "%s/%s", tmp, outfile);
+    if (r >= 1) {
+        FILE *nf = fopen(newout, "rb");
+        if (!nf) { seterr(err, errlen, "the new %s wasn't written", outfile); r = -1; }
+        else fclose(nf);
+    } else if (r == 0) { if (!err[0]) seterr(err, errlen, "nothing was written for %s", base_of(recorder_path)); r = -1; }
+    if (r >= 1) {
+        /* Replace the conformed file, then that file's rows in the report. */
+        remove(outpath);
+        if (rename(newout, outpath)) { seterr(err, errlen, "can't replace %s", outpath); r = -1; }
+    }
+    if (r >= 1) {
+        char repl[1300]; snprintf(repl, sizeof repl, "%s.new", report_csv);
+        FILE *a = fopen(report_csv, "r"), *b = fopen(tmprep, "r"), *c = fopen(repl, "w");
+        if (!a || !b || !c) { seterr(err, errlen, "can't update %s", report_csv); r = -1; }
+        else {
+            int done = 0;
+            while (fgets(line, sizeof line, a)) {
+                int mine = 0;
+                if (strncmp(line, "RecorderFile", 12)) { int nf = csv_fields(line, f, 12); mine = nf >= 12 && !strcmp(f[11], recorder_path); }
+                if (!mine) { fputs(line, c); continue; }
+                if (done) continue;
+                char l2[8192];
+                while (fgets(l2, sizeof l2, b)) if (strncmp(l2, "RecorderFile", 12)) fputs(l2, c);
+                done = 1;
+            }
+        }
+        if (a) fclose(a);
+        if (b) fclose(b);
+        if (c && fclose(c)) r = -1;
+        if (r >= 1) { remove(report_csv); if (rename(repl, report_csv)) { seterr(err, errlen, "can't update %s", report_csv); r = -1; } }
+        else remove(repl);
+    }
+    /* Clean up the working folder (only files Card Pull wrote there). */
+    DIR *d = opendir(tmp);
+    if (d) {
+        struct dirent *e; char p[1500];
+        while ((e = readdir(d))) { if (e->d_name[0] == '.') continue; snprintf(p, sizeof p, "%s/%s", tmp, e->d_name); remove(p); }
+        closedir(d);
+        rmdir(tmp);
+    }
+    return r < 0 ? r : 1;
 }

@@ -151,7 +151,7 @@ progress { width: 160px; height: 6px; accent-color: var(--accent); }
 /* sync */
 .synclist { flex: 0 0 240px; width: 240px; min-width: 0; background: var(--side); border-right: 1px solid var(--barLine); display: flex; flex-direction: column; min-height: 0; }
 .syncmain { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 20px 18px; display: flex; flex-direction: column; gap: 14px; }
-.stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.stats { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
 .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .stat span { font-size: 11px; color: var(--sub); }
 .stat b { font-weight: 500; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -752,6 +752,7 @@ async function poll() {
     if (st.cardsVersion !== lastCardsVersion) { lastCardsVersion = st.cardsVersion; await loadTakes(); }
     if (wasRunning && !S.job.running) {
       finishJobPanel();
+      if (S.sync.applying) { const a = S.sync.applying; S.sync.applying = null; await addSyncReport(a.report, true); S.sync.selected = a.id; S.sync.nudge = 0; S.sync.before = false; S.sync.ex = null; loadSync(); }
       renderPanel(); renderFoot(); if (S.set.view === 'sync' && !S.sync.ex) loadSync();
     }
     renderStatus();
@@ -849,7 +850,7 @@ async function addSyncReport(path, quiet) {
     if (!rec || !out || !take || note === 'merged by timecode') return;
     rows.push({ id: path + '#' + i, report: path, recorderFile: rec, recorderPath: v(col('RecorderPath')) || fallback + '/' + rec, outputPath: dir + '/' + out,
       unit: v(col('Transmitter')), take, track: v(col('MatchedTrack')), corr: +v(col('Correlation')) || 0, lat0: +v(col('LatencyStartMs')) || 0,
-      lat1: +v(col('LatencyEndMs')) || 0, drift: +v(col('DriftPpm')) || 0 });
+      lat1: +v(col('LatencyEndMs')) || 0, drift: +v(col('DriftPpm')) || 0, method: v(col('Method')) });
   });
   S.sync.rows = S.sync.rows.filter((r) => r.report !== path).concat(rows);
   if (!rows.length && !quiet) log('No conformed recorder files to compare in ' + path);
@@ -881,6 +882,21 @@ function txSamples(ex, before, shiftMs) {
   for (let i = 0; i < out.length; i++) { const j = i + ex.txMargin - sh; if (j >= 0 && j < ex.tx.length) out[i] = ex.tx[j]; }
   return out;
 }
+function applyButton(r) {
+  const sy = S.sync;
+  if (!r || !sy.nudge || Math.abs(sy.nudge - r.lat0) < 0.005) return '';
+  return `<button class="btn small" data-act="sy" data-k="apply" title="Conform this file again with the transmitter at this latency, replacing the conformed file" style="background:var(--accent);color:#fff;border:0;font-weight:600"${S.job.running ? ' disabled' : ''}>Apply ${signedMs(sy.nudge)}</button>`;
+}
+async function applyShift() {
+  const r = curSync(), sy = S.sync; if (!r || S.job.running) return;
+  const ms = Math.round(sy.nudge * 1000) / 1000;
+  try { await api('sync/apply', { report: r.report, rec: r.recorderPath, unit: r.unit, ms }); }
+  catch (e) { log(e.message); return; }
+  const name = syncLabel(r);
+  S.jp = { shown: true, title: `Conforming ${name} again at ${signedMs(ms)}`, output: r.report.slice(0, r.report.lastIndexOf('/')), started: Date.now(), ended: 0, result: null, problem: false, stopping: false, twoStep: false };
+  sy.applying = { report: r.report, id: r.id };
+  S.job.running = true; renderSync(); renderStatus();
+}
 function syncAction(k, v) {
   const sy = S.sync;
   if (k === 'before') sy.before = v === '1';
@@ -888,6 +904,7 @@ function syncAction(k, v) {
   if (k === 'zoom') sy.zoom = +v;
   if (k === 'snap') { const r = curSync(); if (r) sy.nudge = r.lat0; }
   if (k === 'reset') sy.nudge = 0;
+  if (k === 'apply') { applyShift(); return; }
   if (k === 'onset') { sy.center = -1; loadSync(); }
   if (k === 'play') play(v);
   if (k !== 'play') renderSync();
@@ -919,14 +936,15 @@ function renderSync() {
   const ex = sy.ex && sy.loadedId === r.id ? sy.ex : null;
   const stats = [['Transmitter', `${r.unit} take ${r.take}`], ['Matched track', r.track || '—'], ['Latency (start → end)', `${r.lat0.toFixed(2)} → ${r.lat1.toFixed(2)} ms`],
     ['Transmitter clock', (r.drift >= 0 ? '+' : '−') + Math.abs(r.drift).toFixed(2) + ' ppm'], ['Correlation', r.corr.toFixed(3)]];
+  if (r.method) stats.push(['Measured by', r.method === 'cross-correlation' ? 'Cross-corr.' : r.method[0].toUpperCase() + r.method.slice(1)]);
   let h = `<div class="title" style="padding:0"><h1>${esc(syncLabel(r))}</h1><span>${esc(r.recorderFile.split('/').pop())}${ex ? ' · ' + mmss(ex.length) : ''}</span>${sy.loading ? '<span>loading…</span>' : ''}</div>` +
     `<div class="stats">${stats.map(([a, b]) => `<div class="stat"><span>${esc(a)}</span><b class="mono">${esc(b)}</b></div>`).join('')}</div>`;
   if (ex) {
     const txv = txSamples(ex, sy.before, sy.before ? sy.nudge : 0);
     const verdict = !sy.before ? (ex.conf ? 'After conform the transmitter track should sit on the recorder track.' : 'The conformed file has no transmitter track to compare.')
       : !ex.tx ? `Load the ${r.unit} card to see the transmitter before conform.`
-      : Math.abs(sy.nudge - ex.peakMs) < 1 ? `Lined up: shifting the transmitter ${signedMs(sy.nudge)} matches the recorder.`
-      : `The transmitter card is ${Math.abs(ex.peakMs).toFixed(1)} ms ${ex.peakMs >= 0 ? 'early' : 'late'} at its stamped timecode. Drag the slider or snap to the measured latency.`;
+      : Math.abs(sy.nudge - ex.peakMs) < 0.05 ? `Lined up: shifting the transmitter ${signedMs(sy.nudge)} matches the recorder.`
+      : `The transmitter card is ${Math.abs(ex.peakMs).toFixed(2)} ms ${ex.peakMs >= 0 ? 'early' : 'late'} at its stamped timecode here. Drag the transmitter or the slider, or snap to the measured latency.`;
     const top = Math.max(50, Math.ceil(Math.max(r.lat0, r.lat1) + 10));
     const txLabel = sy.before ? `${r.unit} card at its stamped timecode${sy.nudge ? ', shifted ' + signedMs(sy.nudge) : ''}` : `TX ${r.unit} track in the conformed file`;
     h += `<div style="display:flex;flex-direction:column;gap:4px"><div style="display:flex;font-size:12px;color:var(--sub);gap:8px"><span style="flex:1">Whole file · ${esc(r.track)} — click to look somewhere else</span><span>${sy.center < 0 ? 'Loudest onset at ' : 'At '}${mmss(ex.onset)}</span>${sy.center >= 0 ? '<button class="link" data-act="sy" data-k="onset">Loudest Onset</button>' : ''}</div><canvas id="ov" height="44" class="card" style="padding:0;height:44px;cursor:pointer"></canvas></div>` +
@@ -934,8 +952,8 @@ function renderSync() {
       `<div class="seg"><button data-act="sy" data-k="stacked" data-v="0" class="${sy.stacked ? '' : 'on'}">Overlay</button><button data-act="sy" data-k="stacked" data-v="1" class="${sy.stacked ? 'on' : ''}">Stacked</button></div>` +
       `<div class="seg">${[10, 25, 75].map((z) => `<button data-act="sy" data-k="zoom" data-v="${z}" class="${sy.zoom === z ? 'on' : ''}">±${z} ms</button>`).join('')}</div><div style="flex:1"></div>` +
       `<button class="btn small" data-act="sy" data-k="play" data-v="rec">▶ Recorder</button><button class="btn small" data-act="sy" data-k="play" data-v="tx"${txv ? '' : ' disabled'}>▶ Transmitter</button><button class="btn small" data-act="sy" data-k="play" data-v="both" title="Recorder in the left ear, transmitter in the right"${txv ? '' : ' disabled'}>▶ Both</button></div>` +
-      `<div class="card"><div class="legend"><span><i style="background:var(--recFg)"></i>Recorder · ${esc(r.track)}</span><span><i style="background:${sy.before ? 'var(--text)' : 'var(--accent)'}"></i>${esc(txv ? txLabel : (sy.before ? `Load the ${r.unit} card to see it before conform` : 'No transmitter track in the conformed file'))}</span><span style="flex:1"></span><span>±${sy.zoom} ms around ${sy.center < 0 ? 'the loudest onset' : 'the chosen point'}</span></div><canvas id="wv" height="${sy.stacked ? 278 : 238}" style="height:${sy.stacked ? 278 : 238}px"></canvas></div>` +
-      (sy.before && ex.tx ? `<div style="display:flex;gap:12px;align-items:center"><span>Shift transmitter</span><input type="range" id="nudge" min="-10" max="${top}" step="0.25" value="${sy.nudge}" style="flex:1"><span class="mono" style="width:90px;text-align:right" id="nudgeval">${signedMs(sy.nudge)}</span><button class="btn small" data-act="sy" data-k="snap">Snap to Measured</button><button class="btn small" data-act="sy" data-k="reset">Reset</button></div>` : '') +
+      `<div class="card" id="wvcard"><div class="legend"><span><i style="background:var(--recFg)"></i>Recorder · ${esc(r.track)}</span><span><i style="background:${sy.before ? 'var(--text)' : 'var(--accent)'}"></i>${esc(txv ? txLabel : (sy.before ? `Load the ${r.unit} card to see it before conform` : 'No transmitter track in the conformed file'))}</span><span style="flex:1"></span><span>±${sy.zoom} ms around ${sy.center < 0 ? 'the loudest onset' : 'the chosen point'}</span></div><canvas id="wv" height="${sy.stacked ? 278 : 238}" style="height:${sy.stacked ? 278 : 238}px;${sy.before && ex.tx ? 'cursor:ew-resize;touch-action:none' : ''}"${sy.before && ex.tx ? ' title="Drag the transmitter left or right to line it up"' : ''}></canvas></div>` +
+      (sy.before && ex.tx ? `<div style="display:flex;gap:12px;align-items:center"><span>Shift transmitter</span><input type="range" id="nudge" min="-10" max="${top}" step="0.01" value="${sy.nudge}" style="flex:1"><span class="mono" style="width:90px;text-align:right" id="nudgeval">${signedMs(sy.nudge)}</span><button class="btn small" data-act="sy" data-k="snap">Snap to Measured</button><button class="btn small" data-act="sy" data-k="reset">Reset</button><span id="applywrap">${applyButton(r)}</span></div>` : '') +
       `<div style="display:grid;grid-template-columns:360px minmax(0,1fr);gap:14px"><div class="card" style="display:flex;flex-direction:column;gap:6px"><div style="display:flex;font-size:12px;color:var(--sub)"><span style="flex:1">Cross-correlation</span><span>${ex.cc.length ? 'peak ' + signedMs(ex.peakMs) : '—'}</span></div><canvas id="cc" height="110" style="height:110px"></canvas><div class="mono" style="display:flex;font-size:11px;color:var(--sub)"><span style="flex:1">−40 ms</span><span style="flex:1;text-align:center">0</span><span>+40 ms</span></div></div>` +
       `<div class="note" style="font-size:13px;color:var(--text);display:flex;flex-direction:column;gap:8px"><b>${esc(verdict)}</b><span style="color:var(--sub)">Latency is how much later the recorder's copy of this mic (through the wireless receiver) arrives than the transmitter's own recording, placed at the timecode the transmitter stamped. Conform measures it per transmitter take and removes it.</span></div></div>`;
   }
@@ -980,7 +998,22 @@ function drawSync(ex, r) {
       if (sy.before) { g.fillStyle = rec; g.fillRect(X(Math.max(-40, Math.min(40, sy.nudge))) - 1, 0, 2, h); }
     } }
   const nd = $('nudge');
-  if (nd) nd.oninput = () => { sy.nudge = parseFloat(nd.value) || 0; $('nudgeval').textContent = signedMs(sy.nudge); drawSync(ex, r); };
+  const setNudge = (v) => {
+    const top = Math.max(50, Math.ceil(Math.max(r.lat0, r.lat1) + 10));
+    sy.nudge = Math.round(Math.max(-10, Math.min(top, v)) * 100) / 100;
+    if (nd) nd.value = sy.nudge;
+    $('nudgeval').textContent = signedMs(sy.nudge); $('applywrap').innerHTML = applyButton(r);
+    drawSync(ex, r);
+  };
+  if (nd) nd.oninput = () => setNudge(parseFloat(nd.value) || 0);
+  /* Before conform: drag the waveform left or right to shift the transmitter. */
+  const wv = $('wv');
+  if (wv && sy.before && ex.tx) {
+    let drag = null;
+    wv.onpointerdown = (e) => { drag = { x: e.clientX, w: wv.getBoundingClientRect().width || 1, n0: sy.nudge }; wv.setPointerCapture(e.pointerId); };
+    wv.onpointermove = (e) => { if (drag) setNudge(drag.n0 + (e.clientX - drag.x) / drag.w * 2 * sy.zoom); };
+    wv.onpointerup = wv.onpointercancel = () => { drag = null; };
+  }
   if (nd) nd.onchange = () => renderSync();
 }
 window.addEventListener('resize', () => { if (S.set.view === 'sync' && S.sync.ex) renderSync(); });

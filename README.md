@@ -127,9 +127,11 @@ track, whether to **replace** it from a loaded transmitter card that covers the 
 **Sync tab:** switch **Files / Sync** at the top. It lists the files conformed this session (or open any
 `ConformReport.csv`) with their latency. For each one it shows the recorder track against the transmitter take, at
 the loudest onset or wherever you click on the whole-file overview: **Before conform** (the transmitter card at
-its stamped timecode, with a slider to shift it and **Snap to Measured**) or **After conform** (the transmitter
-track in the conformed file), overlaid or stacked, ±10/25/75 ms, plus the cross-correlation. **▶ Both** plays the
-recorder in the left ear and the transmitter in the right. Load the transmitter card to see it before conform.
+its stamped timecode; drag it or use the slider to shift it, or **Snap to Measured**) or **After conform** (the
+transmitter track in the conformed file), overlaid or stacked, ±10/25/75 ms, plus the cross-correlation and its
+GCC-PHAT peak. **Apply** conforms that one file again with the transmitter at the shift you chose, replacing the
+conformed file and its rows in `ConformReport.csv` (`cardpull resync` does the same from the command line). **▶ Both**
+plays the recorder in the left ear and the transmitter in the right. Load the transmitter card to see it before conform.
 
 Formats: **WAV** (Broadcast WAV, the default), **MP3** (bundled LAME encoder) or **AAC** (.m4a, macOS's encoder),
 at 128–320 kbps. MP3 and AAC files are mono or stereo, so a poly take with more than two selected tracks becomes one
@@ -169,12 +171,15 @@ recovered up to where its audio stops.
   by default the track that matches the transmitter, level-matched, renamed `<track> TX`
 * `--mode merge` — no recorder: one polywav per stretch of shared transmitter timecode (`--date MMDDYY` for one day)
 
-Wireless latency is removed automatically. Card Pull cross-correlates short windows of the transmitter against every
-recorder track, finds the one carrying the same mic, and fits the delay plus the transmitter's clock drift per
-transmitter take (pooling every recorder file it overlaps). On a real day's work the latency was 9–24 ms, varying by
+Wireless latency is removed automatically. Card Pull compares windows of the transmitter with every recorder track,
+finds the one carrying the same mic, and fits the delay plus the transmitter's clock drift per transmitter take
+(pooling every recorder file it overlaps). Each window is measured two ways: plain cross-correlation, and GCC-PHAT,
+which weighs every frequency from 100 Hz to 8 kHz equally so a receiver's low-end phase shift can't pull it. The
+method whose windows sit more tightly on their line is used, and the report's **Method** column says which. On the
+Nov 12 cards GCC-PHAT was 40–60× more consistent and found matches plain correlation missed. On a real day's work the latency was 9–24 ms, varying by
 transmitter take, with ~1.4 ppm of drift; after conforming, the transmitter track matched the recorder's track to
 within about one sample (0.02 ms). `ConformReport.csv` lists, per file, the transmitter take used, the matched
-track, the latency at start and end, the drift and any gain applied. Use `--no-align --offset MS` for a fixed delay.
+track, the latency at start and end, the drift, any gain applied and the measuring method. Use `--no-align --offset MS` for a fixed delay.
 
 ```sh
 cardpull conform /Volumes/ZAXCOMSD -o ~/Desktop/Conformed --mode add --report ~/Desktop/111226_RELIANT/SoundReport_111226_RELIANT.csv

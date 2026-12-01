@@ -16,6 +16,8 @@ struct SyncView: View {
     @State private var stacked = false
     @State private var zoomMs: Double = 75
     @State private var nudgeMs: Double = 0
+    @State private var dragFrom: Double? = nil         // shift when a drag on the waveform began
+    @State private var cursorPushed = false
     @State private var player = SyncPlayer()
 
     private struct LoadKey: Equatable { let id: String; let center: Double; let busy: Bool; let cards: Int }
@@ -184,7 +186,7 @@ struct SyncView: View {
             ("Latency (start → end)", String(format: "%.2f → %.2f ms", r.lat0, r.lat1)),
             ("Transmitter clock", (r.drift >= 0 ? "+" : "−") + String(format: "%.2f ppm", abs(r.drift))),
             ("Correlation", String(format: "%.3f", r.corr)),
-        ]
+        ] + (r.method.isEmpty ? [] : [("Measured by", r.method == "cross-correlation" ? "Cross-corr." : r.method.prefix(1).uppercased() + r.method.dropFirst())])
         return HStack(spacing: 10) {
             ForEach(items.indices, id: \.self) { i in
                 VStack(alignment: .leading, spacing: 4) {
@@ -318,10 +320,35 @@ struct SyncView: View {
                 }
             }
             .frame(height: stacked ? 278 : 238)
+            .overlay(dragLayer(ex, r))
         }
         .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
         .background(RoundedRectangle(cornerRadius: 8).fill(t.panel))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.line))
+    }
+
+    private func shiftRange(_ r: SyncRow) -> ClosedRange<Double> { -10...max(50, (max(r.lat0, r.lat1) + 10).rounded(.up)) }
+
+    /// Before conform: drag the waveform left or right to shift the transmitter.
+    private func dragLayer(_ ex: SyncExcerpt, _ r: SyncRow) -> some View {
+        GeometryReader { geo in
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 1)
+                    .onChanged { g in
+                        guard before, ex.tx != nil, geo.size.width > 0 else { return }
+                        if dragFrom == nil { dragFrom = nudgeMs }
+                        let ms = (dragFrom ?? 0) + Double(g.translation.width / geo.size.width) * 2 * zoomMs
+                        let range = shiftRange(r)
+                        nudgeMs = (min(range.upperBound, max(range.lowerBound, ms)) * 100).rounded() / 100
+                    }
+                    .onEnded { _ in dragFrom = nil })
+                .onHover { inside in
+                    if inside && before && ex.tx != nil && !cursorPushed { NSCursor.resizeLeftRight.push(); cursorPushed = true }
+                    else if !inside && cursorPushed { NSCursor.pop(); cursorPushed = false }
+                }
+                .help(before && ex.tx != nil ? "Drag the transmitter left or right to line it up" : "")
+        }
     }
 
     private func legend(_ c: Color, _ s: String) -> some View {
@@ -332,13 +359,19 @@ struct SyncView: View {
     }
 
     private func nudgeRow(_ r: SyncRow) -> some View {
-        let top = max(50, (max(r.lat0, r.lat1) + 10).rounded(.up))
+        let canApply = nudgeMs != 0 && abs(nudgeMs - r.lat0) >= 0.005
         return HStack(spacing: 12) {
             Text("Shift transmitter").font(.system(size: 13))
-            Slider(value: $nudgeMs, in: -10...top).tint(t.accent)
+            Slider(value: $nudgeMs, in: shiftRange(r)).tint(t.accent)
             Text(Self.signedMs(nudgeMs)).font(.system(size: 13, design: .monospaced)).frame(width: 90, alignment: .trailing)
             Button("Snap to Measured") { nudgeMs = r.lat0 }.buttonStyle(ThemedButtonStyle(height: 30))
             Button("Reset") { nudgeMs = 0 }.buttonStyle(ThemedButtonStyle(height: 30))
+            if canApply {
+                Button("Apply \(Self.signedMs(nudgeMs))") { model.applySyncShift(row: r, latencyMs: nudgeMs) }
+                    .buttonStyle(ThemedButtonStyle(prominent: true, height: 30))
+                    .disabled(model.isBusy)
+                    .help("Conform this file again with the transmitter at this latency, replacing the conformed file")
+            }
         }
     }
 
@@ -402,8 +435,8 @@ struct SyncView: View {
                                   : "After conform the transmitter track should sit on the recorder track."
         }
         guard ex.tx != nil, ex.cc != nil else { return "Load the \(r.unit) card to see the transmitter before conform." }
-        if abs(nudgeMs - ex.peakMs) < 1 { return "Lined up: shifting the transmitter \(Self.signedMs(nudgeMs)) matches the recorder." }
-        return String(format: "The transmitter card is %.1f ms %@ at its stamped timecode. Drag the slider or snap to the measured latency.",
+        if abs(nudgeMs - ex.peakMs) < 0.05 { return "Lined up: shifting the transmitter \(Self.signedMs(nudgeMs)) matches the recorder." }
+        return String(format: "The transmitter card is %.2f ms %@ at its stamped timecode here. Drag the transmitter or the slider, or snap to the measured latency.",
                       abs(ex.peakMs), ex.peakMs >= 0 ? "early" : "late")
     }
 }

@@ -168,11 +168,20 @@ typedef struct {
     const char *only_date;        /* optional: just transmitter takes with this user-bits date, "MMDDYY" */
     void      (*log)(void *ctx, const char *line);   /* per-file results */
     void       *log_ctx;
+    const char *set_unit;         /* optional: this transmitter's latency is set by hand ... */
+    double      set_latency_ms;   /* ... to this (measured drift is kept) */
 } cp_conform_options;
 
 void cp_conform_options_default(cp_conform_options *o);
 /* tx_cards: one or more opened transmitter cards. Returns files written, <0 on error.
    Also writes ConformReport.csv to out_dir. */
+/* Conform one recorder file again with one transmitter's latency set by hand (the Sync view's
+   shift). report_csv: the ConformReport.csv that lists it; the mode, matched track and level
+   matching are taken from it and from the conformed file. The conformed file is replaced and
+   its rows in the report are updated; the other rows are kept. Returns 1, or <0 on error. */
+int  cp_conform_redo(cp_card *const *tx_cards, int ncards, const char *report_csv, const char *recorder_path,
+                     const char *unit, double latency_ms, cp_progress_fn progress, void *ctx,
+                     char *err, size_t errlen);
 int  cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *o,
                 cp_progress_fn progress, void *ctx, char *err, size_t errlen);
 int  cp_card_is_transmitter(const cp_card *c);
@@ -248,7 +257,7 @@ typedef struct {
     int      tx_margin;
     int      ncc;             /* cross-correlation, lags -(ncc/2) .. +(ncc/2) frames */
     float   *cc;              /* normalised to ±1, or NULL */
-    double   peak_ms;         /* lag of the highest correlation; positive = transmitter early */
+    double   peak_ms;         /* measured lag (GCC-PHAT over the excerpt, sub-sample); positive = transmitter early */
 } cp_sync_view;
 
 /* rec_track / conf_track: track name or 1-based number. center_sec < 0 picks the loudest

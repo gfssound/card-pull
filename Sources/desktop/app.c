@@ -677,19 +677,33 @@ static int convert_refs(take_ref *refs, int n, conv_opts *co, double base, doubl
 }
 
 typedef struct {
-    int kind;                 /* 0 convert, 1 conform */
+    int kind;                 /* 0 convert, 1 conform, 2 conform one file again (Sync view) */
     take_ref *refs; int nrefs;
     conv_opts co;
     /* conform */
     cp_conform_options cf;
     char report[1024], recdir[1024], replace[128], day[16];
+    /* kind 2 */
+    char rec[1024], unit[128];
+    double latency_ms;
 } job_t;
 
 static void conform_log(void *ctx, const char *line) { (void)ctx; app_log("%s", line); }
 
 static void *job_main(void *arg) {
     job_t *j = arg;
-    if (j->kind == 0) {
+    if (j->kind == 2) {
+        cp_card *tx[16]; int ntx = 0;
+        for (int i = 0; i < g_ncards && ntx < 16; i++) if (g_cards[i].tx) tx[ntx++] = g_cards[i].c;
+        const char *name = strrchr(j->rec, '/'); name = name ? name + 1 : j->rec;
+        prog_ctx p; p.base = 0; p.span = 1; p.label[0] = 0;
+        char err[512] = "";
+        int r = cp_conform_redo(tx, ntx, j->report, j->rec, j->unit, j->latency_ms, on_progress, &p, err, sizeof err);
+        mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
+        if (cancel) app_log("Stopped. %s is unchanged.", name);
+        else if (r < 0) app_log("Conform failed: %s", err);
+        else app_log("Done: %s conformed again with %s at %+.2f ms.", name, j->unit, j->latency_ms);
+    } else if (j->kind == 0) {
         int failed = 0;
         int files = convert_refs(j->refs, j->nrefs, &j->co, 0, 1, NULL, NULL, &failed);
         mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
@@ -1066,6 +1080,20 @@ static void handler(request *r, response *s) {
             }
             if (first_convert) job_begin_phase("Converting", 0, 0.5);
         }
+        buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "sync/apply")) {             /* Sync view: conform one file again at a set latency */
+        const char *rep = req_param(r, "report"), *rec = req_param(r, "rec"), *unit = req_param(r, "unit");
+        if (!rep || !rec || !unit || !req_param(r, "ms")) { resp_error(s, 400, "missing report, rec, unit or ms"); return; }
+        int ntx = 0; for (int i = 0; i < g_ncards; i++) ntx += g_cards[i].tx && !strcmp(cp_card_label(g_cards[i].c), unit);
+        if (!ntx) { char m[300]; snprintf(m, sizeof m, "Load the %s card to conform this file again.", unit); resp_error(s, 400, m); return; }
+        job_t *j = calloc(1, sizeof *j);
+        j->kind = 2; j->latency_ms = req_num(r, "ms", 0);
+        snprintf(j->report, sizeof j->report, "%s", rep); path_normalize(j->report);
+        snprintf(j->rec, sizeof j->rec, "%s", rec);
+        snprintf(j->unit, sizeof j->unit, "%s", unit);
+        app_log("Conforming %s again with %s at %+.2f ms", strrchr(rec, '/') ? strrchr(rec, '/') + 1 : rec, unit, j->latency_ms);
+        if (start_job(j, "Conforming")) { free(j); resp_error(s, 409, "Card Pull is already working."); return; }
         buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
     }
     if (!strcmp(path, "stop")) { mutex_lock(g_lock); g_job.cancel = 1; mutex_unlock(g_lock); buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return; }
