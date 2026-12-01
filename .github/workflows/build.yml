@@ -1,5 +1,7 @@
-# Builds Card Pull for Windows, Linux and macOS on every push to main and publishes
-# the downloads on the repository's Releases page under "Latest build".
+# Builds Card Pull for Windows, Linux and macOS on every push to main and publishes each
+# push as a new numbered release (0.1.5, 0.1.6, ...: one more than the newest v* tag, or
+# the number in VERSION when that's higher), plus the rolling "Latest build" that copies
+# from before 0.1.5 check.
 name: Build
 
 on:
@@ -9,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Publish a release with this version (e.g. 0.1.0); leave empty for a test build"
+        description: "Publish with this version (e.g. 0.2.0); leave empty for the next number"
         required: false
         default: ""
 
@@ -21,10 +23,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }        # the tags
+      - id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -e
+          # A manual run or a version tag says the number; otherwise one more than the newest
+          # v* tag, or VERSION when that's higher (put 0.2.0 there to start 0.2.0).
+          if [ -n "$INPUT_VERSION" ]; then V="${INPUT_VERSION#v}"
+          elif [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then V="${GITHUB_REF#refs/tags/v}"
+          else
+            BASE=$(tr -d ' \r\n' < VERSION)
+            LAST=$(git tag -l 'v[0-9]*' | sed 's/^v//' | sort -V | tail -1)
+            if [ -z "$LAST" ]; then V="$BASE"
+            else
+              NEXT=$(echo "$LAST" | awk -F. 'BEGIN { OFS = "." } { $NF = $NF + 1; print }')
+              V=$(printf '%s\n%s\n' "$BASE" "$NEXT" | sort -V | tail -1)
+            fi
+          fi
+          case "$V" in ''|*[!0-9.]*) echo "bad version: $V"; exit 1 ;; esac
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Card Pull $V" >> "$GITHUB_STEP_SUMMARY"
+
   linux:
+    needs: version
     runs-on: ubuntu-22.04          # older glibc, so the AppImage runs on more distributions
     steps:
       - uses: actions/checkout@v6
+      - name: Stamp the version
+        run: sh tools/set_version.sh "${{ needs.version.outputs.version }}"
       - name: Build
         run: |
           make cardpull
@@ -36,6 +70,7 @@ jobs:
           URL=$(head -1 url.txt); T=${URL##*t=}; BASE=${URL%%/?t=*}
           curl -fsS -H "X-Card-Pull-Token: $T" "$BASE/api/state" | grep -q '"platform":"linux"'
           curl -fsS -H "X-Card-Pull-Token: $T" "$BASE/api/state" | grep -q "\"commit\":\"${GITHUB_SHA::7}\""
+          curl -fsS -H "X-Card-Pull-Token: $T" "$BASE/api/state" | grep -q "\"version\":\"${{ needs.version.outputs.version }}\""
           curl -fsS "$URL" | grep -q 'CONFORMED FILES'
           test "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/state")" = 403
           kill %1
@@ -57,6 +92,7 @@ jobs:
         with: { name: linux, path: dist/* }
 
   windows:
+    needs: version
     runs-on: windows-latest
     defaults:
       run:
@@ -71,6 +107,8 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             make
             python
+      - name: Stamp the version
+        run: sh tools/set_version.sh "${{ needs.version.outputs.version }}"
       - name: Build
         run: |
           make desktop
@@ -84,6 +122,7 @@ jobs:
           $state = Invoke-RestMethod -Uri "$base/api/state" -Headers @{ 'X-Card-Pull-Token' = $token }
           if ($state.platform -ne 'windows') { throw "unexpected state: $($state | ConvertTo-Json)" }
           if ($state.commit -ne $env:GITHUB_SHA.Substring(0,7)) { throw "build not stamped with its commit: $($state.commit)" }
+          if ($state.version -ne '${{ needs.version.outputs.version }}') { throw "build not stamped with its version: $($state.version)" }
           $page = Invoke-WebRequest -Uri $url -UseBasicParsing
           if ($page.Content -notmatch 'CONFORMED FILES') { throw 'window page missing' }
           $fs = Invoke-RestMethod -Uri "$base/api/fs" -Method Post -Headers @{ 'X-Card-Pull-Token' = $token } -Body 'path=C:/'
@@ -124,9 +163,12 @@ jobs:
         with: { name: windows, path: dist/*.zip }
 
   macos:
+    needs: version
     runs-on: macos-15          # macos-latest (macOS 26) has had long queues; Universal build either way
     steps:
       - uses: actions/checkout@v6
+      - name: Stamp the version
+        run: sh tools/set_version.sh "${{ needs.version.outputs.version }}"
       - name: Build
         run: ./build_app.sh universal > build-log.txt 2>&1 || { tail -60 build-log.txt; exit 1; }
       - name: Package
@@ -137,29 +179,32 @@ jobs:
         with: { name: macos, path: dist/*.zip }
 
   release:
-    needs: [linux, windows, macos]
+    needs: [version, linux, windows, macos]
     # Only when every platform built: a "latest" without one of the downloads would break that platform's in-app update.
     if: always() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && needs.linux.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6          # for docs/release-notes/<version>.md
-        with: { path: src }
+      - uses: actions/checkout@v6          # docs/release-notes/<version>.md, and the tags for the notes
+        with: { path: src, fetch-depth: 0 }
       - uses: actions/download-artifact@v8
         with: { path: dl }
       - name: Publish version release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          INPUT_VERSION: ${{ inputs.version }}
+          VER: ${{ needs.version.outputs.version }}
         run: |
           set -e
-          if [ -n "$INPUT_VERSION" ]; then VER="${INPUT_VERSION#v}"; TAG="v$VER"; else TAG="${GITHUB_REF_NAME}"; VER="${TAG#v}"; fi
+          TAG="v$VER"
           mkdir -p rel
           for f in $(find dl -type f); do b=$(basename "$f"); cp "$f" "rel/${b/Card-Pull-/Card-Pull-$VER-}"; done
-          # Release notes: docs/release-notes/<version>.md (if there is one), then how to install.
+          # Release notes: docs/release-notes/<version>.md if there is one, otherwise the commits
+          # since the previous version; then how to install.
+          PREV=$(git -C src tag -l 'v[0-9]*' | sed 's/^v//' | { cat; echo "$VER"; } | sort -V -u | grep -B1 -x "$VER" | head -1)
           {
-            if [ -f "src/docs/release-notes/$VER.md" ]; then cat "src/docs/release-notes/$VER.md"; echo; fi
+            if [ -f "src/docs/release-notes/$VER.md" ]; then cat "src/docs/release-notes/$VER.md"; echo
+            elif [ "$PREV" != "$VER" ]; then echo "## What's new"; git -C src log --no-merges --format='- %s' "v$PREV..$GITHUB_SHA"; echo
+            fi
             echo "## Downloads"
             echo "- Windows 10/11: unzip Card-Pull-$VER-Windows-x64.zip and run CardPull.exe (unsigned: More info → Run anyway the first time)"
             echo "- Linux (x86-64): chmod +x Card-Pull-$VER-Linux-x86_64.AppImage and run it; the .tar.gz has the plain binaries"
@@ -172,15 +217,15 @@ jobs:
             gh release edit "$TAG" --notes-file notes.md
             exit 0
           fi
-          gh release create "$TAG" rel/* --target "$GITHUB_SHA" --title "Card Pull $VER" --notes-file notes.md
-      - name: Publish "Latest build"
-        if: github.ref == 'refs/heads/main' && inputs.version == ''
+          gh release create "$TAG" rel/* --target "$GITHUB_SHA" --title "Card Pull $VER" --notes-file notes.md --latest
+      - name: Publish "Latest build"           # what copies from before 0.1.5 check
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          MSG: ${{ github.event.head_commit.message }}
         run: |
           set -e
+          MSG=$(git -C src log -1 --format=%s "$GITHUB_SHA")
           files=$(find dl -type f)
           gh release delete latest --cleanup-tag -y 2>/dev/null || true
           gh release create latest $files --target "$GITHUB_SHA" --prerelease \

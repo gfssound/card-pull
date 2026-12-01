@@ -1341,45 +1341,50 @@ function msgBox(title, html, buttons) {
     document.addEventListener('keydown', key);
   });
 }
+/* Every push to main publishes a numbered release; compare its version with ours. */
+function newerVersion(a, b) {
+  const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const p = x[i] || 0, q = y[i] || 0; if (p !== q) return p > q; }
+  return false;
+}
 async function checkUpdates(manual) {
   const gh = (p) => fetch(`https://api.github.com/repos/${S.repo}/${p}`, { headers: { Accept: 'application/vnd.github+json' } })
     .then((r) => { if (!r.ok) throw new Error('GitHub answered ' + r.status); return r.json(); });
   let rel;
-  try { rel = await gh('releases/tags/latest'); }
+  try { rel = await gh('releases/latest'); }        /* the newest numbered release */
   catch (e) { if (manual) msgBox('Couldn’t check for updates', `<p>Card Pull couldn’t reach GitHub. Check your internet connection and try again.</p>`, [{ label: 'OK', v: '' }]); return; }
-  const latest = String(rel.target_commitish || '');
-  const mine = S.commit || 'local';
-  if (!manual && mine === 'local') return;     // a copy built by hand can't be compared
-  if (mine !== 'local' && latest.startsWith(mine)) {
+  const tag = String(rel.tag_name || ''), latest = tag.replace(/^v/, ''), mine = S.version || '0';
+  if (!manual && (S.commit || 'local') === 'local') return;     // a copy built by hand: don't nag
+  if (!/^v\d/.test(tag) || !newerVersion(latest, mine)) {
     S.update = null; $('upd').textContent = 'Check for Updates'; $('upd').style.color = 'var(--sub)';
-    if (manual) msgBox('Card Pull is up to date', `<p>You have the latest build (${esc(mine)}).</p>`, [{ label: 'OK', v: '' }]);
+    if (manual) msgBox('Card Pull is up to date', `<p>You have the latest version (${esc(mine)}).</p>`, [{ label: 'OK', v: '' }]);
     return;
   }
-  let news = [];
-  if (mine !== 'local') { try { const c = await gh(`compare/${mine}...${latest}`); news = (c.commits || []).map((k) => k.commit.message.split('\n')[0]).reverse(); } catch (e) { /* older build GitHub can't compare */ } }
+  let news = [];        /* the commits between our version's tag and the new one */
+  try { const c = await gh(`compare/v${mine}...${tag}`); news = (c.commits || []).map((k) => k.commit.message.split('\n')[0]).reverse(); } catch (e) { /* no tag for ours */ }
   S.update = { latest, news };
-  $('upd').textContent = 'Update Available'; $('upd').style.color = 'var(--accent)';
+  $('upd').textContent = `Update to ${latest}`; $('upd').style.color = 'var(--accent)';
   if (!manual && S.updateShown) return;      // the pop-up at launch comes once
   S.updateShown = true;
   const list = news.length ? `<p style="margin:8px 0 4px">What’s new:</p><ul style="margin:0;padding-left:20px;max-height:200px;overflow:auto">${news.slice(0, 12).map((n) => `<li>${esc(n)}</li>`).join('')}${news.length > 12 ? `<li>…and ${news.length - 12} more</li>` : ''}</ul>` : '';
   const how = S.platform === 'windows' ? 'Unzip it and replace your Card Pull folder with the new one.'
             : S.appimage ? 'Replace your Card Pull AppImage with the new one, then make it executable (chmod +x).'
             : 'Replace your copy with the new one.';
-  const v = await msgBox('A new version of Card Pull is available', `<p>You have build ${esc(mine)}; the new one is ${esc(latest.slice(0, 7))}.</p>${list}<p style="margin-top:10px">Update Now downloads it in your browser. ${how} Your settings are kept.</p>`,
+  const v = await msgBox(`Card Pull ${esc(latest)} is available`, `<p>You have version ${esc(mine)}.</p>${list}<p style="margin-top:10px">Update Now downloads ${esc(latest)} and restarts Card Pull. Your settings are kept.</p>`,
     [{ label: 'Later', v: '' }, { label: 'Update Now', v: 'dl' }]);
-  if (v === 'dl') await installUpdate(how);
+  if (v === 'dl') await installUpdate(how, latest);
 }
 
 /* Update Now: the app downloads the new version with a hidden helper, then restarts into
    it; this window reconnects to the new copy by itself. A copy that can't replace itself
    (the Linux .tar.gz, or a folder you can't write to) gets the download in the browser. */
-async function installUpdate(how) {
+async function installUpdate(how, version) {
   if (S.job.running) { msgBox('Card Pull is busy', '<p>Updating restarts Card Pull. Let the current job finish, then choose Check for Updates.</p>', [{ label: 'OK', v: '' }]); return; }
   let r;
-  try { r = await api('update/start', {}); }
+  try { r = await api('update/start', { version }); }
   catch (e) { msgBox('The update didn’t start', `<p>${esc(e.message)}</p>`, [{ label: 'OK', v: '' }]); return; }
   if (r.manual) {
-    await api('update/download', {});
+    await api('update/download', { version });
     log('Opened the download for the latest Card Pull in your browser');
     msgBox('Download the update', `<p>This copy of Card Pull can’t replace itself, so the new version is downloading in your browser. ${how} Your settings are kept.</p>`, [{ label: 'OK', v: '' }]);
     return;
@@ -1415,7 +1420,7 @@ async function installUpdate(how) {
   try {
     const st = await apiGet('state');
     S.platform = st.platform; S.aac = st.aac; S.defaultOutput = st.defaultOutput;
-    S.commit = st.commit; S.repo = st.repo || 'gfssound/card-pull'; S.appimage = !!st.appimage;
+    S.commit = st.commit; S.version = st.version; S.repo = st.repo || 'gfssound/card-pull'; S.appimage = !!st.appimage;
     S.set = Object.assign({}, DEFAULTS, st.settings || {});
     if (!S.aac && S.set.format === 'aac') S.set.format = 'mp3';
     document.title = 'Card Pull';

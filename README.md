@@ -13,9 +13,9 @@ Cards are only ever read. It's an independent reimplementation: it contains no c
 
 ## Download
 
-The newest build is on the [**Card Pull — latest build**](https://github.com/gfssound/card-pull/releases/tag/latest)
-release, rebuilt by GitHub every time the code changes. Numbered versions are on the
-[Releases](https://github.com/gfssound/card-pull/releases) page.
+Every change to the code is published as a new numbered version on the
+[Releases](https://github.com/gfssound/card-pull/releases/latest) page (0.1.5, 0.1.6, …); the newest is marked
+**Latest**.
 
 | | Download | First launch |
 | --- | --- | --- |
@@ -78,11 +78,12 @@ Build it yourself with `make desktop` (Linux: gcc; Windows: MSYS2 UCRT64 with gc
 
 ## Releases
 
-Every push to `main` rebuilds all three platforms on GitHub Actions and replaces the downloads on the
-**latest build** release. To publish a numbered version, open **Actions → Build → Run workflow** and type the
-version (for example `0.1.1`); it builds that commit and publishes a **Card Pull 0.1.1** release with the same four
-downloads. Its notes come from `docs/release-notes/<version>.md` (write that file first), followed by install
-instructions. Running it again for a version that's already published refreshes its downloads and notes.
+Every push to `main` builds all three platforms on GitHub Actions and publishes them as the next version: one more
+than the newest `v*` tag (0.1.4 → 0.1.5), or the number in `VERSION` when that's higher (put `0.2.0` there to start
+0.2.0). `tools/set_version.sh` stamps the number into the apps before building, and the release notes come from
+`docs/release-notes/<version>.md` if there is one, otherwise from the commit messages since the last version. It
+also refreshes the rolling **latest build** release, which copies from before 0.1.5 use to update. To publish a
+particular number, open **Actions → Build → Run workflow** and type it.
 
 ## The app
 

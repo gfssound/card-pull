@@ -878,6 +878,26 @@ static char *read_file(const char *path, size_t max, size_t *len) {
 
 /* ============================================================== handler */
 
+/* A version number from the window: digits and dots only (it goes into a URL). */
+static int valid_version(const char *v) {
+    if (!v || !*v || strlen(v) > 20 || *v == '.') return 0;
+    for (const char *c = v; *c; c++) if (!(isdigit((unsigned char)*c) || (*c == '.' && c[1] && c[1] != '.'))) return 0;
+    return 1;
+}
+
+/* This platform's download of release v<version> (or of the rolling "latest" build). */
+static void update_url(const char *version, char *url, size_t n) {
+#ifdef _WIN32
+    const char *asset = "Windows-x64.zip";
+#elif defined(__APPLE__)
+    const char *asset = "macOS.zip";
+#else
+    const char *asset = "Linux-x86_64.AppImage";
+#endif
+    if (valid_version(version)) snprintf(url, n, "https://github.com/" CARD_PULL_REPO "/releases/download/v%s/Card-Pull-%s-%s", version, version, asset);
+    else snprintf(url, n, "https://github.com/" CARD_PULL_REPO "/releases/download/latest/Card-Pull-%s", asset);
+}
+
 static void api_status(request *r, response *s) {
     long since = (long)req_num(r, "since", 0);
     int rsince = req_int(r, "reports", 0);
@@ -1212,13 +1232,10 @@ static void handler(request *r, response *s) {
     if (!strncmp(path, "play/", 5)) { api_play(path + 5, r, s); return; }
     if (!strcmp(path, "update/start")) {        /* download the new version and get ready to swap it in */
         if (busy) { resp_error(s, 409, "Let the current job finish first: updating restarts Card Pull."); return; }
-#ifdef _WIN32
-        const char *url = "https://github.com/" CARD_PULL_REPO "/releases/download/latest/Card-Pull-Windows-x64.zip";
-#else
-        const char *url = "https://github.com/" CARD_PULL_REPO "/releases/download/latest/Card-Pull-Linux-x86_64.AppImage";
-#endif
+        char url[512];
+        update_url(req_param(r, "version"), url, sizeof url);
         const char *test_url = getenv("CARD_PULL_UPDATE_URL");     /* tests: fetch the "new version" from elsewhere */
-        if (test_url && *test_url) url = test_url;
+        if (test_url && *test_url) snprintf(url, sizeof url, "%s", test_url);
         rm_tree(g_upd_dir, 0);
         mkdirs(g_upd_dir);
         char err[256] = "";
@@ -1247,15 +1264,17 @@ static void handler(request *r, response *s) {
         buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
     }
     if (!strcmp(path, "update/download")) {
-        /* Only ever opens this app's own download on GitHub: nothing from the request goes into the URL. */
-#ifdef _WIN32
-        open_url("https://github.com/" CARD_PULL_REPO "/releases/download/latest/Card-Pull-Windows-x64.zip");
-#elif defined(__APPLE__)
-        open_url("https://github.com/" CARD_PULL_REPO "/releases/download/latest/Card-Pull-macOS.zip");
-#else
-        open_url(getenv("APPIMAGE") ? "https://github.com/" CARD_PULL_REPO "/releases/download/latest/Card-Pull-Linux-x86_64.AppImage"
-                                    : "https://github.com/" CARD_PULL_REPO "/releases/tag/latest");
+        /* Only ever opens this app's own download on GitHub (a version number is all the request adds). */
+        char url[512];
+        update_url(req_param(r, "version"), url, sizeof url);
+#if !defined(_WIN32) && !defined(__APPLE__)
+        if (!getenv("APPIMAGE")) {          /* the .tar.gz copy: the release page, which has it */
+            const char *v = req_param(r, "version");
+            if (valid_version(v)) snprintf(url, sizeof url, "https://github.com/" CARD_PULL_REPO "/releases/tag/v%s", v);
+            else snprintf(url, sizeof url, "https://github.com/" CARD_PULL_REPO "/releases/tag/latest");
+        }
 #endif
+        open_url(url);
         buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
     }
     if (!strcmp(path, "reveal")) { const char *p = req_param(r, "path"); if (p) reveal_in_file_manager(p); buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return; }

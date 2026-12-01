@@ -1,9 +1,10 @@
 #include <winver.h>
+#include "../../Sources/CardPullCore/include/cp_version.h"
 1 ICON "cardpull.ico"
 1 24 "cardpull.manifest"
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,1,4,0
-PRODUCTVERSION 0,1,4,0
+FILEVERSION CP_VERSION_RC
+PRODUCTVERSION CP_VERSION_RC
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -11,8 +12,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Card Pull"
       VALUE "ProductName", "Card Pull"
-      VALUE "FileVersion", "0.1.4"
-      VALUE "ProductVersion", "0.1.4"
+      VALUE "FileVersion", CP_VERSION
+      VALUE "ProductVersion", CP_VERSION
       VALUE "OriginalFilename", "CardPull.exe"
     END
   END

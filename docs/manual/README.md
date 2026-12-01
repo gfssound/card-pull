@@ -291,7 +291,7 @@ Card Pull remembers your settings between launches, and updates differently on t
 
 *The same window in Daylight.*
 
-**Checking for updates.** Card Pull checks GitHub for a newer version each time it opens. If there is one, a pop-up lists what's new (the release notes) with **Update Now** and **Later**. If you're up to date, or offline, nothing appears. To check yourself: **Card Pull ▸ Check for Updates…** on the Mac, or **Check for Updates** in the status bar on Windows and Linux. No GitHub account is needed.
+**Checking for updates.** Card Pull checks GitHub for a newer version each time it opens. If there is one, a pop-up says which version you have and which is new (for example *Card Pull 0.1.6 is available. You have version 0.1.5*), lists what's new, and offers **Update Now** and **Later**. On Windows and Linux the status bar's **Check for Updates** also turns into **Update to 0.1.6**. If you're up to date, or offline, nothing appears. To check yourself: **Card Pull ▸ Check for Updates…** on the Mac, or **Check for Updates** in the status bar on Windows and Linux. No GitHub account is needed.
 
 **Update Now** downloads the new version, swaps it in and reopens Card Pull, all inside the app: no Terminal window, and nothing to drag around. A small window shows the download. If anything goes wrong, your current copy stays as it was.
 

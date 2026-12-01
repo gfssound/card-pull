@@ -10,7 +10,7 @@ LAME_SRC = $(wildcard Sources/LAME/src/*.c)
 LAME_OBJ = $(patsubst Sources/LAME/src/%.c,build/lame/%.o,$(LAME_SRC))
 FRAMEWORKS = $(shell [ "$$(uname)" = Darwin ] && echo "-framework AudioToolbox -framework CoreFoundation")
 
-cardpull: Sources/cardpull/main.c $(CORE) $(HDRS) build/libmp3lame.a
+cardpull: Sources/cardpull/main.c $(CORE) $(HDRS) Sources/CardPullCore/include/cp_version.h build/libmp3lame.a
 	$(CC) $(CFLAGS) -ffp-contract=off -ISources/CardPullCore/include -ISources/LAME/include -o $@ Sources/cardpull/main.c $(CORE) build/libmp3lame.a -lm -lpthread $(FRAMEWORKS)
 
 # LAME 3.100 encoder (LGPL, see Sources/LAME/COPYING)
@@ -50,11 +50,11 @@ desktop: $(DESKTOP_EXE)
 Sources/desktop/ui_html.c: Sources/desktop/ui.html
 	python3 tools/embed_ui.py
 
-build/cardpull_res.o: Resources/windows/cardpull.rc Resources/windows/cardpull.ico Resources/windows/cardpull.manifest
+build/cardpull_res.o: Resources/windows/cardpull.rc Resources/windows/cardpull.ico Resources/windows/cardpull.manifest Sources/CardPullCore/include/cp_version.h
 	@mkdir -p build
 	windres Resources/windows/cardpull.rc -O coff -o $@
 
-$(DESKTOP_EXE): $(DESKTOP) Sources/desktop/desktop.h $(CORE) $(HDRS) build/libmp3lame.a $(DESKTOP_RES)
+$(DESKTOP_EXE): $(DESKTOP) Sources/desktop/desktop.h Sources/CardPullCore/include/cp_version.h $(CORE) $(HDRS) build/libmp3lame.a $(DESKTOP_RES)
 	@mkdir -p build
 	$(CC) -O2 -Wall -Wextra -Wno-format-truncation $(DESKTOP_STD) -DCARD_PULL_COMMIT=\"$(GIT_COMMIT)\" -ffp-contract=off -ISources/CardPullCore/include -ISources/CardPullCore -ISources/desktop -ISources/LAME/include \
 	  -o $@ $(DESKTOP) $(CORE) build/libmp3lame.a -lm $(DESKTOP_LIBS) $(FRAMEWORKS)

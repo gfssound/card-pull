@@ -4,13 +4,14 @@
  *   cardpull conform <tx card>... -o <outdir> --mode add|tx-only|replace|merge --report <csv>
  */
 #include "cardpull.h"
+#include "cp_version.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <strings.h>
 
-#define CARDPULL_VERSION "Card Pull V0.1.4"
+#define CARDPULL_VERSION "Card Pull V" CP_VERSION
 
 static void usage(void) {
     fprintf(stderr,

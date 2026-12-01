@@ -8,7 +8,8 @@
 #include <stdint.h>
 #include <stdarg.h>
 
-#define CARD_PULL_VERSION "0.1.4"
+#include "cp_version.h"
+#define CARD_PULL_VERSION CP_VERSION     /* tools/set_version.sh sets it */
 #ifndef CARD_PULL_COMMIT
 #define CARD_PULL_COMMIT "local"     /* set by the Makefile: the git commit this was built from */
 #endif

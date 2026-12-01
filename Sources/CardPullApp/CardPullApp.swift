@@ -58,18 +58,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-/// Check for Updates asks GitHub (the repository is public, so no sign-in) whether the
-/// "latest build" release was built from a newer commit than this copy. Update then
-/// downloads that release's Mac app and swaps it in, inside Card Pull (UpdateInstaller):
-/// no Terminal window, and no Xcode or rebuild needed.
+/// Check for Updates asks GitHub (the repository is public, so no sign-in) for the newest
+/// numbered release (every push to main publishes one) and compares its version with this
+/// copy's. Update then downloads that release's Mac app and swaps it in, inside Card Pull
+/// (UpdateInstaller): no Terminal window, and no Xcode or rebuild needed.
 enum Updater {
     static let repo = "gfssound/card-pull"
     static var commit: String { Bundle.main.object(forInfoDictionaryKey: "CardPullCommit") as? String ?? "unknown" }
     static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?" }
+    /// This copy's version, e.g. "0.1.5" (tools/set_version.sh puts it in Info.plist).
+    static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
+
+    /// Compares dotted version numbers: 0.1.10 is newer than 0.1.9.
+    static func isNewer(_ a: String, than b: String) -> Bool {
+        let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p > q }
+        }
+        return false
+    }
 
     static func showAbout() {
         NSApp.orderFrontStandardAboutPanel(options: [
-            .applicationVersion: "0.1.4",
+            .applicationVersion: version,
             .version: "build \(build) (\(commit))",
             .credits: NSAttributedString(string: "Converts Zaxcom recorder and transmitter cards to Broadcast WAV, MP3 or AAC, and conforms transmitter audio to recorder files.\n\nMP3 encoding uses LAME 3.100 (LGPL v2, lame.sourceforge.io); its source and license are in Sources/LAME."),
         ])
@@ -81,16 +93,17 @@ enum Updater {
 
     /// quiet: the check at launch, which only speaks up when there's a newer version.
     static func checkForUpdates(quiet: Bool = false) {
-        let mine = commit
-        if quiet && (mine == "unknown" || mine == "local") { return }   // a copy built by hand can't be compared
-        fetchJSON("https://api.github.com/repos/\(repo)/releases/tags/latest") { obj in
-            guard let obj = obj, let latest = obj["target_commitish"] as? String, !latest.isEmpty else {
+        let mine = version
+        if quiet && (commit == "unknown" || commit == "local") { return }   // a copy built by hand: don't nag
+        // The newest numbered release (GitHub's "latest" leaves out the rolling "latest build" prerelease).
+        fetchJSON("https://api.github.com/repos/\(repo)/releases/latest") { obj in
+            guard let obj = obj, let tag = obj["tag_name"] as? String, tag.hasPrefix("v") else {
                 if !quiet { alert("Couldn't check for updates.", "Card Pull couldn't reach GitHub. Check your internet connection and try again.") }
                 return
             }
-            let known = mine != "unknown" && mine != "local"
-            if known && latest.hasPrefix(mine) {
-                if !quiet { alert("Card Pull is up to date.", "You have the latest build (\(mine)).") }
+            let latest = String(tag.dropFirst())
+            if !isNewer(latest, than: mine) {
+                if !quiet { alert("Card Pull is up to date.", "You have the latest version (\(mine)).") }
                 return
             }
             guard !offering else { return }
@@ -98,10 +111,10 @@ enum Updater {
                 offering = true
                 defer { offering = false }
                 let a = NSAlert()
-                a.messageText = "A new version of Card Pull is available."
-                a.informativeText = (known ? "You have build \(mine); the new one is \(latest.prefix(7))." : "The new build is \(latest.prefix(7)).")
-                    + " Update Now downloads it from GitHub, replaces this copy and reopens Card Pull; your settings are kept."
-                if !news.isEmpty {                       // release notes, newest first, in a scrolling box
+                a.messageText = "Card Pull \(latest) is available."
+                a.informativeText = "You have version \(mine)."
+                    + " Update Now downloads \(latest) from GitHub, replaces this copy and reopens Card Pull; your settings are kept."
+                if !news.isEmpty {                       // what changed, newest first, in a scrolling box
                     let notes = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 170))
                     notes.isEditable = false
                     notes.drawsBackground = false
@@ -122,10 +135,11 @@ enum Updater {
                     alert("Card Pull is busy.", "Updating restarts Card Pull. Let the current job finish, then choose Card Pull ▸ Check for Updates…")
                     return
                 }
-                Task { @MainActor in UpdateInstaller.shared.run(latest: latest) }
+                Task { @MainActor in UpdateInstaller.shared.run(version: latest) }
             }
-            guard known else { offer([]); return }
-            fetchJSON("https://api.github.com/repos/\(repo)/compare/\(mine)...\(latest)") { c in
+            // What's new: the commits between this version's tag and the new one (none for a
+            // copy whose version GitHub has no tag for).
+            fetchJSON("https://api.github.com/repos/\(repo)/compare/v\(mine)...\(tag)") { c in
                 let commits = (c?["commits"] as? [[String: Any]]) ?? []
                 let news: [String] = commits.compactMap { k in
                     guard let m = (k["commit"] as? [String: Any])?["message"] as? String else { return nil }
@@ -172,10 +186,11 @@ final class UpdateInstaller {
     private var timer: Timer?
     private var work: URL?
 
-    func run(latest: String) {
+    func run(version: String) {
         if let w = window { w.makeKeyAndOrderFront(nil); return }
         let dest = Bundle.main.bundleURL
-        let zipURL = URL(string: "https://github.com/\(Updater.repo)/releases/download/latest/Card-Pull-macOS.zip")!
+        // That release's own download: Card-Pull-<version>-macOS.zip
+        let zipURL = URL(string: "https://github.com/\(Updater.repo)/releases/download/v\(version)/Card-Pull-\(version)-macOS.zip")!
         if dest.path.contains("/AppTranslocation/") {
             Updater.alert("Move Card Pull to Applications first.",
                           "macOS is running this copy from a temporary place, so it can't be replaced. Drag Card Pull into your Applications folder, open it from there, and check for updates again.")
@@ -202,7 +217,7 @@ final class UpdateInstaller {
             } else { problem = "Nothing was downloaded." }
             Task { @MainActor in
                 if let p = problem { UpdateInstaller.shared.fail("Couldn't download the update: \(p)") }
-                else { UpdateInstaller.shared.unpack(zip: zip, work: work, latest: latest) }
+                else { UpdateInstaller.shared.unpack(zip: zip, work: work) }
             }
         }
         task = t
@@ -215,7 +230,7 @@ final class UpdateInstaller {
     private func showWindow() {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
         w.title = "Updating Card Pull"
-        label.stringValue = "Downloading the latest Card Pull…"
+        label.stringValue = "Downloading the new Card Pull…"
         bar.style = .bar
         bar.minValue = 0; bar.maxValue = 100
         bar.isIndeterminate = false
@@ -255,7 +270,7 @@ final class UpdateInstaller {
         }
     }
 
-    private func unpack(zip: URL, work: URL, latest: String) {
+    private func unpack(zip: URL, work: URL) {
         timer?.invalidate(); timer = nil
         task = nil
         label.stringValue = "Installing…"
