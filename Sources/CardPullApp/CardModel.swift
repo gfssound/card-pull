@@ -241,6 +241,7 @@ final class CardModel: ObservableObject {
 
     func finishJobPanel(_ result: String, problem: Bool) {
         jobResult = result; jobProblem = problem; stopping = false
+        lastLogFromJob = true          // the result line just logged
     }
 
     func beginPhase(_ name: String, base: Double, share: Double) {
@@ -1173,7 +1174,11 @@ final class CardModel: ObservableObject {
     func append(_ s: String) {
         let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
         log.append("\(f.string(from: Date()))  \(s)")
+        lastLogFromJob = isConverting
     }
+    /// The newest Log line came from Convert / Conform (its progress window has it, so the
+    /// status bar leaves it out).
+    @Published private(set) var lastLogFromJob = false
 }
 
 // MARK: - C bridging helpers

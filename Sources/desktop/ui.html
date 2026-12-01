@@ -571,7 +571,7 @@ function renderStatus() {
   const dropBar = !!S.dropChecking && !!(S.drop && S.drop.files);
   const dropDone = !S.dropChecking && imp.length > 0 && !!(S.drop && S.drop.batch);
   // After a check, newer messages (not the check's own) still show, after its result.
-  $('slast').hidden = dropBar || (dropDone && /^(Dropout check|Checking |Imported \d+ WAV)/.test(last));
+  $('slast').hidden = dropBar || !!S.lastLogFromJob || (dropDone && /^(Dropout check|Checking |Imported \d+ WAV)/.test(last));
   if (dropBar) {
     const d = S.drop, f = Math.min(1, d.fraction || 0), el = (d.elapsedMs || 0) / 1000;
     const eta = f > 0.02 && f < 1 && el > 0.5 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
@@ -756,6 +756,9 @@ async function poll() {
     if (st.log.length) {
       for (const line of st.log) {
         S.log.push(line);
+        /* Lines from Convert / Conform (logged while one runs, or its result): the progress window
+           has them, so the status bar leaves them out. */
+        S.lastLogFromJob = !!(wasRunning || S.job.running) || /^\S+\s+(Done: |Stopped|Conform done|Conform failed|Nothing to conform)/.test(line);
         const m = measuredRow(line.replace(/^\S+\s+/, '').trim());
         if (m) S.measured.push(m);
       }

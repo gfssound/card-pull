@@ -803,7 +803,7 @@ struct ContentView: View {
             Circle().fill(model.isConverting || !model.dropChecking.isEmpty ? t.orange : t.ok).frame(width: 8, height: 8)
                 .padding(.trailing, -4)   // a little closer to the text it describes
             // The left of the bar belongs to the RF dropout check: its progress while it runs, then its
-            // result, which stays. Convert and Conform show their progress in the progress window.
+            // result, which stays. Convert and Conform report in their progress window, not here.
             let last = model.log.last.map { String($0.drop { $0 != " " }).trimmingCharacters(in: .whitespaces) } ?? "Ready"
             if !model.dropChecking.isEmpty {
                 Text("Checking for Dropouts: \(Int(model.dropFraction * 100))%").monospacedDigit().foregroundColor(t.text)
@@ -819,12 +819,12 @@ struct ContentView: View {
                 Button("Re-Scan") { model.rescanDropouts() }.buttonStyle(.plain).foregroundColor(t.text).fixedSize()
                     .help("Check all the imported audio for RF dropouts again")
                 // newer messages (not the check's own) still show, after its result
-                if !CardModel.isDropoutMessage(last) {
+                if !CardModel.isDropoutMessage(last) && !model.lastLogFromJob {
                     Text(last).lineLimit(1).truncationMode(.middle)
                 }
             } else {
                 dropsLink
-                Text(last).lineLimit(1).truncationMode(.middle)
+                if !model.lastLogFromJob { Text(last).lineLimit(1).truncationMode(.middle) }
             }
             Spacer(minLength: 12)
             Button("Log") { showLog.toggle() }.buttonStyle(.plain).foregroundColor(t.sub)
