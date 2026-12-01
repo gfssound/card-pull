@@ -574,7 +574,7 @@ function renderStatus() {
   } else if (S.dropChecking && S.drop && S.drop.files) {
     const d = S.drop, f = Math.min(1, d.fraction || 0), el = (d.elapsedMs || 0) / 1000;
     const eta = f > 0.02 && f < 1 && el > 0.5 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
-    $('sprog').innerHTML = `<span style="display:inline-flex;gap:12px;align-items:center" title="Checking the imported files for RF dropouts"><progress max="1" value="${f}"></progress><span style="color:var(--text);min-width:200px">Checking for dropouts: ${Math.floor(f * 100)}%</span><span style="min-width:90px">${esc(eta)}</span><span>${d.filesDone} of ${d.files} file${d.files === 1 ? '' : 's'}</span></span>`;
+    $('sprog').innerHTML = `<span style="display:inline-flex;gap:12px;align-items:center" title="Checking the imported files for RF dropouts"><span style="color:var(--text);min-width:170px">Checking for dropouts: ${Math.floor(f * 100)}%</span><span style="min-width:90px">${esc(eta)}</span><span>${d.filesDone} of ${d.files} file${d.files === 1 ? '' : 's'}</span></span>`;
   } else if (S.dropFinished && Date.now() - S.dropFinished.at < 30000) {
     const n = S.dropFinished.files;
     $('sprog').innerHTML = `<span style="color:var(--ok);font-weight:600" title="The RF dropout check has finished">✓ Dropout check finished · ${n} file${n === 1 ? '' : 's'}</span>`;

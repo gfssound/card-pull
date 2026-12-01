@@ -232,7 +232,7 @@ Every track is heard in both ears, and the mix level drops a little as more trac
 
 When you import WAV files, Card Pull checks every track of each one for RF dropouts: places where a wireless track's audio stops dead (usually digital silence) for 3 ms or more in the middle of sound. Clipping, the very start and end of the file, and tracks that are silent for much of the file don't count. Dropouts closer together than 50 ms count as one.
 
-It checks several files at once (one per processor core, up to six), in the background, so you can keep working. While a file is being checked, its Transmitter column says *checking…*, and the status bar at the bottom shows how far the check has got (*Checking for dropouts: 38%*), roughly how long is left, and how many files are done. When the check is over, the Log says how many files it checked and how long it took, and the status bar shows a green **✓ Dropout check finished** for half a minute. When it finds dropouts:
+It checks several files at once (one per processor core, up to six), in the background, so you can keep working. While a file is being checked, its Transmitter column says *checking…*, and the left of the status bar at the bottom shows how far the check has got (*Checking for dropouts: 38%*), roughly how long is left, and how many files are done. When the check is over, the Log says how many files it checked and how long it took, and the status bar shows a green **✓ Dropout check finished** for half a minute. When it finds dropouts:
 
 - a red ⚠ appears beside the file's **WAV** badge (hover for the tracks),
 - the Log lists each file with dropouts, and
