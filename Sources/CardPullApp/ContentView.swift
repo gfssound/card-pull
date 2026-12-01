@@ -806,6 +806,8 @@ struct ContentView: View {
             // result, which stays. Convert and Conform report in their progress window, and here only
             // once it has been hidden.
             let last = model.log.last.map { String($0.drop { $0 != " " }).trimmingCharacters(in: .whitespaces) } ?? "Ready"
+            // a job's messages only once its progress window has been hidden
+            let jobOK = !model.lastLogFromJob || model.jobHidden
             if !model.dropChecking.isEmpty {
                 Text("Checking for Dropouts: \(Int(model.dropFraction * 100))%").monospacedDigit().foregroundColor(t.text)
                     .lineLimit(1).fixedSize()
@@ -819,14 +821,25 @@ struct ContentView: View {
                 dropsLink
                 Button("Re-Scan") { model.rescanDropouts() }.buttonStyle(.plain).foregroundColor(t.text).fixedSize()
                     .help("Check all the imported audio for RF dropouts again")
-                // newer messages (not the check's own) still show, after its result
-                if !CardModel.isDropoutMessage(last) && (!model.lastLogFromJob || model.jobHidden) {
-                    Text(last).lineLimit(1).truncationMode(.middle)
-                }
             } else {
                 dropsLink
-                // a job's messages only when its progress window was hidden
-                if !model.lastLogFromJob || model.jobHidden { Text(last).lineLimit(1).truncationMode(.middle) }
+            }
+            // Progress window hidden: the job's percentage and time left (click to open it again)
+            if model.isConverting && model.jobHidden {
+                Button { model.jobPanelShown = true; model.jobHidden = false } label: {
+                    HStack(spacing: 12) {
+                        Text(model.progressPercent).monospacedDigit().foregroundColor(t.text).lineLimit(1).fixedSize()
+                        Text(model.timeRemaining).monospacedDigit().lineLimit(1).fixedSize()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Show the progress window")
+            }
+            // the newest message, unless it's the dropout check's own (its result is shown instead)
+            if model.dropChecking.isEmpty && jobOK
+                && !(model.dropFinished != nil && model.takes.contains(where: { $0.isImported }) && CardModel.isDropoutMessage(last)) {
+                Text(last).lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 12)
             Button("Log") { showLog.toggle() }.buttonStyle(.plain).foregroundColor(t.sub)

@@ -146,7 +146,7 @@ While a job runs, a progress window shows the stage and how far along it is, the
 *The progress window during a conversion.*
 
 - **Stop** cancels the job. Files already written stay.
-- **Hide** puts the window away so you can keep working. While the job runs, the **Convert** (or **Conform**) button reads **Show Progress**; click it to open the window again. While the window is hidden, the status bar shows the job's latest message, and its result when it ends; the status dot stays orange until the job is done. (While the window is open, or once you've closed it, the status bar leaves the job's messages out.)
+- **Hide** puts the window away so you can keep working. While the job runs, the **Convert** (or **Conform**) button reads **Show Progress**; click it to open the window again. While the window is hidden, the status bar shows the job's percentage and time left (click them to open the window again) and its latest message, then its result when it ends; the status dot stays orange until the job is done. (While the window is open, or once you've closed it, the status bar leaves the job's messages out.)
 - When the job ends, the window says **Finished** or **Stopped** with the result (files written and any failures). **Show in Finder** (**Show Folder** on Windows and Linux) opens the output folder, and **Close** puts the window away.
 
 ![The status bar during a conversion](images/13-status.png)

@@ -218,6 +218,7 @@ input[type=range] { accent-color: var(--accent); }
     <span id="sprog"></span>
     <button class="link" style="color:var(--red,#e5534b);white-space:nowrap" data-act="drops" id="dropsBtn" hidden></button>
     <button class="link" style="color:var(--text)" data-act="rescan" id="rescanBtn" title="Check all the imported audio for RF dropouts again" hidden>Re-Scan</button>
+    <button class="link" data-act="jpshow" id="sjob" title="Show the progress window" style="color:inherit;display:inline-flex;gap:12px;white-space:nowrap" hidden></button>
     <span class="last" id="slast">Ready</span>
     <button class="link" style="color:var(--sub);margin-left:auto" data-act="log">Log</button>
     <button class="link" style="color:var(--sub)" data-act="look" id="look"></button>
@@ -581,6 +582,14 @@ function renderStatus() {
     $('sprog').innerHTML = `<span style="color:var(--ok);font-weight:600;white-space:nowrap" title="Every imported file has been checked for RF dropouts">Dropout Check Finished · ${checked} File${checked === 1 ? '' : 's'}</span>`;
   } else $('sprog').innerHTML = '';
   $('rescanBtn').hidden = !dropDone;
+  // Progress window hidden: the job's percentage and time left (click to open it again)
+  const showJob = !!j.running && !!(S.jp && S.jp.hidden);
+  if (showJob) {
+    const f = j.phaseFraction || 0, el = (j.phaseElapsedMs || 0) / 1000;
+    const eta = f > 0.01 && f < 1 && el > 3 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
+    $('sjob').innerHTML = `<span style="color:var(--text)">${esc(j.phase ? j.phase + ': ' : '')}${Math.floor(f * 100)}%</span><span>${esc(eta)}</span>`;
+  }
+  $('sjob').hidden = !showJob;
   $('sprog').hidden = !$('sprog').innerHTML;
   renderJobPanel();
   if (!$('logpop').hidden) { const lp = $('logpop'); const atEnd = lp.scrollTop + lp.clientHeight >= lp.scrollHeight - 4; lp.textContent = S.log.join('\n'); if (atEnd) lp.scrollTop = lp.scrollHeight; }
