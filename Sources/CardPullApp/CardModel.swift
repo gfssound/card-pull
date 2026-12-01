@@ -416,6 +416,23 @@ final class CardModel: ObservableObject {
     var dropRows: [TakeRow] { takes.filter { $0.isImported && !(drops[$0.filePath] ?? []).isEmpty } }
 
     /// Scans imported files for RF dropouts in the background (see cp_dropouts_scan).
+    /// "Conform Complete · 5 Files" (kind 0, green), "Convert Failed · 2 Files" (1, red) or
+    /// "Convert Stopped" (2).
+    nonisolated static func jobOutcome(title: String, result: String) -> (text: String, kind: Int) {
+        let what = title.hasPrefix("Merg") ? "Merge" : title.hasPrefix("Conform") ? "Conform" : "Convert"
+        func num(_ pattern: String) -> Int {
+            guard let r = result.range(of: pattern, options: .regularExpression) else { return 0 }
+            return Int(result[r].prefix { $0.isNumber }) ?? 0
+        }
+        let n = num("[0-9]+ file"), bad = num("[0-9]+ failed")
+        func files(_ k: Int) -> String { " · \(k) File\(k == 1 ? "" : "s")" }
+        if result.hasPrefix("Stopped") { return ("\(what) Stopped" + (n > 0 ? files(n) : ""), 2) }
+        if bad > 0 || result.hasPrefix("Nothing") || result.hasPrefix("Couldn't") || result.hasPrefix("Conform failed") {
+            return ("\(what) Failed" + (bad > 0 ? files(bad) : ""), 1)
+        }
+        return ("\(what) Complete" + (n > 0 ? files(n) : ""), 0)
+    }
+
     /// A status message from the dropout check itself (its result is shown instead).
     nonisolated static func isDropoutMessage(_ s: String) -> Bool {
         s.hasPrefix("Dropout check") || s.hasPrefix("Checking ") || (s.hasPrefix("Imported ") && s.contains(" WAV"))

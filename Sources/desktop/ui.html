@@ -218,12 +218,11 @@ input[type=range] { accent-color: var(--accent); }
     <span id="sprog"></span>
     <button class="link" style="color:var(--red,#e5534b);white-space:nowrap" data-act="drops" id="dropsBtn" hidden></button>
     <button class="link" style="color:var(--text)" data-act="rescan" id="rescanBtn" title="Check all the imported audio for RF dropouts again" hidden>Re-Scan</button>
-    <button class="link" data-act="jpshow" id="sjob" title="Show the progress window" style="color:inherit;display:inline-flex;gap:12px;white-space:nowrap" hidden></button>
     <span class="last" id="slast">Ready</span>
     <button class="link" style="color:var(--sub);margin-left:auto" data-act="log">Log</button>
     <button class="link" style="color:var(--sub)" data-act="look" id="look"></button>
     <button class="link" style="color:var(--sub)" data-act="update" id="upd">Check for Updates</button>
-    <span>Cards are opened read-only</span>
+    <button class="link" data-act="jpshow" id="sjob" title="Show the progress window" style="color:inherit;display:inline-flex;gap:12px;white-space:nowrap" hidden></button>
   </div>
 </div>
 <div id="modal"></div>
@@ -530,6 +529,15 @@ function finishJobPanel() {
   jp.problem = /^(Stopped|Conform failed|Nothing)/.test(line) || /[1-9]\d* failed/.test(line);
   jp.stopping = false; jp.ended = Date.now();
 }
+/* "Conform Complete · 5 Files" (green), "Convert Failed · 2 Files" (red) or "Convert Stopped" */
+function jobOutcome(title, result) {
+  const kind = /^Merg/.test(title) ? 'Merge' : /^Conform/.test(title) ? 'Conform' : 'Convert';
+  const n = +((/(\d+) file/.exec(result) || [])[1] || 0), bad = +((/(\d+) failed/.exec(result) || [])[1] || 0);
+  const files = (k) => ` · ${k} File${k === 1 ? '' : 's'}`;
+  if (/^Stopped/.test(result)) return { text: `${kind} Stopped` + (n ? files(n) : ''), color: 'var(--text)' };
+  if (bad || /^(Conform failed|Nothing|Couldn't)/.test(result)) return { text: `${kind} Failed` + (bad ? files(bad) : ''), color: 'var(--red,#e5534b)' };
+  return { text: `${kind} Complete` + (n ? files(n) : ''), color: 'var(--ok)' };
+}
 function renderJobPanel() {
   const jp = S.jp, el = $('jobpanel');
   if (!jp.shown) { if (!el.hidden) { el.hidden = true; el.innerHTML = ''; } return; }
@@ -572,8 +580,8 @@ function renderStatus() {
   const dropBar = !!S.dropChecking && !!(S.drop && S.drop.files);
   const dropDone = !S.dropChecking && imp.length > 0 && !!(S.drop && S.drop.batch);
   // After a check, newer messages (not the check's own) still show, after its result.
-  // A job's messages show only once its progress window has been hidden (not closed).
-  $('slast').hidden = dropBar || (!!S.lastLogFromJob && !(S.jp && S.jp.hidden)) || (dropDone && /^(Dropout check|Checking |Imported \d+ WAV)/.test(last));
+  // Convert / Conform messages stay off the left: the progress window (or the far right) has them.
+  $('slast').hidden = dropBar || !!S.lastLogFromJob || (dropDone && /^(Dropout check|Checking |Imported \d+ WAV)/.test(last));
   if (dropBar) {
     const d = S.drop, f = Math.min(1, d.fraction || 0), el = (d.elapsedMs || 0) / 1000;
     const eta = f > 0.02 && f < 1 && el > 0.5 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
@@ -582,12 +590,16 @@ function renderStatus() {
     $('sprog').innerHTML = `<span style="color:var(--ok);font-weight:600;white-space:nowrap" title="Every imported file has been checked for RF dropouts">Dropout Check Finished · ${checked} File${checked === 1 ? '' : 's'}</span>`;
   } else $('sprog').innerHTML = '';
   $('rescanBtn').hidden = !dropDone;
-  // Progress window hidden: the job's percentage and time left (click to open it again)
-  const showJob = !!j.running && !!(S.jp && S.jp.hidden);
-  if (showJob) {
+  // Far right, once the progress window has been hidden: the job's percentage and time left, then
+  // its outcome, green or red, until the next job. Click to open the window again.
+  const showJob = !!(S.jp && S.jp.hidden && S.jp.title) && (!!j.running || S.jp.result !== null);
+  if (showJob && j.running) {
     const f = j.phaseFraction || 0, el = (j.phaseElapsedMs || 0) / 1000;
     const eta = f > 0.01 && f < 1 && el > 3 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
     $('sjob').innerHTML = `<span style="color:var(--text)">${esc(j.phase ? j.phase + ': ' : '')}${Math.floor(f * 100)}%</span><span>${esc(eta)}</span>`;
+  } else if (showJob) {
+    const o = jobOutcome(S.jp.title, S.jp.result);
+    $('sjob').innerHTML = `<span style="font-weight:600;color:${o.color}">${esc(o.text)}</span>`;
   }
   $('sjob').hidden = !showJob;
   $('sprog').hidden = !$('sprog').innerHTML;

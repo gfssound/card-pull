@@ -803,11 +803,11 @@ struct ContentView: View {
             Circle().fill(model.isConverting || !model.dropChecking.isEmpty ? t.orange : t.ok).frame(width: 8, height: 8)
                 .padding(.trailing, -4)   // a little closer to the text it describes
             // The left of the bar belongs to the RF dropout check: its progress while it runs, then its
-            // result, which stays. Convert and Conform report in their progress window, and here only
-            // once it has been hidden.
+            // result, which stays. Convert and Conform report in their progress window, and at the far
+            // right once it has been hidden.
             let last = model.log.last.map { String($0.drop { $0 != " " }).trimmingCharacters(in: .whitespaces) } ?? "Ready"
-            // a job's messages only once its progress window has been hidden
-            let jobOK = !model.lastLogFromJob || model.jobHidden
+            // Convert / Conform messages stay off the left: the progress window (or the far right) has them
+            let jobOK = !model.lastLogFromJob
             if !model.dropChecking.isEmpty {
                 Text("Checking for Dropouts: \(Int(model.dropFraction * 100))%").monospacedDigit().foregroundColor(t.text)
                     .lineLimit(1).fixedSize()
@@ -824,18 +824,6 @@ struct ContentView: View {
             } else {
                 dropsLink
             }
-            // Progress window hidden: the job's percentage and time left (click to open it again)
-            if model.isConverting && model.jobHidden {
-                Button { model.jobPanelShown = true; model.jobHidden = false } label: {
-                    HStack(spacing: 12) {
-                        Text(model.progressPercent).monospacedDigit().foregroundColor(t.text).lineLimit(1).fixedSize()
-                        Text(model.timeRemaining).monospacedDigit().lineLimit(1).fixedSize()
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Show the progress window")
-            }
             // the newest message, unless it's the dropout check's own (its result is shown instead)
             if model.dropChecking.isEmpty && jobOK
                 && !(model.dropFinished != nil && model.takes.contains(where: { $0.isImported }) && CardModel.isDropoutMessage(last)) {
@@ -846,7 +834,25 @@ struct ContentView: View {
                 .popover(isPresented: $showLog, arrowEdge: .top) {
                     LogView().environmentObject(model).frame(width: 640, height: 320)
                 }
-            Text("Cards are opened read-only")
+            // Far right, once the progress window has been hidden: the job's percentage and time left,
+            // then its outcome, green or red, until the next job. Click to open the window again.
+            if model.jobHidden && (model.isConverting || model.jobResult != nil) {
+                Button { model.jobPanelShown = true; model.jobHidden = false } label: {
+                    HStack(spacing: 12) {
+                        if model.isConverting {
+                            Text(model.progressPercent).monospacedDigit().foregroundColor(t.text).lineLimit(1).fixedSize()
+                            Text(model.timeRemaining).monospacedDigit().lineLimit(1).fixedSize()
+                        } else {
+                            let o = CardModel.jobOutcome(title: model.jobTitle, result: model.jobResult ?? "")
+                            Text(o.text).fontWeight(.semibold).lineLimit(1).fixedSize()
+                                .foregroundColor(o.kind == 0 ? t.ok : o.kind == 1 ? .red : t.text)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Show the progress window")
+            }
         }
         .font(.system(size: 12)).foregroundColor(t.sub)
         .padding(.horizontal, 16).frame(height: 32)
