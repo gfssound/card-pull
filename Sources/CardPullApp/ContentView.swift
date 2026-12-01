@@ -94,11 +94,13 @@ struct ThemedButtonStyle: ButtonStyle {
     var height: CGFloat = 32
     var fullWidth = false
     var small = false
+    var square = false          // an icon button, as wide as it is tall
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: small ? 12 : 13, weight: prominent ? .semibold : .medium))
             .foregroundColor(prominent ? .white : t.text)
-            .padding(.horizontal, small ? 12 : 14)
+            .padding(.horizontal, square ? 0 : (small ? 12 : 14))
+            .frame(width: square ? height : nil)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .frame(height: height)
             .background(RoundedRectangle(cornerRadius: small ? 7 : 8).fill(prominent ? t.accent : t.button))
@@ -302,6 +304,9 @@ struct ContentView: View {
         case .system: return systemScheme == .dark ? .dark : .light
         }
     }
+    private var isDarkLook: Bool {
+        switch model.appearance { case .dark: return true; case .light: return false; case .system: return systemScheme == .dark }
+    }
     private var colorScheme: ColorScheme? {
         switch model.appearance { case .system: return nil; case .dark: return .dark; case .light: return .light }
     }
@@ -459,6 +464,13 @@ struct ContentView: View {
             Button("Find Cards") { model.findCards() }
                 .buttonStyle(ThemedButtonStyle())
                 .help("Look in /Volumes for Zaxcom recorder and transmitter cards")
+            // Dark / Daylight: the sun switches to Daylight, the moon back to Dark (View ▸ Appearance has System too)
+            Button { model.appearance = isDarkLook ? .light : .dark } label: {
+                Image(systemName: isDarkLook ? "sun.max" : "moon").font(.system(size: 14))
+            }
+                .buttonStyle(ThemedButtonStyle(square: true))
+                .help(isDarkLook ? "Switch to Daylight" : "Switch to Dark")
+                .accessibilityLabel(isDarkLook ? "Switch to Daylight" : "Switch to Dark")
         }
         .padding(.leading, 16).padding(.trailing, 16)
         .frame(height: 52)

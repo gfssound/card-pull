@@ -287,7 +287,7 @@ The Sync view reads this file.
 
 Card Pull remembers your settings between launches, and updates differently on the Mac than on Windows and Linux.
 
-**Appearance.** Dark is the default, and Daylight is for bright locations. On the Mac, use **View ▸ Appearance** (Dark, Daylight or System). On Windows and Linux, click **Daylight** or **Dark** in the status bar.
+**Appearance.** Dark is the default, and Daylight is for bright locations. Click the sun or moon button at the right end of the top bar to switch: the sun switches to Daylight, the moon back to Dark. On the Mac, **View ▸ Appearance** also offers System, which follows the Mac's own setting.
 
 ![Card Pull in Daylight appearance](images/14-daylight.png)
 

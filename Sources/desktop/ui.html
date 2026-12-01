@@ -33,6 +33,7 @@ input, select { font: inherit; color: var(--text); }
 .seg button.on { background: var(--segOn); color: var(--text); }
 .search { display: flex; align-items: center; gap: 8px; width: 200px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--window); }
 .search input { border: 0; outline: 0; background: transparent; width: 100%; font-size: 13px; }
+.btn.icon { width: 32px; padding: 0; display: inline-grid; place-items: center; color: var(--text); }
 .btn { height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--buttonLine); background: var(--button); font-size: 13px; font-weight: 500; white-space: nowrap; }
 .btn.small { height: 28px; padding: 0 12px; border-radius: 7px; font-size: 12px; }
 .btn.prim { border: 0; background: var(--accent); color: #fff; font-weight: 600; height: 40px; width: 100%; font-size: 14px; }
@@ -172,6 +173,7 @@ input[type=range] { accent-color: var(--accent); }
     <button class="btn" data-act="import" title="List WAV / BWF files from outside a card with your takes">Import Audio</button>
     <button class="btn" data-act="addcard">Add Cards</button>
     <button class="btn" data-act="find">Find Cards</button>
+    <button class="btn icon" data-act="look" id="look"></button>
   </div>
   <div class="body" id="files">
     <nav class="side" aria-label="Library">
@@ -220,7 +222,6 @@ input[type=range] { accent-color: var(--accent); }
     <button class="link" style="color:var(--text)" data-act="rescan" id="rescanBtn" title="Check all the imported audio for RF dropouts again" hidden>Re-Scan</button>
     <span class="last" id="slast">Ready</span>
     <button class="link" style="color:var(--sub);margin-left:auto" data-act="log">Log</button>
-    <button class="link" style="color:var(--sub)" data-act="look" id="look"></button>
     <button class="link" style="color:var(--sub)" data-act="update" id="upd">Check for Updates</button>
     <button class="link" data-act="jpshow" id="sjob" title="Show the progress window" style="color:inherit;display:inline-flex;gap:12px;white-space:nowrap" hidden></button>
   </div>
@@ -349,7 +350,9 @@ function segOn(id, v) { for (const b of $(id).children) b.classList.toggle('on',
 function renderChrome() {
   const look = S.set.appearance === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : S.set.appearance;
   document.body.className = look;
-  $('look').textContent = look === 'dark' ? 'Daylight' : 'Dark';
+  /* the sun switches to Daylight, the moon back to Dark */
+  $('look').innerHTML = look === 'dark' ? '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.06 1.06M11.54 11.54l1.06 1.06M3.4 12.6l1.06-1.06M11.54 4.46l1.06-1.06"/></svg>' : '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1z"/></svg>';
+  $('look').title = look === 'dark' ? 'Switch to Daylight' : 'Switch to Dark'; $('look').setAttribute('aria-label', $('look').title);
   segOn('viewseg', S.set.view); segOn('groupseg', S.set.groupBy); segOn('tabseg', S.set.tab);
   $('files').hidden = S.set.view === 'sync' || S.set.view === 'play'; $('sync').hidden = S.set.view !== 'sync'; $('play').hidden = S.set.view !== 'play';
 }
