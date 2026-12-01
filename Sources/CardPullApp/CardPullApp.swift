@@ -69,7 +69,7 @@ enum Updater {
 
     static func showAbout() {
         NSApp.orderFrontStandardAboutPanel(options: [
-            .applicationVersion: "0.1.3",
+            .applicationVersion: "0.1.4",
             .version: "build \(build) (\(commit))",
             .credits: NSAttributedString(string: "Converts Zaxcom recorder and transmitter cards to Broadcast WAV, MP3 or AAC, and conforms transmitter audio to recorder files.\n\nMP3 encoding uses LAME 3.100 (LGPL v2, lame.sourceforge.io); its source and license are in Sources/LAME."),
         ])

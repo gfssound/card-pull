@@ -149,10 +149,6 @@ While a job runs, a progress window shows the stage and how far along it is, the
 - **Hide** puts the window away so you can keep working. While the job runs, the **Convert** (or **Conform**) button reads **Show Progress**; click it to open the window again. While the window is hidden, the far right of the status bar shows the job's percentage and time left (for example *Conforming: 50%  8 s left*), then how it ended: green **Convert Complete · 89 Files**, red **Convert Failed** (with the number of files that failed), or **Convert Stopped**. That stays until the next job; click it to open the window again. The status dot stays orange until the job is done. Convert and Conform's other messages are in the progress window and the Log, not the status bar.
 - When the job ends, the window says **Finished** or **Stopped** with the result (files written and any failures). **Show in Finder** (**Show Folder** on Windows and Linux) opens the output folder, and **Close** puts the window away.
 
-![The status bar during a conversion](images/13-status.png)
-
-*The status bar during a conversion: stage and percentage, time left, the take being converted, and Stop.*
-
 ## Conforming transmitter cards
 
 Conform takes the audio a transmitter recorded onto its own card and lines it up, to the sample, with the recorder's files, so a radio dropout on the recorder can be fixed from the transmitter's clean copy. Load the transmitter cards (Find Cards does this), open the **Conform** tab, pick a mode, and click **Conform**.

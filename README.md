@@ -100,9 +100,11 @@ instructions. Running it again for a version that's already published refreshes 
    **Select All**); right-click a day, card or folder to select all of its takes.
 3. In the right-hand panel, **Convert** holds the output options and the Convert button (⌘↩); **Conform** lines
    transmitter audio up with recorder takes (see below). Files go to `<output>/<folder>/`. While it works, a progress
-   window shows the stage, time left, takes done and the latest take, with **Stop** and **Hide** (the status bar keeps
-   the progress; click it to bring the window back). It ends with the result and **Show in Finder** / **Show Folder**.
-4. **Appearance**: Dark (default), Daylight or System, from View ▸ Appearance. **File ▸ Add Cards** (⌘O) picks a
+   window shows the stage, time left, takes done and the latest take, with **Stop** and **Hide** (the far right of the
+   status bar then keeps the percentage and time left; **Show Progress** brings the window back). It ends with the
+   result and **Show in Finder** / **Show Folder**.
+4. **Appearance**: Dark (default) or Daylight from the sun / moon button at the right of the top bar; System too
+   from View ▸ Appearance. **File ▸ Add Cards** (⌘O) picks a
    card by hand; **Find Cards** scans `/Volumes`.
 
 **Conform in the app:** pick a mode, then choose where the **Recorder files** come from: the selected recorder
@@ -232,7 +234,9 @@ ZaxConvert's arithmetic exactly, including the fused multiply-adds of its Apple-
   1 MB pieces. On an Apple-silicon Mac with two transmitter cards (89 segments, 43.8 GB of 48 kHz output) it took 80 s
   where ZaxConvert took 8–10 minutes; a recorder card day (87 takes, 1.9 GB) took 2 s against ZaxConvert's 17 s or
   less (both with the card data already cached; Card Pull's first read of that card took 19 s). Files are identical
-  to converting one take at a time. `cardpull convert --threads N` sets the number of takes at once.
+  to converting one take at a time. `cardpull convert --threads N` sets the number of takes at once. Conform measures
+  several recorder files at once too, with a faster latency measurement: five files went from 7.7 s to 2.4 s on a
+  2-core machine (more cores, more gain).
 * BWF originator / coding history say `Card Pull`.
 * Sample-rate conversion, max file size and timecode range work on Deva/Nova-style cards. ZaxConvert 6.73 shows these
   options but applies them only to TRX transmitter cards; for Deva-style media it ignores them (verified by running its
