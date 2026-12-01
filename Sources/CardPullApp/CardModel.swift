@@ -222,6 +222,8 @@ final class CardModel: ObservableObject {
     // The progress window shown while converting or conforming.
     /// Whether the window is open (Hide closes it; the Show Progress button opens it again).
     @Published var jobPanelShown = false
+    /// Hide was clicked (not Close): the job's messages show on the status bar instead.
+    @Published var jobHidden = false
     /// "Converting 89 takes", "Conforming with LAV02, PLANT01"
     @Published var jobTitle = ""
     /// Where the files go.
@@ -236,7 +238,7 @@ final class CardModel: ObservableObject {
     func openJobPanel(title: String, output: String) {
         jobTitle = title; jobOutput = output; jobStarted = Date()
         jobResult = nil; jobProblem = false; stopping = false
-        jobPanelShown = true
+        jobPanelShown = true; jobHidden = false
     }
 
     func finishJobPanel(_ result: String, problem: Bool) {

@@ -571,7 +571,8 @@ function renderStatus() {
   const dropBar = !!S.dropChecking && !!(S.drop && S.drop.files);
   const dropDone = !S.dropChecking && imp.length > 0 && !!(S.drop && S.drop.batch);
   // After a check, newer messages (not the check's own) still show, after its result.
-  $('slast').hidden = dropBar || !!S.lastLogFromJob || (dropDone && /^(Dropout check|Checking |Imported \d+ WAV)/.test(last));
+  // A job's messages show only once its progress window has been hidden (not closed).
+  $('slast').hidden = dropBar || (!!S.lastLogFromJob && !(S.jp && S.jp.hidden)) || (dropDone && /^(Dropout check|Checking |Imported \d+ WAV)/.test(last));
   if (dropBar) {
     const d = S.drop, f = Math.min(1, d.fraction || 0), el = (d.elapsedMs || 0) / 1000;
     const eta = f > 0.02 && f < 1 && el > 0.5 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
@@ -630,11 +631,11 @@ document.addEventListener('click', async (e) => {
     }
     case 'output': { const p = await pickPath({ title: 'Choose the output folder', mode: 'dir', start: S.set.output || S.defaultOutput, create: true }); if (p) { setS('output', p); renderFoot(); } break; }
     case 'tracks': trackDialog(); break;
-    case 'primary': if (S.job.running) { S.jp.shown = true; renderJobPanel(); } else await primary(); break;
+    case 'primary': if (S.job.running) { S.jp.shown = true; S.jp.hidden = false; renderJobPanel(); renderStatus(); } else await primary(); break;
     case 'rescan': await api('dropouts/rescan', {}); poll(); break;
     case 'stop': S.jp.stopping = true; renderJobPanel(); await api('stop', {}); break;
-    case 'jphide': S.jp.shown = false; renderJobPanel(); break;
-    case 'jpshow': S.jp.shown = true; renderJobPanel(); break;
+    case 'jphide': S.jp.shown = false; S.jp.hidden = S.jp.result === null; renderJobPanel(); renderStatus(); break;   /* Hide while running; Close after */
+    case 'jpshow': S.jp.shown = true; S.jp.hidden = false; renderJobPanel(); renderStatus(); break;
     case 'jpreveal': await api('reveal', { path: S.jp.output }); break;
     case 'update': checkUpdates(true); break;
     case 'log': $('logpop').hidden = !$('logpop').hidden; renderStatus(); $('logpop').scrollTop = 1e9; break;
@@ -687,7 +688,7 @@ function openRemoveMenu(btn) {
 function closeRemoveMenu() { $('rmenu').hidden = true; }
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeRemoveMenu();
-  if (S.jp.shown && !$('modal').innerHTML && (e.key === 'Escape' || (e.key === 'Enter' && S.jp.result !== null))) { S.jp.shown = false; renderJobPanel(); }
+  if (S.jp.shown && !$('modal').innerHTML && (e.key === 'Escape' || (e.key === 'Enter' && S.jp.result !== null))) { S.jp.shown = false; S.jp.hidden = S.jp.result === null; renderJobPanel(); renderStatus(); }
 });
 async function removeCard(c) {
   if (S.job.running) { log('Wait for the current job to finish before removing cards.'); return; }

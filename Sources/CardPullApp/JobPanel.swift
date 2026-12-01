@@ -94,11 +94,11 @@ struct JobPanelView: View {
                         NSWorkspace.shared.open(URL(fileURLWithPath: model.jobOutput, isDirectory: true))
                     }
                     .buttonStyle(ThemedButtonStyle())
-                    Button("Close") { model.jobPanelShown = false }
+                    Button("Close") { model.jobPanelShown = false; model.jobHidden = false }
                         .buttonStyle(ThemedButtonStyle(prominent: true))
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    Button("Hide") { model.jobPanelShown = false }
+                    Button("Hide") { model.jobPanelShown = false; model.jobHidden = true }
                         .buttonStyle(ThemedButtonStyle())
                         .keyboardShortcut(.cancelAction)
                         .help("Keep working; the Show Progress button opens this again.")

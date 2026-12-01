@@ -146,7 +146,7 @@ While a job runs, a progress window shows the stage and how far along it is, the
 *The progress window during a conversion.*
 
 - **Stop** cancels the job. Files already written stay.
-- **Hide** puts the window away so you can keep working. While the job runs, the **Convert** (or **Conform**) button reads **Show Progress**; click it to open the window again. The status dot at the bottom left stays orange until the job is done.
+- **Hide** puts the window away so you can keep working. While the job runs, the **Convert** (or **Conform**) button reads **Show Progress**; click it to open the window again. While the window is hidden, the status bar shows the job's latest message, and its result when it ends; the status dot stays orange until the job is done. (While the window is open, or once you've closed it, the status bar leaves the job's messages out.)
 - When the job ends, the window says **Finished** or **Stopped** with the result (files written and any failures). **Show in Finder** (**Show Folder** on Windows and Linux) opens the output folder, and **Close** puts the window away.
 
 ![The status bar during a conversion](images/13-status.png)
@@ -232,7 +232,7 @@ Every track is heard in both ears, and the mix level drops a little as more trac
 
 When you import WAV files, Card Pull checks every track of each one for RF dropouts: places where a wireless track's audio stops dead (usually digital silence) for 3 ms or more in the middle of sound. Clipping, the very start and end of the file, and tracks that are silent for much of the file don't count. Dropouts closer together than 50 ms count as one.
 
-It checks several files at once (one per processor core, up to six), in the background, so you can keep working. While a file is being checked, its Transmitter column says *checking…*, and the left of the status bar at the bottom shows how far the check has got (*Checking for Dropouts: 38%*) and roughly how long is left. When the check is over, the Log says how many files it checked and how long it took, and the left of the status bar shows a green **Dropout Check Finished** with the number of files checked. It stays there; newer messages appear after it (not those from Convert and Conform, which are in the progress window and the Log). The status bar is kept for the dropout check: Convert and Conform show their progress in the progress window. When it finds dropouts:
+It checks several files at once (one per processor core, up to six), in the background, so you can keep working. While a file is being checked, its Transmitter column says *checking…*, and the left of the status bar at the bottom shows how far the check has got (*Checking for Dropouts: 38%*) and roughly how long is left. When the check is over, the Log says how many files it checked and how long it took, and the left of the status bar shows a green **Dropout Check Finished** with the number of files checked. It stays there; newer messages appear after it (Convert and Conform's only when you've hidden the progress window). The status bar is kept for the dropout check: Convert and Conform show their progress in the progress window. When it finds dropouts:
 
 - a red ⚠ appears beside the file's **WAV** badge (hover for the tracks),
 - the Log lists each file with dropouts, and

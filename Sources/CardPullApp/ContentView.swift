@@ -803,7 +803,8 @@ struct ContentView: View {
             Circle().fill(model.isConverting || !model.dropChecking.isEmpty ? t.orange : t.ok).frame(width: 8, height: 8)
                 .padding(.trailing, -4)   // a little closer to the text it describes
             // The left of the bar belongs to the RF dropout check: its progress while it runs, then its
-            // result, which stays. Convert and Conform report in their progress window, not here.
+            // result, which stays. Convert and Conform report in their progress window, and here only
+            // once it has been hidden.
             let last = model.log.last.map { String($0.drop { $0 != " " }).trimmingCharacters(in: .whitespaces) } ?? "Ready"
             if !model.dropChecking.isEmpty {
                 Text("Checking for Dropouts: \(Int(model.dropFraction * 100))%").monospacedDigit().foregroundColor(t.text)
@@ -819,12 +820,13 @@ struct ContentView: View {
                 Button("Re-Scan") { model.rescanDropouts() }.buttonStyle(.plain).foregroundColor(t.text).fixedSize()
                     .help("Check all the imported audio for RF dropouts again")
                 // newer messages (not the check's own) still show, after its result
-                if !CardModel.isDropoutMessage(last) && !model.lastLogFromJob {
+                if !CardModel.isDropoutMessage(last) && (!model.lastLogFromJob || model.jobHidden) {
                     Text(last).lineLimit(1).truncationMode(.middle)
                 }
             } else {
                 dropsLink
-                if !model.lastLogFromJob { Text(last).lineLimit(1).truncationMode(.middle) }
+                // a job's messages only when its progress window was hidden
+                if !model.lastLogFromJob || model.jobHidden { Text(last).lineLimit(1).truncationMode(.middle) }
             }
             Spacer(minLength: 12)
             Button("Log") { showLog.toggle() }.buttonStyle(.plain).foregroundColor(t.sub)
@@ -863,7 +865,7 @@ struct InspectorView: View {
                 Rectangle().fill(t.line).frame(height: 1)
                 saveTo(suffix: model.conformMode == .merge ? "Merged_<date>" : "<folder>_Conformed")
                 Button(model.isConverting ? "Show Progress" : conformButtonTitle) {
-                    if model.isConverting { model.jobPanelShown = true }      // the progress window can be hidden
+                    if model.isConverting { model.jobPanelShown = true; model.jobHidden = false }      // the progress window can be hidden
                     else if model.outputFolder == nil { model.chooseOutput() } else { model.conform(dayCode: selectedDayCode) }
                 }
                     .buttonStyle(ThemedButtonStyle(prominent: true, height: 40, fullWidth: true))
@@ -875,7 +877,7 @@ struct InspectorView: View {
                 Rectangle().fill(t.line).frame(height: 1)
                 saveTo(suffix: nil)
                 Button(model.isConverting ? "Show Progress" : convertButtonTitle) {
-                    if model.isConverting { model.jobPanelShown = true } else { model.convertSelected() }
+                    if model.isConverting { model.jobPanelShown = true; model.jobHidden = false } else { model.convertSelected() }
                 }
                     .buttonStyle(ThemedButtonStyle(prominent: true, height: 40, fullWidth: true))
                     .keyboardShortcut(.return, modifiers: .command)
