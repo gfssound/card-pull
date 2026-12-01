@@ -791,7 +791,7 @@ struct ContentView: View {
 
     private func statusBar(_ t: Theme) -> some View {
         HStack(spacing: 12) {
-            Circle().fill(model.isConverting ? t.orange : t.ok).frame(width: 8, height: 8)
+            Circle().fill(model.isConverting || !model.dropChecking.isEmpty ? t.orange : t.ok).frame(width: 8, height: 8)
             Text(model.log.last.map { String($0.drop { $0 != " " }).trimmingCharacters(in: .whitespaces) } ?? "Ready")
                 .lineLimit(1).truncationMode(.middle)
             Spacer()
@@ -811,6 +811,20 @@ struct ContentView: View {
                     Text(model.progressText).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
                 }
                 Button("Stop") { model.stop() }.buttonStyle(.plain).foregroundColor(t.accent)
+            } else if !model.dropChecking.isEmpty {
+                // RF dropout check: how far, how long, how many files
+                HStack(spacing: 12) {
+                    ProgressView(value: model.dropFraction).frame(width: 160)
+                    Text("Checking for dropouts: \(Int(model.dropFraction * 100))%").monospacedDigit().foregroundColor(t.text).lineLimit(1)
+                        .frame(width: 200, alignment: .leading)
+                    Text(model.dropTimeLeft).monospacedDigit().frame(width: 96, alignment: .leading).lineLimit(1)
+                    Text("\(model.dropFilesDone) of \(model.dropFilesTotal) file\(model.dropFilesTotal == 1 ? "" : "s")").monospacedDigit().lineLimit(1)
+                }
+                .help("Checking the imported files for RF dropouts")
+            } else if let fin = model.dropFinished {
+                Text("✓ Dropout check finished · \(fin.files) file\(fin.files == 1 ? "" : "s")")
+                    .fontWeight(.semibold).foregroundColor(t.ok).lineLimit(1)
+                    .help("The RF dropout check has finished")
             }
             if !model.dropRows.isEmpty {
                 let n = model.dropRows.count

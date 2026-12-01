@@ -47,10 +47,14 @@ typedef struct {
     char path[1024]; cp_wav_info w; uint64_t bytes;
     int drop_state;                 /* RF dropout check: 0 queued, 1 checking, 2 done, -1 couldn't */
     cp_dropout_report drop;
+    int drop_batch;                 /* which check it belongs to (files queued together) */
+    double drop_frac;               /* how far through this file the check is */
 } imported_t;
 static imported_t *g_imp;
 static int      g_nimp, g_capimp;
 static int      g_drop_running;     /* dropout-check threads working through the queue */
+static int      g_drop_batch;       /* the current (or last) dropout check */
+static long long g_drop_started;    /* when it began, ms */
 
 /* playback: a card take converted to a temporary WAV, and the file being played */
 static struct { char id[48]; char path[1100]; int state; char err[256]; } g_prep;   /* state 1 working, 2 ready, -1 failed */
@@ -318,6 +322,16 @@ static void takes_json(buf *b) {
 
 /* ======================================================= RF dropout check */
 
+typedef struct { char path[1024]; } drop_ctx;
+
+static int drop_progress(void *ctx, uint64_t done, uint64_t total, const char *what) {
+    drop_ctx *d = ctx; (void)what;
+    mutex_lock(g_lock);
+    for (int i = 0; i < g_nimp; i++) if (!strcmp(g_imp[i].path, d->path)) { g_imp[i].drop_frac = total ? (double)done / (double)total : 1; break; }
+    mutex_unlock(g_lock);
+    return 0;
+}
+
 static void *drop_worker(void *arg) {
     (void)arg;
     for (;;) {
@@ -331,20 +345,41 @@ static void *drop_worker(void *arg) {
         if (!found) return NULL;
         cp_dropout_report *rep = calloc(1, sizeof *rep);
         char err[256] = "";
-        int rc = rep ? cp_dropouts_scan(path, 0, rep, NULL, NULL, err, sizeof err) : -1;
+        drop_ctx dc; snprintf(dc.path, sizeof dc.path, "%s", path);
+        int rc = rep ? cp_dropouts_scan(path, 0, rep, drop_progress, &dc, err, sizeof err) : -1;
         int tracks = 0, total = 0;
+        int last = 0, nfiles = 0, nwith = 0;
         mutex_lock(g_lock);
         for (int i = 0; i < g_nimp; i++) if (!strcmp(g_imp[i].path, path)) {    /* it may have been removed meanwhile */
             if (rc == 0) { g_imp[i].drop = *rep; g_imp[i].drop_state = 2; }
             else g_imp[i].drop_state = -1;
+            g_imp[i].drop_frac = 1;
             break;
         }
+        /* The last file of this check: say it's finished. */
+        int pending = 0;
+        for (int i = 0; i < g_nimp; i++) if (g_imp[i].drop_batch == g_drop_batch) {
+            if (g_imp[i].drop_state == 0 || g_imp[i].drop_state == 1) pending++;
+            else {
+                nfiles++;
+                int any = 0; for (int c = 0; c < g_imp[i].drop.channels; c++) any |= g_imp[i].drop.track[c].count > 0;
+                nwith += g_imp[i].drop_state == 2 && any;
+            }
+        }
+        last = pending == 0;
+        long long took = now_ms() - g_drop_started;
         g_cards_version++;
         mutex_unlock(g_lock);
         if (rc == 0) for (int c = 0; c < rep->channels; c++) if (rep->track[c].count) { tracks++; total += rep->track[c].count; }
         const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
         if (rc) app_log("Dropout check: couldn't read %s (%s)", name, err);
         else if (tracks) app_log("Dropout check: %s has %d dropout%s on %d track%s", name, total, total == 1 ? "" : "s", tracks, tracks == 1 ? "" : "s");
+        if (last) {
+            char t[64]; double sec = took / 1000.0;
+            if (sec < 60) snprintf(t, sizeof t, "%.1f s", sec); else snprintf(t, sizeof t, "%d min %d s", (int)(sec / 60), (int)sec % 60);
+            if (nwith) app_log("Dropout check finished: %d file%s in %s, dropouts in %d.", nfiles, nfiles == 1 ? "" : "s", t, nwith);
+            else app_log("Dropout check finished: %d file%s in %s, no dropouts.", nfiles, nfiles == 1 ? "" : "s", t);
+        }
         free(rep);
     }
 }
@@ -352,6 +387,16 @@ static void *drop_worker(void *arg) {
 /* Several files at once: up to one thread per CPU core (at most 6), each taking the next
    unchecked file. */
 static void drop_check_start(void) {
+    /* Files queued while a check is under way join it; otherwise this starts a new one. */
+    mutex_lock(g_lock);
+    int active = 0;
+    for (int i = 0; i < g_nimp; i++)
+        if (g_imp[i].drop_batch == g_drop_batch && g_drop_batch && (g_imp[i].drop_state == 0 || g_imp[i].drop_state == 1)) active = 1;
+    int fresh = 0;
+    for (int i = 0; i < g_nimp; i++) if (g_imp[i].drop_state == 0 && (!g_imp[i].drop_batch || g_imp[i].drop_batch != g_drop_batch)) fresh = 1;
+    if (fresh && !active) { g_drop_batch++; g_drop_started = now_ms(); }
+    for (int i = 0; i < g_nimp; i++) if (g_imp[i].drop_state == 0) { g_imp[i].drop_batch = g_drop_batch; g_imp[i].drop_frac = 0; }
+    mutex_unlock(g_lock);
     int want = cpu_count(); if (want > 6) want = 6;
     for (;;) {
         mutex_lock(g_lock);
@@ -839,6 +884,20 @@ static void api_status(request *r, response *s) {
     js_close(&b, '}');
     js_kint(&b, "cardsVersion", g_cards_version);
     { int q = 0; for (int i = 0; i < g_nimp; i++) if (g_imp[i].drop_state == 0 || g_imp[i].drop_state == 1) q++; js_kint(&b, "dropChecking", q); }
+    {   /* the current dropout check: files, how far, how long */
+        double tot = 0, done = 0; int files = 0, fdone = 0;
+        for (int i = 0; i < g_nimp; i++) if (g_imp[i].drop_batch == g_drop_batch && g_drop_batch) {
+            double w = g_imp[i].bytes ? (double)g_imp[i].bytes : 1;
+            int fin = g_imp[i].drop_state == 2 || g_imp[i].drop_state == -1;
+            tot += w; done += w * (fin ? 1 : g_imp[i].drop_state == 1 ? g_imp[i].drop_frac : 0);
+            files++; fdone += fin;
+        }
+        js_key(&b, "drop"); js_open(&b, '{');
+        js_kint(&b, "batch", g_drop_batch); js_kint(&b, "files", files); js_kint(&b, "filesDone", fdone);
+        js_knum(&b, "fraction", tot > 0 ? done / tot : 0);
+        js_kint(&b, "elapsedMs", g_drop_batch ? now_ms() - g_drop_started : 0);
+        js_close(&b, '}');
+    }
     long first = g_log_seq - LOG_MAX + 1; if (first < 1) first = 1;
     if (since + 1 > first) first = since + 1;
     js_kint(&b, "logSeq", g_log_seq);

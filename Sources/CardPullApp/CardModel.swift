@@ -399,6 +399,15 @@ final class CardModel: ObservableObject {
     /// Dropouts found per imported file (by path), once it has been checked.
     @Published private(set) var drops: [String: [DropTrack]] = [:]
     @Published private(set) var dropChecking = Set<String>()
+    // Progress of the current dropout check (files queued while one runs join it).
+    @Published private(set) var dropFraction: Double = 0
+    @Published private(set) var dropFilesTotal = 0
+    @Published private(set) var dropFilesDone = 0
+    @Published private(set) var dropStarted = Date()
+    /// Set when a check finishes; the status bar says so for a while.
+    @Published private(set) var dropFinished: DropFinished? = nil
+    private var dropWeight: [String: Double] = [:]     // file size, so big files count for more
+    private var dropPartial: [String: Double] = [:]    // how far through each file
 
     /// Imported files with dropouts, in list order.
     var dropRows: [TakeRow] { takes.filter { $0.isImported && !(drops[$0.filePath] ?? []).isEmpty } }
@@ -407,6 +416,17 @@ final class CardModel: ObservableObject {
     func checkDropouts(_ paths: [String]) {
         let todo = paths.filter { drops[$0] == nil && !dropChecking.contains($0) }
         guard !todo.isEmpty else { return }
+        if dropChecking.isEmpty {                       // a new check
+            dropWeight = [:]; dropPartial = [:]; dropFilesTotal = 0; dropFilesDone = 0; dropFraction = 0
+            dropStarted = Date()
+        }
+        dropFinished = nil
+        for p in todo {
+            let size = (try? FileManager.default.attributesOfItem(atPath: p)[.size] as? NSNumber)?.doubleValue ?? 1
+            dropWeight[p] = max(size, 1); dropPartial[p] = 0
+        }
+        dropFilesTotal += todo.count
+        updateDropFraction()
         dropChecking.formUnion(todo)
         append("Checking the imported files for RF dropouts…")
         // Several files at once (one per CPU core, up to 6); results arrive as each one finishes.
@@ -416,12 +436,14 @@ final class CardModel: ObservableObject {
                 var next = 0
                 while next < workers {
                     let p = todo[next]; next += 1
-                    group.addTask(priority: .userInitiated) { (p, CardModel.scanDropouts(p)) }
+                    let box = self?.dropProgressBox(p)
+                    group.addTask(priority: .userInitiated) { (p, CardModel.scanDropouts(p, progress: box)) }
                 }
                 while let (path, found) = await group.next() {
                     if next < todo.count {
                         let p = todo[next]; next += 1
-                        group.addTask(priority: .userInitiated) { (p, CardModel.scanDropouts(p)) }
+                        let box = self?.dropProgressBox(p)
+                        group.addTask(priority: .userInitiated) { (p, CardModel.scanDropouts(p, progress: box)) }
                     }
                     await self?.dropScanned(path, found)
                 }
@@ -429,9 +451,49 @@ final class CardModel: ObservableObject {
         }
     }
 
+    /// Progress through one file, reported to the status bar.
+    nonisolated private func dropProgressBox(_ path: String) -> ProgressBox {
+        ProgressBox(flag: CancelFlag()) { [weak self] done, all in
+            let f = all > 0 ? Double(done) / Double(all) : 1
+            Task { @MainActor in
+                guard let self, (self.dropPartial[path] ?? 1) < 1 else { return }   // not after it has finished
+                self.dropPartial[path] = f; self.updateDropFraction()
+            }
+        }
+    }
+
+    private func updateDropFraction() {
+        var tot = 0.0, done = 0.0
+        for (p, w) in dropWeight { tot += w; done += w * (dropPartial[p] ?? 0) }
+        dropFraction = tot > 0 ? min(1, done / tot) : 0
+    }
+
+    /// "12 s left" for the dropout check.
+    var dropTimeLeft: String {
+        let el = Date().timeIntervalSince(dropStarted), f = dropFraction
+        guard f > 0.02, f < 1, el > 0.5 else { return "estimating…" }
+        return Self.durationText(el * (1 - f) / f) + " left"
+    }
+
     /// One file's dropout check finished.
     @MainActor private func dropScanned(_ path: String, _ found: [DropTrack]?) {
         dropChecking.remove(path)
+        dropPartial[path] = 1; dropFilesDone += 1
+        updateDropFraction()
+        defer {
+            if dropChecking.isEmpty {
+                let files = dropFilesTotal
+                let withDrops = dropWeight.keys.filter { !(drops[$0] ?? []).isEmpty }.count
+                let took = Self.durationText(Date().timeIntervalSince(dropStarted))
+                append("Dropout check finished: \(files) file\(files == 1 ? "" : "s") in \(took), " + (withDrops > 0 ? "dropouts in \(withDrops)." : "no dropouts."))
+                let mark = DropFinished(files: files, at: Date())
+                dropFinished = mark
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 30_000_000_000)
+                    if self?.dropFinished?.at == mark.at { self?.dropFinished = nil }
+                }
+            }
+        }
         let name = URL(fileURLWithPath: path).lastPathComponent
         if let tracks = found {
             drops[path] = tracks
@@ -442,10 +504,16 @@ final class CardModel: ObservableObject {
         }
     }
 
-    nonisolated static func scanDropouts(_ path: String) -> [DropTrack]? {
+    nonisolated static func scanDropouts(_ path: String, progress: ProgressBox? = nil) -> [DropTrack]? {
         var rep = cp_dropout_report()
         var err = [CChar](repeating: 0, count: 256)
-        guard cp_dropouts_scan(path, 0, &rep, nil, nil, &err, 256) == 0 else { return nil }
+        let rc: Int32 = withExtendedLifetime(progress) {
+            if let box = progress {
+                return cp_dropouts_scan(path, 0, &rep, progressTrampoline, Unmanaged.passUnretained(box).toOpaque(), &err, 256)
+            }
+            return cp_dropouts_scan(path, 0, &rep, nil, nil, &err, 256)
+        }
+        guard rc == 0 else { return nil }
         let rate = Double(max(rep.rate, 1))
         let nch = Int(rep.channels)
         var out: [DropTrack] = []
@@ -1134,6 +1202,8 @@ let batchItemDoneTrampoline: cp_item_done_fn = { ctx, i, rc, err in
     guard let ctx else { return }
     Unmanaged<BatchBox>.fromOpaque(ctx).takeUnretainedValue().done(Int(i), rc, err.map { String(cString: $0) } ?? "")
 }
+
+struct DropFinished: Equatable { let files: Int; let at: Date }
 
 final class ProgressBox {
     let flag: CancelFlag

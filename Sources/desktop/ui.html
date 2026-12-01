@@ -560,13 +560,20 @@ setInterval(() => { if (S.jp.shown && !S.jp.result) renderJobPanel(); }, 1000); 
 function renderStatus() {
   renderRemove(); renderDrops();
   const j = S.job;
-  $('sdot').classList.toggle('busy', !!j.running);
+  $('sdot').classList.toggle('busy', !!j.running || !!S.dropChecking);
   const last = S.log.length ? S.log[S.log.length - 1].replace(/^\S+\s+/, '') : 'Ready';
   $('slast').textContent = last;
   if (j.running) {
     const f = j.phaseFraction || 0, el = (j.phaseElapsedMs || 0) / 1000;
     const eta = f > 0.01 && f < 1 && el > 3 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
     $('sprog').innerHTML = `<span style="display:inline-flex;gap:12px;align-items:center"><button class="link" data-act="jpshow" title="Show the progress window" style="display:inline-flex;gap:12px;align-items:center;color:inherit"><progress max="1" value="${j.progress || 0}"></progress><span style="color:var(--text);min-width:128px;text-align:left">${esc(j.phase ? j.phase + ': ' : '')}${Math.floor(f * 100)}%</span></button><span style="min-width:104px">${esc(eta)}</span>${j.label ? `<span>${esc(j.label)}</span>` : ''}<button class="link" data-act="stop">Stop</button></span>`;
+  } else if (S.dropChecking && S.drop && S.drop.files) {
+    const d = S.drop, f = Math.min(1, d.fraction || 0), el = (d.elapsedMs || 0) / 1000;
+    const eta = f > 0.02 && f < 1 && el > 0.5 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
+    $('sprog').innerHTML = `<span style="display:inline-flex;gap:12px;align-items:center" title="Checking the imported files for RF dropouts"><progress max="1" value="${f}"></progress><span style="color:var(--text);min-width:200px">Checking for dropouts: ${Math.floor(f * 100)}%</span><span style="min-width:90px">${esc(eta)}</span><span>${d.filesDone} of ${d.files} file${d.files === 1 ? '' : 's'}</span></span>`;
+  } else if (S.dropFinished && Date.now() - S.dropFinished.at < 30000) {
+    const n = S.dropFinished.files;
+    $('sprog').innerHTML = `<span style="color:var(--ok);font-weight:600" title="The RF dropout check has finished">✓ Dropout check finished · ${n} file${n === 1 ? '' : 's'}</span>`;
   } else $('sprog').innerHTML = '';
   renderJobPanel();
   if (!$('logpop').hidden) { const lp = $('logpop'); const atEnd = lp.scrollTop + lp.clientHeight >= lp.scrollHeight - 4; lp.textContent = S.log.join('\n'); if (atEnd) lp.scrollTop = lp.scrollHeight; }
@@ -737,6 +744,12 @@ async function poll() {
     const st = await apiGet('status', { since: S.logSeq, reports: S.reportsSeen });
     const wasRunning = S.job.running;
     S.job = st.job;
+    /* RF dropout check: progress while it runs, then "finished" for a while */
+    S.dropChecking = st.dropChecking || 0; S.drop = st.drop || null;
+    const batch = S.drop ? S.drop.batch : 0;
+    if (S.dropAnnounced === undefined) S.dropAnnounced = S.dropChecking ? batch - 1 : batch;   /* checks done before this window opened */
+    if (S.dropChecking) S.dropFinished = null;
+    else if (batch > S.dropAnnounced) { S.dropAnnounced = batch; S.dropFinished = { at: Date.now(), files: S.drop.files }; }
     if (st.log.length) {
       for (const line of st.log) {
         S.log.push(line);
@@ -757,7 +770,7 @@ async function poll() {
     }
     renderStatus();
   } catch (e) { /* the app has quit */ }
-  setTimeout(poll, S.job.running ? 400 : 900);
+  setTimeout(poll, S.job.running || S.dropChecking ? 400 : 900);
 }
 function measuredRow(line) {
   const a = line.indexOf(' ← '); if (a < 0) return null;
