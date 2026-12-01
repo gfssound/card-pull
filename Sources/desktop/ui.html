@@ -215,10 +215,10 @@ input[type=range] { accent-color: var(--accent); }
   </div>
   <div class="status">
     <span class="dot" id="sdot"></span>
-    <span class="last" id="slast">Ready</span>
     <span id="sprog"></span>
-    <button class="link" style="color:var(--red,#e5534b)" data-act="drops" id="dropsBtn" hidden></button>
-    <button class="link" style="color:var(--sub)" data-act="log">Log</button>
+    <button class="link" style="color:var(--red,#e5534b);white-space:nowrap" data-act="drops" id="dropsBtn" hidden></button>
+    <span class="last" id="slast">Ready</span>
+    <button class="link" style="color:var(--sub);margin-left:auto" data-act="log">Log</button>
     <button class="link" style="color:var(--sub)" data-act="look" id="look"></button>
     <button class="link" style="color:var(--sub)" data-act="update" id="upd">Check for Updates</button>
     <span>Cards are opened read-only</span>
@@ -563,10 +563,11 @@ function renderStatus() {
   $('sdot').classList.toggle('busy', !!j.running || !!S.dropChecking);
   const last = S.log.length ? S.log[S.log.length - 1].replace(/^\S+\s+/, '') : 'Ready';
   $('slast').textContent = last;
-  // During a dropout check the progress takes the place of the status text, at the left.
+  // During a dropout check, and for a while after it, the check's progress and result take the
+  // place of the status text at the left, where the eye already is.
   const dropBar = !j.running && !!S.dropChecking && !!(S.drop && S.drop.files);
-  $('slast').hidden = dropBar;
-  $('sprog').style.flex = dropBar ? '1' : '';
+  const dropDone = !j.running && !S.dropChecking && !!S.dropFinished && Date.now() - S.dropFinished.at < 30000;
+  $('slast').hidden = dropBar || dropDone;
   if (j.running) {
     const f = j.phaseFraction || 0, el = (j.phaseElapsedMs || 0) / 1000;
     const eta = f > 0.01 && f < 1 && el > 3 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
@@ -574,11 +575,12 @@ function renderStatus() {
   } else if (S.dropChecking && S.drop && S.drop.files) {
     const d = S.drop, f = Math.min(1, d.fraction || 0), el = (d.elapsedMs || 0) / 1000;
     const eta = f > 0.02 && f < 1 && el > 0.5 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
-    $('sprog').innerHTML = `<span style="display:inline-flex;gap:12px;align-items:center" title="Checking the imported files for RF dropouts"><span style="color:var(--text);min-width:170px">Checking for dropouts: ${Math.floor(f * 100)}%</span><span style="min-width:90px">${esc(eta)}</span><span>${d.filesDone} of ${d.files} file${d.files === 1 ? '' : 's'}</span></span>`;
-  } else if (S.dropFinished && Date.now() - S.dropFinished.at < 30000) {
+    $('sprog').innerHTML = `<span style="display:inline-flex;gap:12px;align-items:center" title="Checking the imported files for RF dropouts"><span style="color:var(--text)">Checking for dropouts: ${Math.floor(f * 100)}%</span><span>${esc(eta)}</span></span>`;
+  } else if (dropDone) {
     const n = S.dropFinished.files;
     $('sprog').innerHTML = `<span style="color:var(--ok);font-weight:600" title="The RF dropout check has finished">✓ Dropout check finished · ${n} file${n === 1 ? '' : 's'}</span>`;
   } else $('sprog').innerHTML = '';
+  $('sprog').hidden = !$('sprog').innerHTML;
   renderJobPanel();
   if (!$('logpop').hidden) { const lp = $('logpop'); const atEnd = lp.scrollTop + lp.clientHeight >= lp.scrollHeight - 4; lp.textContent = S.log.join('\n'); if (atEnd) lp.scrollTop = lp.scrollHeight; }
 }

@@ -789,18 +789,34 @@ struct ContentView: View {
 
     // MARK: status
 
+    /// "⚠ Dropouts in N files", which opens the dropout report.
+    @ViewBuilder private var dropsLink: some View {
+        if !model.dropRows.isEmpty {
+            let n = model.dropRows.count
+            Button("⚠ Dropouts in \(n) file\(n == 1 ? "" : "s")") { showDrops = true }
+                .buttonStyle(.plain).foregroundColor(.red).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
+        }
+    }
+
     private func statusBar(_ t: Theme) -> some View {
         HStack(spacing: 12) {
             Circle().fill(model.isConverting || !model.dropChecking.isEmpty ? t.orange : t.ok).frame(width: 8, height: 8)
+            // The dropout check's progress, and then its result, take the place of the status text,
+            // at the left where the eye already is.
             if !model.isConverting && !model.dropChecking.isEmpty {
-                // RF dropout check: the progress takes the place of the status text
                 Text("Checking for dropouts: \(Int(model.dropFraction * 100))%").monospacedDigit().foregroundColor(t.text)
-                    .lineLimit(1).fixedSize().frame(minWidth: 176, alignment: .leading)
-                Text(model.dropTimeLeft).monospacedDigit().lineLimit(1).fixedSize().frame(minWidth: 80, alignment: .leading)
-                Text("\(model.dropFilesDone) of \(model.dropFilesTotal) file\(model.dropFilesTotal == 1 ? "" : "s")")
-                    .monospacedDigit().lineLimit(1).fixedSize()
+                    .lineLimit(1).fixedSize()
+                Text(model.dropTimeLeft).monospacedDigit().lineLimit(1).fixedSize()
+                dropsLink
+                Spacer(minLength: 12)
+            } else if !model.isConverting, let fin = model.dropFinished {
+                Text("✓ Dropout check finished · \(fin.files) file\(fin.files == 1 ? "" : "s")")
+                    .fontWeight(.semibold).foregroundColor(t.ok).lineLimit(1).fixedSize()
+                    .help("The RF dropout check has finished")
+                dropsLink
                 Spacer(minLength: 12)
             } else {
+                dropsLink
                 Text(model.log.last.map { String($0.drop { $0 != " " }).trimmingCharacters(in: .whitespaces) } ?? "Ready")
                     .lineLimit(1).truncationMode(.middle)
                 Spacer()
@@ -821,14 +837,6 @@ struct ContentView: View {
                     Text(model.progressText).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
                 }
                 Button("Stop") { model.stop() }.buttonStyle(.plain).foregroundColor(t.accent)
-            } else if model.dropChecking.isEmpty, let fin = model.dropFinished {
-                Text("✓ Dropout check finished · \(fin.files) file\(fin.files == 1 ? "" : "s")")
-                    .fontWeight(.semibold).foregroundColor(t.ok).lineLimit(1)
-                    .help("The RF dropout check has finished")
-            }
-            if !model.dropRows.isEmpty {
-                let n = model.dropRows.count
-                Button("⚠ Dropouts in \(n) file\(n == 1 ? "" : "s")") { showDrops = true }.buttonStyle(.plain).foregroundColor(.red)
             }
             Button("Log") { showLog.toggle() }.buttonStyle(.plain).foregroundColor(t.sub)
                 .popover(isPresented: $showLog, arrowEdge: .top) {
