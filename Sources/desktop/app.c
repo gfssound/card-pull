@@ -49,11 +49,14 @@ typedef struct {
     cp_dropout_report drop;
     int drop_batch;                 /* which check it belongs to (files queued together) */
     double drop_frac;               /* how far through this file the check is */
+    int drop_serial;                /* which scan is checking it (a removed file's scan stops) */
 } imported_t;
 static imported_t *g_imp;
 static int      g_nimp, g_capimp;
 static int      g_drop_running;     /* dropout-check threads working through the queue */
 static int      g_drop_batch;       /* the current (or last) dropout check */
+static int      g_drop_serial;      /* numbers each file's scan */
+static int      g_drop_told;        /* the last check whose end was logged */
 static long long g_drop_started;    /* when it began, ms */
 
 /* playback: a card take converted to a temporary WAV, and the file being played */
@@ -322,38 +325,43 @@ static void takes_json(buf *b) {
 
 /* ======================================================= RF dropout check */
 
-typedef struct { char path[1024]; } drop_ctx;
+typedef struct { char path[1024]; int serial; } drop_ctx;
 
+/* Also stops the scan when its file has been removed from the list. */
 static int drop_progress(void *ctx, uint64_t done, uint64_t total, const char *what) {
     drop_ctx *d = ctx; (void)what;
+    int found = 0;
     mutex_lock(g_lock);
-    for (int i = 0; i < g_nimp; i++) if (!strcmp(g_imp[i].path, d->path)) { g_imp[i].drop_frac = total ? (double)done / (double)total : 1; break; }
+    for (int i = 0; i < g_nimp; i++) if (g_imp[i].drop_serial == d->serial && g_imp[i].drop_state == 1) {
+        g_imp[i].drop_frac = total ? (double)done / (double)total : 1; found = 1; break;
+    }
     mutex_unlock(g_lock);
-    return 0;
+    return !found;
 }
 
 static void *drop_worker(void *arg) {
     (void)arg;
     for (;;) {
-        char path[1024] = ""; int found = 0;
+        char path[1024] = ""; int found = 0, serial = 0;
         mutex_lock(g_lock);
         for (int i = 0; i < g_nimp; i++) if (g_imp[i].drop_state == 0) {
-            g_imp[i].drop_state = 1; snprintf(path, sizeof path, "%s", g_imp[i].path); found = 1; break;
+            g_imp[i].drop_state = 1; g_imp[i].drop_serial = serial = ++g_drop_serial;
+            snprintf(path, sizeof path, "%s", g_imp[i].path); found = 1; break;
         }
         if (!found) g_drop_running--;
         mutex_unlock(g_lock);
         if (!found) return NULL;
         cp_dropout_report *rep = calloc(1, sizeof *rep);
         char err[256] = "";
-        drop_ctx dc; snprintf(dc.path, sizeof dc.path, "%s", path);
+        drop_ctx dc; snprintf(dc.path, sizeof dc.path, "%s", path); dc.serial = serial;
         int rc = rep ? cp_dropouts_scan(path, 0, rep, drop_progress, &dc, err, sizeof err) : -1;
         int tracks = 0, total = 0;
-        int last = 0, nfiles = 0, nwith = 0;
+        int last = 0, nfiles = 0, nwith = 0, removed = 1;
         mutex_lock(g_lock);
-        for (int i = 0; i < g_nimp; i++) if (!strcmp(g_imp[i].path, path)) {    /* it may have been removed meanwhile */
+        for (int i = 0; i < g_nimp; i++) if (g_imp[i].drop_serial == serial && g_imp[i].drop_state == 1) {   /* unless it was removed meanwhile */
             if (rc == 0) { g_imp[i].drop = *rep; g_imp[i].drop_state = 2; }
             else g_imp[i].drop_state = -1;
-            g_imp[i].drop_frac = 1;
+            g_imp[i].drop_frac = 1; removed = 0;
             break;
         }
         /* The last file of this check: say it's finished. */
@@ -366,15 +374,18 @@ static void *drop_worker(void *arg) {
                 nwith += g_imp[i].drop_state == 2 && any;
             }
         }
-        last = pending == 0;
+        last = pending == 0 && g_drop_told != g_drop_batch;    /* once, even if several scans stop together */
+        if (last) g_drop_told = g_drop_batch;
         long long took = now_ms() - g_drop_started;
         g_cards_version++;
         mutex_unlock(g_lock);
         if (rc == 0) for (int c = 0; c < rep->channels; c++) if (rep->track[c].count) { tracks++; total += rep->track[c].count; }
         const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
+        if (removed) rc = 0, tracks = 0;          /* removed from the list: its scan just stops */
         if (rc) app_log("Dropout check: couldn't read %s (%s)", name, err);
         else if (tracks) app_log("Dropout check: %s has %d dropout%s on %d track%s", name, total, total == 1 ? "" : "s", tracks, tracks == 1 ? "" : "s");
-        if (last) {
+        if (last && nfiles == 0) app_log("Dropout check stopped: its files were removed.");
+        else if (last) {
             char t[64]; double sec = took / 1000.0;
             if (sec < 60) snprintf(t, sizeof t, "%.1f s", sec); else snprintf(t, sizeof t, "%d min %d s", (int)(sec / 60), (int)sec % 60);
             if (nwith) app_log("Dropout check finished: %d file%s in %s, dropouts in %d.", nfiles, nfiles == 1 ? "" : "s", t, nwith);

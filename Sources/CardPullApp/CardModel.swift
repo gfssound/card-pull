@@ -411,6 +411,7 @@ final class CardModel: ObservableObject {
     @Published private(set) var dropFinished: DropFinished? = nil
     private var dropWeight: [String: Double] = [:]     // file size, so big files count for more
     private var dropPartial: [String: Double] = [:]    // how far through each file
+    private var dropFlags: [String: CancelFlag] = [:]  // stops a file's scan when it's removed
 
     /// Imported files with dropouts, in list order.
     var dropRows: [TakeRow] { takes.filter { $0.isImported && !(drops[$0.filePath] ?? []).isEmpty } }
@@ -466,32 +467,61 @@ final class CardModel: ObservableObject {
         dropFilesTotal += todo.count
         updateDropFraction()
         dropChecking.formUnion(todo)
+        // one stop flag per file: removing the file from the list stops its scan
+        let flags = todo.map { p -> CancelFlag in let f = CancelFlag(); dropFlags[p] = f; return f }
         if announce { append("Checking the imported files for RF dropouts…") }
         // Several files at once (one per CPU core, up to 6); results arrive as each one finishes.
         let workers = max(1, min(6, ProcessInfo.processInfo.activeProcessorCount, todo.count))
         Task.detached(priority: .userInitiated) { [weak self] in
-            await withTaskGroup(of: (String, [DropTrack]?).self) { group in
+            await withTaskGroup(of: (String, CancelFlag, [DropTrack]?).self) { group in
                 var next = 0
-                while next < workers {
-                    let p = todo[next]; next += 1
-                    let box = self?.dropProgressBox(p)
-                    group.addTask(priority: .userInitiated) { (p, CardModel.scanDropouts(p, progress: box)) }
-                }
-                while let (path, found) = await group.next() {
-                    if next < todo.count {
-                        let p = todo[next]; next += 1
-                        let box = self?.dropProgressBox(p)
-                        group.addTask(priority: .userInitiated) { (p, CardModel.scanDropouts(p, progress: box)) }
+                while next < todo.count {           // up to `workers` at once
+                    if next >= workers, let (path, flag, found) = await group.next() {
+                        await self?.dropScanned(path, flag, found)
                     }
-                    await self?.dropScanned(path, found)
+                    let p = todo[next], flag = flags[next]; next += 1
+                    let box = self?.dropProgressBox(p, flag: flag)
+                    group.addTask(priority: .userInitiated) {
+                        (p, flag, flag.cancelled ? nil : CardModel.scanDropouts(p, progress: box))
+                    }
+                }
+                while let (path, flag, found) = await group.next() {
+                    await self?.dropScanned(path, flag, found)
                 }
             }
         }
     }
 
+    /// Stops the dropout check of files no longer in the list.
+    private func stopRemovedDropChecks() {
+        let live = Set(importedRows.map { $0.filePath })
+        let gone = dropChecking.filter { !live.contains($0) }
+        guard !gone.isEmpty else { return }
+        for p in gone {
+            dropFlags[p]?.cancelled = true; dropFlags[p] = nil
+            dropChecking.remove(p); dropWeight[p] = nil; dropPartial[p] = nil
+        }
+        dropFilesTotal = max(0, dropFilesTotal - gone.count)
+        updateDropFraction()
+        if dropChecking.isEmpty { finishDropCheck() }
+    }
+
+    /// The check is over: say so in the Log, and on the status bar.
+    private func finishDropCheck() {
+        let files = dropFilesDone
+        if files == 0 {
+            append("Dropout check stopped: its files were removed.")
+        } else {
+            let withDrops = dropWeight.keys.filter { !(drops[$0] ?? []).isEmpty }.count
+            let took = Self.durationText(Date().timeIntervalSince(dropStarted))
+            append("Dropout check finished: \(files) file\(files == 1 ? "" : "s") in \(took), " + (withDrops > 0 ? "dropouts in \(withDrops)." : "no dropouts."))
+        }
+        dropFinished = DropFinished(files: files, at: Date())     // stays on the status bar
+    }
+
     /// Progress through one file, reported to the status bar.
-    nonisolated private func dropProgressBox(_ path: String) -> ProgressBox {
-        ProgressBox(flag: CancelFlag()) { [weak self] done, all in
+    nonisolated private func dropProgressBox(_ path: String, flag: CancelFlag) -> ProgressBox {
+        ProgressBox(flag: flag) { [weak self] done, all in
             let f = all > 0 ? Double(done) / Double(all) : 1
             Task { @MainActor in
                 guard let self, (self.dropPartial[path] ?? 1) < 1 else { return }   // not after it has finished
@@ -514,19 +544,13 @@ final class CardModel: ObservableObject {
     }
 
     /// One file's dropout check finished.
-    @MainActor private func dropScanned(_ path: String, _ found: [DropTrack]?) {
+    @MainActor private func dropScanned(_ path: String, _ flag: CancelFlag, _ found: [DropTrack]?) {
+        guard dropFlags[path] === flag, !flag.cancelled else { return }   // removed from the list meanwhile
+        dropFlags[path] = nil
         dropChecking.remove(path)
         dropPartial[path] = 1; dropFilesDone += 1
         updateDropFraction()
-        defer {
-            if dropChecking.isEmpty {
-                let files = dropFilesTotal
-                let withDrops = dropWeight.keys.filter { !(drops[$0] ?? []).isEmpty }.count
-                let took = Self.durationText(Date().timeIntervalSince(dropStarted))
-                append("Dropout check finished: \(files) file\(files == 1 ? "" : "s") in \(took), " + (withDrops > 0 ? "dropouts in \(withDrops)." : "no dropouts."))
-                dropFinished = DropFinished(files: files, at: Date())     // stays on the status bar
-            }
-        }
+        defer { if dropChecking.isEmpty { finishDropCheck() } }
         let name = URL(fileURLWithPath: path).lastPathComponent
         if let tracks = found {
             drops[path] = tracks
@@ -812,6 +836,7 @@ final class CardModel: ObservableObject {
     }
 
     private func rebuildTakes() {
+        stopRemovedDropChecks()          // files taken out of the list stop being checked
         var rows: [TakeRow] = []
         for card in cards {
             let n = cp_card_take_count(card.handle)

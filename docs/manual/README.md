@@ -240,6 +240,8 @@ It checks several files at once (one per processor core, up to six), in the back
 
 **Re-Scan**, beside the result, checks all the imported audio again from the start: use it after replacing files on disk, or to recheck everything together after importing more. Files you import later are checked automatically; Re-Scan isn't needed for them.
 
+Removing files from the list (or **Remove Imported Audio**) stops their check straight away; the rest of the check carries on.
+
 The report lists, for each file and track, how many dropouts there are, their total length and where they are, and what to do:
 
 | The report says | Because | What to do |
