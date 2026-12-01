@@ -804,7 +804,7 @@ struct ContentView: View {
             // The dropout check's progress, and then its result, take the place of the status text,
             // at the left where the eye already is.
             if !model.isConverting && !model.dropChecking.isEmpty {
-                Text("Checking for dropouts: \(Int(model.dropFraction * 100))%").monospacedDigit().foregroundColor(t.text)
+                Text("Checking for Dropouts: \(Int(model.dropFraction * 100))%").monospacedDigit().foregroundColor(t.text)
                     .lineLimit(1).fixedSize()
                 Text(model.dropTimeLeft).monospacedDigit().lineLimit(1).fixedSize()
                 dropsLink
