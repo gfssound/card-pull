@@ -578,7 +578,7 @@ function renderStatus() {
     $('sprog').innerHTML = `<span style="display:inline-flex;gap:12px;align-items:center" title="Checking the imported files for RF dropouts"><span style="color:var(--text)">Checking for dropouts: ${Math.floor(f * 100)}%</span><span>${esc(eta)}</span></span>`;
   } else if (dropDone) {
     const n = S.dropFinished.files;
-    $('sprog').innerHTML = `<span style="color:var(--ok);font-weight:600" title="The RF dropout check has finished">✓ Dropout check finished · ${n} file${n === 1 ? '' : 's'}</span>`;
+    $('sprog').innerHTML = `<span style="color:var(--ok);font-weight:600" title="The RF dropout check has finished">✓ Dropout Check Finished · ${n} File${n === 1 ? '' : 's'}</span>`;
   } else $('sprog').innerHTML = '';
   $('sprog').hidden = !$('sprog').innerHTML;
   renderJobPanel();
@@ -1280,7 +1280,7 @@ document.addEventListener('keydown', (e) => {
 function dropFiles() { return S.takes.filter((t) => t.imported && t.drops && t.drops.length); }
 function renderDrops() {
   const n = dropFiles().length, b = $('dropsBtn');
-  b.hidden = !n; b.textContent = `⚠ Dropouts in ${n} file${n === 1 ? '' : 's'}`;
+  b.hidden = !n; b.textContent = `⚠ Dropouts in ${n} File${n === 1 ? '' : 's'}`;
 }
 function dropReport() {
   const files = dropFiles(), checking = S.takes.filter((t) => t.imported && t.dropState === 'checking').length;

@@ -120,7 +120,7 @@ level meter, and links to any dropouts. Space plays and pauses.
 
 **RF dropout check:** each imported WAV is scanned per track for places where the audio stops dead (the same sample
 value, usually digital silence, for 3 ms or more) in the middle of sound; clipping, file edges and mostly-silent tracks
-are ignored. Files with dropouts get a ⚠, and **⚠ Dropouts in N files** in the status bar opens a report that says, per
+are ignored. Files with dropouts get a ⚠, and **⚠ Dropouts in N Files** in the status bar opens a report that says, per
 track, whether to **replace** it from a loaded transmitter card that covers the time (Conform → Replace a Track) or to
 **import** the transmitter card first. `cp_dropouts_scan` in the core does the work.
 

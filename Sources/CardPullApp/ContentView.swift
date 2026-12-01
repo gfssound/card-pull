@@ -789,11 +789,11 @@ struct ContentView: View {
 
     // MARK: status
 
-    /// "⚠ Dropouts in N files", which opens the dropout report.
+    /// "⚠ Dropouts in N Files", which opens the dropout report.
     @ViewBuilder private var dropsLink: some View {
         if !model.dropRows.isEmpty {
             let n = model.dropRows.count
-            Button("⚠ Dropouts in \(n) file\(n == 1 ? "" : "s")") { showDrops = true }
+            Button("⚠ Dropouts in \(n) File\(n == 1 ? "" : "s")") { showDrops = true }
                 .buttonStyle(.plain).foregroundColor(.red).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
         }
     }
@@ -810,7 +810,7 @@ struct ContentView: View {
                 dropsLink
                 Spacer(minLength: 12)
             } else if !model.isConverting, let fin = model.dropFinished {
-                Text("✓ Dropout check finished · \(fin.files) file\(fin.files == 1 ? "" : "s")")
+                Text("✓ Dropout Check Finished · \(fin.files) File\(fin.files == 1 ? "" : "s")")
                     .fontWeight(.semibold).foregroundColor(t.ok).lineLimit(1).fixedSize()
                     .help("The RF dropout check has finished")
                 dropsLink
