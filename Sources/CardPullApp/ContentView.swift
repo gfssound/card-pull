@@ -802,43 +802,31 @@ struct ContentView: View {
         HStack(spacing: 12) {
             Circle().fill(model.isConverting || !model.dropChecking.isEmpty ? t.orange : t.ok).frame(width: 8, height: 8)
                 .padding(.trailing, -4)   // a little closer to the text it describes
-            // The dropout check's progress, and then its result, take the place of the status text,
-            // at the left where the eye already is.
-            if !model.isConverting && !model.dropChecking.isEmpty {
+            // The left of the bar belongs to the RF dropout check: its progress while it runs, then its
+            // result, which stays. Convert and Conform show their progress in the progress window.
+            let last = model.log.last.map { String($0.drop { $0 != " " }).trimmingCharacters(in: .whitespaces) } ?? "Ready"
+            if !model.dropChecking.isEmpty {
                 Text("Checking for Dropouts: \(Int(model.dropFraction * 100))%").monospacedDigit().foregroundColor(t.text)
                     .lineLimit(1).fixedSize()
                 Text(model.dropTimeLeft).monospacedDigit().lineLimit(1).fixedSize()
                 dropsLink
-                Spacer(minLength: 12)
-            } else if !model.isConverting, let fin = model.dropFinished {
-                Text("Dropout Check Finished · \(fin.files) File\(fin.files == 1 ? "" : "s")")
+            } else if model.dropFinished != nil, model.takes.contains(where: { $0.isImported }) {
+                let n = model.dropCheckedCount
+                Text("Dropout Check Finished · \(n) File\(n == 1 ? "" : "s")")
                     .fontWeight(.semibold).foregroundColor(t.ok).lineLimit(1).fixedSize()
-                    .help("The RF dropout check has finished")
+                    .help("Every imported file has been checked for RF dropouts")
                 dropsLink
-                Spacer(minLength: 12)
+                Button("Re-Scan") { model.rescanDropouts() }.buttonStyle(.plain).foregroundColor(t.text).fixedSize()
+                    .help("Check all the imported audio for RF dropouts again")
+                // newer messages (not the check's own) still show, after its result
+                if !CardModel.isDropoutMessage(last) {
+                    Text(last).lineLimit(1).truncationMode(.middle)
+                }
             } else {
                 dropsLink
-                Text(model.log.last.map { String($0.drop { $0 != " " }).trimmingCharacters(in: .whitespaces) } ?? "Ready")
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer()
+                Text(last).lineLimit(1).truncationMode(.middle)
             }
-            if model.isConverting {
-                Button { model.jobPanelShown = true } label: {
-                    HStack(spacing: 12) {
-                        ProgressView(value: model.progress).frame(width: 160)
-                        Text(model.progressPercent).monospacedDigit().foregroundColor(t.text).lineLimit(1)
-                            .frame(width: 128, alignment: .leading)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Show the progress window")
-                Text(model.timeRemaining).monospacedDigit().frame(width: 104, alignment: .leading).lineLimit(1)
-                if !model.progressText.isEmpty {
-                    Text(model.progressText).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
-                }
-                Button("Stop") { model.stop() }.buttonStyle(.plain).foregroundColor(t.accent)
-            }
+            Spacer(minLength: 12)
             Button("Log") { showLog.toggle() }.buttonStyle(.plain).foregroundColor(t.sub)
                 .popover(isPresented: $showLog, arrowEdge: .top) {
                     LogView().environmentObject(model).frame(width: 640, height: 320)
@@ -874,19 +862,24 @@ struct InspectorView: View {
             if tab == "conform" {
                 Rectangle().fill(t.line).frame(height: 1)
                 saveTo(suffix: model.conformMode == .merge ? "Merged_<date>" : "<folder>_Conformed")
-                Button(conformButtonTitle) { model.outputFolder == nil ? model.chooseOutput() : model.conform(dayCode: selectedDayCode) }
+                Button(model.isConverting ? "Show Progress" : conformButtonTitle) {
+                    if model.isConverting { model.jobPanelShown = true }      // the progress window can be hidden
+                    else if model.outputFolder == nil { model.chooseOutput() } else { model.conform(dayCode: selectedDayCode) }
+                }
                     .buttonStyle(ThemedButtonStyle(prominent: true, height: 40, fullWidth: true))
-                    .disabled(model.isConverting || model.transmitterCards.isEmpty)
+                    .disabled(!model.isConverting && model.transmitterCards.isEmpty)
                 if !coverageNote.isEmpty && model.conformMode != .merge {
                     Text(coverageNote).font(.system(size: 11)).foregroundColor(t.sub).frame(maxWidth: .infinity)
                 }
             } else {
                 Rectangle().fill(t.line).frame(height: 1)
                 saveTo(suffix: nil)
-                Button(convertButtonTitle) { model.convertSelected() }
+                Button(model.isConverting ? "Show Progress" : convertButtonTitle) {
+                    if model.isConverting { model.jobPanelShown = true } else { model.convertSelected() }
+                }
                     .buttonStyle(ThemedButtonStyle(prominent: true, height: 40, fullWidth: true))
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(model.isConverting || model.selectedCardTakeCount == 0 || model.outputFolder == nil)
+                    .disabled(!model.isConverting && (model.selectedCardTakeCount == 0 || model.outputFolder == nil))
             }
         }
         .padding(16)

@@ -32,7 +32,7 @@ Then:
 1. Insert the recorder card and any transmitter cards, and click **Find Cards**.
 2. Under **Save To** at the bottom of the right-hand panel, click **Choose…** and pick an output folder.
 3. Pick a day in the sidebar and tick the takes you want.
-4. Click **Convert**. Progress shows in the status bar at the bottom of the window.
+4. Click **Convert**. A progress window shows how it's going.
 
 ![Card Pull's folder browser on Windows and Linux](images/12-folder-browser.png)
 
@@ -146,7 +146,7 @@ While a job runs, a progress window shows the stage and how far along it is, the
 *The progress window during a conversion.*
 
 - **Stop** cancels the job. Files already written stay.
-- **Hide** puts the window away so you can keep working. The status bar still shows the progress (for example **Converting: 36%, 9 s left, 11 of 89 takes**); click the progress bar there to open the window again.
+- **Hide** puts the window away so you can keep working. While the job runs, the **Convert** (or **Conform**) button reads **Show Progress**; click it to open the window again. The status dot at the bottom left stays orange until the job is done.
 - When the job ends, the window says **Finished** or **Stopped** with the result (files written and any failures). **Show in Finder** (**Show Folder** on Windows and Linux) opens the output folder, and **Close** puts the window away.
 
 ![The status bar during a conversion](images/13-status.png)
@@ -170,7 +170,7 @@ Conform takes the audio a transmitter recorded onto its own card and lines it up
 
 **Recorder Files** (every mode except Merge) says where the recorder audio comes from:
 
-- **Selected Recorder Takes**: the takes ticked in the list, converted to poly WAV first. The status bar shows **Converting**, then **Conforming**.
+- **Selected Recorder Takes**: the takes ticked in the list, converted to poly WAV first. The progress window shows **Step 1 of 2** (converting), then **Step 2 of 2** (conforming).
 - **Mirror Card or BWF Folder…**: every WAV in the folder, used as it is. Nothing is written to that folder.
 - **Sound Report…**: an existing `SoundReport_….csv`, with its WAV files in the same folder.
 
@@ -232,11 +232,13 @@ Every track is heard in both ears, and the mix level drops a little as more trac
 
 When you import WAV files, Card Pull checks every track of each one for RF dropouts: places where a wireless track's audio stops dead (usually digital silence) for 3 ms or more in the middle of sound. Clipping, the very start and end of the file, and tracks that are silent for much of the file don't count. Dropouts closer together than 50 ms count as one.
 
-It checks several files at once (one per processor core, up to six), in the background, so you can keep working. While a file is being checked, its Transmitter column says *checking…*, and the left of the status bar at the bottom shows how far the check has got (*Checking for Dropouts: 38%*) and roughly how long is left. When the check is over, the Log says how many files it checked and how long it took, and the left of the status bar shows a green **Dropout Check Finished** for half a minute. When it finds dropouts:
+It checks several files at once (one per processor core, up to six), in the background, so you can keep working. While a file is being checked, its Transmitter column says *checking…*, and the left of the status bar at the bottom shows how far the check has got (*Checking for Dropouts: 38%*) and roughly how long is left. When the check is over, the Log says how many files it checked and how long it took, and the left of the status bar shows a green **Dropout Check Finished** with the number of files checked. It stays there; newer messages appear after it. The status bar is kept for the dropout check: Convert and Conform show their progress in the progress window. When it finds dropouts:
 
 - a red ⚠ appears beside the file's **WAV** badge (hover for the tracks),
 - the Log lists each file with dropouts, and
 - **⚠ Dropouts in N Files** appears at the left of the status bar. Click it for the report.
+
+**Re-Scan**, beside the result, checks all the imported audio again from the start: use it after replacing files on disk, or to recheck everything together after importing more. Files you import later are checked automatically; Re-Scan isn't needed for them.
 
 The report lists, for each file and track, how many dropouts there are, their total length and where they are, and what to do:
 

@@ -217,6 +217,7 @@ input[type=range] { accent-color: var(--accent); }
     <span class="dot" id="sdot" style="margin-right:-4px"></span>
     <span id="sprog"></span>
     <button class="link" style="color:var(--red,#e5534b);white-space:nowrap" data-act="drops" id="dropsBtn" hidden></button>
+    <button class="link" style="color:var(--text)" data-act="rescan" id="rescanBtn" title="Check all the imported audio for RF dropouts again" hidden>Re-Scan</button>
     <span class="last" id="slast">Ready</span>
     <button class="link" style="color:var(--sub);margin-left:auto" data-act="log">Log</button>
     <button class="link" style="color:var(--sub)" data-act="look" id="look"></button>
@@ -509,7 +510,8 @@ function renderFoot() {
   else if (s.recSource === 'report' && s.conformReport) label = 'Conform Sound Report';
   else { const n = picked.filter((t) => !t.tx).length; label = n ? `Conform ${n} File${n === 1 ? '' : 's'}` : 'Conform'; }
   const hasTx = S.cards.some((c) => c.tx);
-  const dis = busy || (s.output && (conform ? !hasTx : !picked.length));
+  if (busy) label = 'Show Progress';           // the progress window can be hidden; this brings it back
+  const dis = !busy && s.output && (conform ? !hasTx : !picked.length);
   const suffix = conform ? (s.conformMode === 'merge' ? 'Merged_<date>' : '<folder>_Conformed') : '';
   const note = conform && s.conformMode !== 'merge' ? coverageNote() : '';
   $('foot').innerHTML = `<div class="hr"></div><div class="fld">Save To<div class="saveto"><span class="p" title="${esc(s.output)}">${esc(outShort(s.output))}</span><button class="btn small" data-act="output">${s.output ? 'Change…' : 'Choose…'}</button></div>${suffix && s.output ? `<span class="small">Results go in ${esc(suffix)}</span>` : ''}</div>` +
@@ -517,7 +519,7 @@ function renderFoot() {
 }
 function durationText(sec) { const t = Math.max(1, Math.round(sec)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60; return h ? `${h} h ${m} min` : m ? (m >= 10 ? `${m} min` : `${m} min ${s} s`) : `${s} s`; }
 /* The progress window: shown while converting or conforming, then the result until closed.
-   Hide puts it away (the status bar's progress opens it again). */
+   Hide puts it away (the Show Progress button opens it again). */
 function finishJobPanel() {
   const jp = S.jp;
   if (!jp.title) return;
@@ -547,7 +549,7 @@ function renderJobPanel() {
     head = `<span class="jp-icon"><span class="jp-spin"></span></span><div><b>${esc(jp.title)}</b>${step ? `<small>${step}</small>` : ''}</div>`;
     body = `<div><div class="jp-bar"><span>${esc(j.phase ? j.phase + ': ' : '')}${Math.floor(f * 100)}%</span><span>${esc(eta)}</span></div><progress max="1" value="${Math.min(Math.max(j.progress || 0, 0), 1)}"></progress></div>`;
     if (j.label) rows += `<dt>Takes</dt><dd>${esc(String(j.label).replace(/ takes$/, ' done'))}</dd>`;
-    buttons = `<button class="btn" data-act="jphide" title="Keep working; the status bar shows the progress. Click it to open this again.">Hide</button><button class="btn primary" data-act="stop" title="Stop converting. Files already written are kept."${jp.stopping ? ' disabled' : ''}>${jp.stopping ? 'Stopping…' : 'Stop'}</button>`;
+    buttons = `<button class="btn" data-act="jphide" title="Keep working; the Show Progress button opens this again.">Hide</button><button class="btn primary" data-act="stop" title="Stop converting. Files already written are kept."${jp.stopping ? ' disabled' : ''}>${jp.stopping ? 'Stopping…' : 'Stop'}</button>`;
   }
   rows += `<dt>Elapsed</dt><dd>${esc(elapsed)}</dd>`;
   if (!done && latest) rows += `<dt>Latest</dt><dd title="${esc(latest)}">${esc(latest)}</dd>`;
@@ -563,23 +565,21 @@ function renderStatus() {
   $('sdot').classList.toggle('busy', !!j.running || !!S.dropChecking);
   const last = S.log.length ? S.log[S.log.length - 1].replace(/^\S+\s+/, '') : 'Ready';
   $('slast').textContent = last;
-  // During a dropout check, and for a while after it, the check's progress and result take the
-  // place of the status text at the left, where the eye already is.
-  const dropBar = !j.running && !!S.dropChecking && !!(S.drop && S.drop.files);
-  const dropDone = !j.running && !S.dropChecking && !!S.dropFinished && Date.now() - S.dropFinished.at < 30000;
-  $('slast').hidden = dropBar || dropDone;
-  if (j.running) {
-    const f = j.phaseFraction || 0, el = (j.phaseElapsedMs || 0) / 1000;
-    const eta = f > 0.01 && f < 1 && el > 3 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
-    $('sprog').innerHTML = `<span style="display:inline-flex;gap:12px;align-items:center"><button class="link" data-act="jpshow" title="Show the progress window" style="display:inline-flex;gap:12px;align-items:center;color:inherit"><progress max="1" value="${j.progress || 0}"></progress><span style="color:var(--text);min-width:128px;text-align:left">${esc(j.phase ? j.phase + ': ' : '')}${Math.floor(f * 100)}%</span></button><span style="min-width:104px">${esc(eta)}</span>${j.label ? `<span>${esc(j.label)}</span>` : ''}<button class="link" data-act="stop">Stop</button></span>`;
-  } else if (S.dropChecking && S.drop && S.drop.files) {
+  // The left of the bar belongs to the RF dropout check: its progress while it runs, then its
+  // result (which stays). Convert and Conform show their progress in the progress window.
+  const imp = S.takes.filter((t) => t.imported), checked = imp.filter((t) => t.dropState === 'done' || t.dropState === 'failed').length;
+  const dropBar = !!S.dropChecking && !!(S.drop && S.drop.files);
+  const dropDone = !S.dropChecking && imp.length > 0 && !!(S.drop && S.drop.batch);
+  // After a check, newer messages (not the check's own) still show, after its result.
+  $('slast').hidden = dropBar || (dropDone && /^(Dropout check|Checking |Imported \d+ WAV)/.test(last));
+  if (dropBar) {
     const d = S.drop, f = Math.min(1, d.fraction || 0), el = (d.elapsedMs || 0) / 1000;
     const eta = f > 0.02 && f < 1 && el > 0.5 ? durationText(el * (1 - f) / f) + ' left' : 'estimating…';
     $('sprog').innerHTML = `<span style="display:inline-flex;gap:12px;align-items:center" title="Checking the imported files for RF dropouts"><span style="color:var(--text)">Checking for Dropouts: ${Math.floor(f * 100)}%</span><span>${esc(eta)}</span></span>`;
   } else if (dropDone) {
-    const n = S.dropFinished.files;
-    $('sprog').innerHTML = `<span style="color:var(--ok);font-weight:600" title="The RF dropout check has finished">Dropout Check Finished · ${n} File${n === 1 ? '' : 's'}</span>`;
+    $('sprog').innerHTML = `<span style="color:var(--ok);font-weight:600;white-space:nowrap" title="Every imported file has been checked for RF dropouts">Dropout Check Finished · ${checked} File${checked === 1 ? '' : 's'}</span>`;
   } else $('sprog').innerHTML = '';
+  $('rescanBtn').hidden = !dropDone;
   $('sprog').hidden = !$('sprog').innerHTML;
   renderJobPanel();
   if (!$('logpop').hidden) { const lp = $('logpop'); const atEnd = lp.scrollTop + lp.clientHeight >= lp.scrollHeight - 4; lp.textContent = S.log.join('\n'); if (atEnd) lp.scrollTop = lp.scrollHeight; }
@@ -630,7 +630,8 @@ document.addEventListener('click', async (e) => {
     }
     case 'output': { const p = await pickPath({ title: 'Choose the output folder', mode: 'dir', start: S.set.output || S.defaultOutput, create: true }); if (p) { setS('output', p); renderFoot(); } break; }
     case 'tracks': trackDialog(); break;
-    case 'primary': await primary(); break;
+    case 'primary': if (S.job.running) { S.jp.shown = true; renderJobPanel(); } else await primary(); break;
+    case 'rescan': await api('dropouts/rescan', {}); poll(); break;
     case 'stop': S.jp.stopping = true; renderJobPanel(); await api('stop', {}); break;
     case 'jphide': S.jp.shown = false; renderJobPanel(); break;
     case 'jpshow': S.jp.shown = true; renderJobPanel(); break;
@@ -750,12 +751,8 @@ async function poll() {
     const st = await apiGet('status', { since: S.logSeq, reports: S.reportsSeen });
     const wasRunning = S.job.running;
     S.job = st.job;
-    /* RF dropout check: progress while it runs, then "finished" for a while */
+    /* RF dropout check: progress while it runs, then the result */
     S.dropChecking = st.dropChecking || 0; S.drop = st.drop || null;
-    const batch = S.drop ? S.drop.batch : 0;
-    if (S.dropAnnounced === undefined) S.dropAnnounced = S.dropChecking ? batch - 1 : batch;   /* checks done before this window opened */
-    if (S.dropChecking) S.dropFinished = null;
-    else if (batch > S.dropAnnounced) { S.dropAnnounced = batch; S.dropFinished = { at: Date.now(), files: S.drop.files }; }
     if (st.log.length) {
       for (const line of st.log) {
         S.log.push(line);
@@ -769,6 +766,7 @@ async function poll() {
     for (const r of st.reports) await addSyncReport(r, true);
     S.reportsSeen = st.reportsCount;
     if (st.cardsVersion !== lastCardsVersion) { lastCardsVersion = st.cardsVersion; await loadTakes(); }
+    if (!wasRunning && S.job.running) renderFoot();     /* the button becomes Show Progress */
     if (wasRunning && !S.job.running) {
       finishJobPanel();
       if (S.sync.applying) { const a = S.sync.applying; S.sync.applying = null; await addSyncReport(a.report, true); S.sync.selected = a.id; S.sync.nudge = 0; S.sync.before = false; S.sync.ex = null; loadSync(); }

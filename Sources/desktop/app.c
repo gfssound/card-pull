@@ -1083,6 +1083,21 @@ static void handler(request *r, response *s) {
         if (added) { app_log("Checking the imported files for RF dropouts…"); drop_check_start(); }
         buf b = {0}; js_open(&b, '{'); js_kint(&b, "added", added); js_kint(&b, "failed", failed); js_close(&b, '}'); resp_json(s, &b); return;
     }
+    if (!strcmp(path, "dropouts/rescan")) {         /* check every imported file for RF dropouts again */
+        mutex_lock(g_lock);
+        int running = 0;
+        for (int i = 0; i < g_nimp; i++) running |= g_imp[i].drop_state == 0 || g_imp[i].drop_state == 1;
+        if (!running) for (int i = 0; i < g_nimp; i++) {
+            memset(&g_imp[i].drop, 0, sizeof g_imp[i].drop);
+            g_imp[i].drop_state = 0; g_imp[i].drop_batch = 0; g_imp[i].drop_frac = 0;
+        }
+        int n = g_nimp;
+        if (!running && n) g_cards_version++;
+        mutex_unlock(g_lock);
+        if (running) { resp_error(s, 409, "The dropout check is already running."); return; }
+        if (n) { app_log("Checking all %d imported file%s for RF dropouts again…", n, n == 1 ? "" : "s"); drop_check_start(); }
+        buf b = {0}; js_open(&b, '{'); js_kint(&b, "files", n); js_close(&b, '}'); resp_json(s, &b); return;
+    }
     if (!strcmp(path, "import/remove")) {            /* take some imported files out of the list (files untouched) */
         const char *vals[1024]; int n = req_params(r, "path", vals, 1024), removed = 0;
         mutex_lock(g_lock);

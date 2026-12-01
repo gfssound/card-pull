@@ -220,7 +220,7 @@ final class CardModel: ObservableObject {
     @Published var progressStarted = Date()
 
     // The progress window shown while converting or conforming.
-    /// Whether the window is open (Hide closes it; the status bar's progress opens it again).
+    /// Whether the window is open (Hide closes it; the Show Progress button opens it again).
     @Published var jobPanelShown = false
     /// "Converting 89 takes", "Conforming with LAV02, PLANT01"
     @Published var jobTitle = ""
@@ -404,7 +404,7 @@ final class CardModel: ObservableObject {
     @Published private(set) var dropFilesTotal = 0
     @Published private(set) var dropFilesDone = 0
     @Published private(set) var dropStarted = Date()
-    /// Set when a check finishes; the status bar says so for a while.
+    /// Set when a check finishes; the status bar says so until the next one.
     @Published private(set) var dropFinished: DropFinished? = nil
     private var dropWeight: [String: Double] = [:]     // file size, so big files count for more
     private var dropPartial: [String: Double] = [:]    // how far through each file
@@ -413,7 +413,25 @@ final class CardModel: ObservableObject {
     var dropRows: [TakeRow] { takes.filter { $0.isImported && !(drops[$0.filePath] ?? []).isEmpty } }
 
     /// Scans imported files for RF dropouts in the background (see cp_dropouts_scan).
-    func checkDropouts(_ paths: [String]) {
+    /// A status message from the dropout check itself (its result is shown instead).
+    nonisolated static func isDropoutMessage(_ s: String) -> Bool {
+        s.hasPrefix("Dropout check") || s.hasPrefix("Checking ") || (s.hasPrefix("Imported ") && s.contains(" WAV"))
+    }
+
+    /// Imported files whose dropout check is done.
+    var dropCheckedCount: Int { takes.filter { $0.isImported && drops[$0.filePath] != nil }.count }
+
+    /// Re-Scan: check every imported file for RF dropouts again.
+    func rescanDropouts() {
+        guard dropChecking.isEmpty else { return }
+        let paths = takes.filter { $0.isImported }.map { $0.filePath }
+        guard !paths.isEmpty else { return }
+        for p in paths { drops[p] = nil }
+        append("Checking all \(paths.count) imported file\(paths.count == 1 ? "" : "s") for RF dropouts again…")
+        checkDropouts(paths, announce: false)
+    }
+
+    func checkDropouts(_ paths: [String], announce: Bool = true) {
         let todo = paths.filter { drops[$0] == nil && !dropChecking.contains($0) }
         guard !todo.isEmpty else { return }
         if dropChecking.isEmpty {                       // a new check
@@ -428,7 +446,7 @@ final class CardModel: ObservableObject {
         dropFilesTotal += todo.count
         updateDropFraction()
         dropChecking.formUnion(todo)
-        append("Checking the imported files for RF dropouts…")
+        if announce { append("Checking the imported files for RF dropouts…") }
         // Several files at once (one per CPU core, up to 6); results arrive as each one finishes.
         let workers = max(1, min(6, ProcessInfo.processInfo.activeProcessorCount, todo.count))
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -486,12 +504,7 @@ final class CardModel: ObservableObject {
                 let withDrops = dropWeight.keys.filter { !(drops[$0] ?? []).isEmpty }.count
                 let took = Self.durationText(Date().timeIntervalSince(dropStarted))
                 append("Dropout check finished: \(files) file\(files == 1 ? "" : "s") in \(took), " + (withDrops > 0 ? "dropouts in \(withDrops)." : "no dropouts."))
-                let mark = DropFinished(files: files, at: Date())
-                dropFinished = mark
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 30_000_000_000)
-                    if self?.dropFinished?.at == mark.at { self?.dropFinished = nil }
-                }
+                dropFinished = DropFinished(files: files, at: Date())     // stays on the status bar
             }
         }
         let name = URL(fileURLWithPath: path).lastPathComponent

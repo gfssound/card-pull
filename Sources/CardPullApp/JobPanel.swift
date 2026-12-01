@@ -101,7 +101,7 @@ struct JobPanelView: View {
                     Button("Hide") { model.jobPanelShown = false }
                         .buttonStyle(ThemedButtonStyle())
                         .keyboardShortcut(.cancelAction)
-                        .help("Keep working; the status bar shows the progress. Click it to open this again.")
+                        .help("Keep working; the Show Progress button opens this again.")
                     Button(model.stopping ? "Stopping…" : "Stop") { model.stop() }
                         .buttonStyle(ThemedButtonStyle(prominent: true))
                         .disabled(model.stopping)
