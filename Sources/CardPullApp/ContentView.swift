@@ -801,6 +801,7 @@ struct ContentView: View {
     private func statusBar(_ t: Theme) -> some View {
         HStack(spacing: 12) {
             Circle().fill(model.isConverting || !model.dropChecking.isEmpty ? t.orange : t.ok).frame(width: 8, height: 8)
+                .padding(.trailing, -4)   // a little closer to the text it describes
             // The dropout check's progress, and then its result, take the place of the status text,
             // at the left where the eye already is.
             if !model.isConverting && !model.dropChecking.isEmpty {
@@ -810,7 +811,7 @@ struct ContentView: View {
                 dropsLink
                 Spacer(minLength: 12)
             } else if !model.isConverting, let fin = model.dropFinished {
-                Text("✓ Dropout Check Finished · \(fin.files) File\(fin.files == 1 ? "" : "s")")
+                Text("Dropout Check Finished · \(fin.files) File\(fin.files == 1 ? "" : "s")")
                     .fontWeight(.semibold).foregroundColor(t.ok).lineLimit(1).fixedSize()
                     .help("The RF dropout check has finished")
                 dropsLink
