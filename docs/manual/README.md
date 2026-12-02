@@ -108,7 +108,7 @@ The **Date** view puts every card's takes for a shooting day in one list, sorted
 
 - **Remove N Selected Files** removes the ticked files from the list. Remove every take of a card and the card goes too.
 - **Remove Card …** (one item per loaded card) removes a whole card, and **Remove Imported Audio** removes every imported file.
-- On the Mac, **File ▸ Remove Selected Files** (⌘⌫) and **File ▸ Remove Everything** (⇧⌘⌫) work too, and right-clicking a card or folder in the sidebar offers **Remove Card** / **Remove Folder**.
+- On the Mac, **File ▸ Remove Everything** (⇧⌘⌫) removes every card and imported file at once, and right-clicking a card or folder in the sidebar offers **Remove Card** / **Remove Folder**.
 
 To get a removed card back, use **Find Cards** or **Add Cards** again.
 

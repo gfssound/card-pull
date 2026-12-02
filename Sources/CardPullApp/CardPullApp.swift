@@ -22,14 +22,10 @@ struct CardPullApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Add Cards") { model.chooseCard() }.keyboardShortcut("o", modifiers: .command)
                 Button("Import Audio") { model.chooseAudio() }.keyboardShortcut("i", modifiers: [.command, .shift])
-                Button("Remove Selected Files") { model.removeSelected() }
-                    .keyboardShortcut(.delete, modifiers: .command)
-                    .disabled(model.isBusy || model.selection.isEmpty)
-                Button("Remove Imported Audio") { model.removeImportedAudio() }
                 Button("Find Cards") { model.findCards() }.keyboardShortcut("f", modifiers: [.command, .shift])
                 Divider()
                 Button("Choose Output Folder…") { model.chooseOutput() }
-                Button("Remove All Cards") { model.removeAllCards() }.disabled(model.isBusy)
+                // Removing selected files or imported audio is in the window's Remove ▾ menu.
                 Button("Remove Everything") { model.removeEverything() }
                     .keyboardShortcut(.delete, modifiers: [.command, .shift])
                     .disabled(model.isBusy)
