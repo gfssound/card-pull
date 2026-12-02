@@ -26,7 +26,7 @@ struct CardPullApp: App {
                 Divider()
                 Button("Choose Output Folder…") { model.chooseOutput() }
                 // Removing selected files or imported audio is in the window's Remove ▾ menu.
-                Button("Remove Everything") { model.removeEverything() }
+                Button("Remove All Cards") { model.removeEverything() }      // and any imported audio
                     .keyboardShortcut(.delete, modifiers: [.command, .shift])
                     .disabled(model.isBusy)
             }
