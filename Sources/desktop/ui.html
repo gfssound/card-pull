@@ -237,20 +237,26 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const form = (o) => Object.entries(o || {}).flatMap(([k, v]) => Array.isArray(v) ? v.map((x) => [k, x]) : [[k, v]])
   .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v === true ? 1 : v === false ? 0 : v)).join('&');
+const NOT_ANSWERING = 'Card Pull isn’t answering: it may have quit. Close this window and open Card Pull again from its icon.';
 async function api(path, params, raw) {
   const get = params === undefined;
-  const r = await fetch('/api/' + path + (get ? '' : ''), {
-    method: get ? 'GET' : 'POST',
-    headers: { 'X-Card-Pull-Token': TOKEN, 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: get ? undefined : form(params),
-  });
+  let r;
+  try {
+    r = await fetch('/api/' + path + (get ? '' : ''), {
+      method: get ? 'GET' : 'POST',
+      headers: { 'X-Card-Pull-Token': TOKEN, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: get ? undefined : form(params),
+    });
+  } catch (e) { throw new Error(NOT_ANSWERING); }        /* "Failed to fetch": the app isn't there */
   if (raw) { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r; }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
 async function apiGet(path, q) {
-  const r = await fetch('/api/' + path + (q ? '?' + form(q) : ''), { headers: { 'X-Card-Pull-Token': TOKEN } });
+  let r;
+  try { r = await fetch('/api/' + path + (q ? '?' + form(q) : ''), { headers: { 'X-Card-Pull-Token': TOKEN } }); }
+  catch (e) { throw new Error(NOT_ANSWERING); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
@@ -801,7 +807,10 @@ async function poll() {
       renderPanel(); renderFoot(); if (S.set.view === 'sync' && !S.sync.ex) loadSync();
     }
     renderStatus();
-  } catch (e) { /* the app has quit */ }
+    S.down = 0;
+  } catch (e) {                     /* the app has quit (or crashed): say so instead of going quiet */
+    if (++S.down >= 3) { $('slast').hidden = false; $('slast').textContent = NOT_ANSWERING; $('slast').style.color = 'var(--red,#e5534b)'; $('sdot').style.background = 'var(--red,#e5534b)'; }
+  }
   setTimeout(poll, S.job.running || S.dropChecking ? 400 : 900);
 }
 function measuredRow(line) {
@@ -821,6 +830,8 @@ function pickPath(opt) {
     async function go(p) {
       try { data = await api('fs', { path: p, ext: opt.ext || '' }); cur = data.path; chosen = ''; }
       catch (e) { data = data || { roots: [], entries: [], path: p }; }
+      data.entries = data.entries || []; data.roots = data.roots || [];     /* never a blank click */
+      if (!cur) cur = data.path || p || '';
       draw();
     }
     function draw() {
@@ -1420,6 +1431,7 @@ async function installUpdate(how, version) {
   try {
     const st = await apiGet('state');
     S.platform = st.platform; S.aac = st.aac; S.defaultOutput = st.defaultOutput;
+    S.lastCrash = st.lastCrash || ''; S.crashLog = st.crashLog || '';
     S.commit = st.commit; S.version = st.version; S.repo = st.repo || 'gfssound/card-pull'; S.appimage = !!st.appimage;
     S.set = Object.assign({}, DEFAULTS, st.settings || {});
     if (!S.aac && S.set.format === 'aac') S.set.format = 'mp3';
@@ -1427,6 +1439,9 @@ async function installUpdate(how, version) {
   } catch (e) { document.body.innerHTML = '<p style="padding:40px">Card Pull isn’t running. Start it again from its app icon.</p>'; return; }
   fixGroup(); renderAll();
   poll();
+  if (S.lastCrash) msgBox('Card Pull stopped unexpectedly last time',
+    `<p>Something went wrong and Card Pull quit. If it happens again, please send the developer the report below (it's also saved in <span class="mono">${esc(S.crashLog)}</span>).</p><pre class="mono" style="max-height:220px;overflow:auto;font-size:11px;white-space:pre-wrap;background:var(--field);padding:8px;border-radius:6px">${esc(S.lastCrash)}</pre>`,
+    [{ label: 'OK', v: '' }]);
   setTimeout(() => checkUpdates(false), 3000);
 })();
 </script>

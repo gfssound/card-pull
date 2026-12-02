@@ -15,6 +15,9 @@
 #endif
 #define CARD_PULL_REPO "gfssound/card-pull"
 
+/* Writes crash details to path (head first) if Card Pull crashes. */
+void crash_report_install(const char *path, const char *head);
+
 /* ---------------------------------------------------------------- buffer */
 typedef struct { char *p; size_t n, cap; } buf;
 void buf_add(buf *b, const void *s, size_t n);

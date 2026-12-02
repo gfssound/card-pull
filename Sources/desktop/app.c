@@ -24,6 +24,7 @@ static char     g_token[64];
 static int      g_port;
 static uint64_t g_last_request, g_quit_at;
 static char     g_cfg[1024];
+static char     g_last_crash[3000], g_crash_saved[1100];   /* what crash.log said, if the last run crashed */
 
 /* job state (guarded by g_lock) */
 static struct {
@@ -956,6 +957,14 @@ static void api_fs(request *r, response *s) {
     char dir[1024];
     if (p && *p) snprintf(dir, sizeof dir, "%s", p); else home_dir(dir, sizeof dir);
     path_normalize(dir);
+    /* A folder that doesn't exist yet (the default output folder, say): show the nearest one that does. */
+    while (!dir_exists(dir)) {
+        char *cut = strrchr(dir, '/');
+        if (!cut) { home_dir(dir, sizeof dir); break; }
+        if (cut == dir) { dir[1] = 0; break; }                       /* "/" */
+        if (cut == dir + 2 && dir[1] == ':') { dir[3] = 0; break; }  /* "C:/" */
+        *cut = 0;
+    }
     js_kstr(&b, "path", dir);
     char parent[1024]; snprintf(parent, sizeof parent, "%s", dir);
     char *sl = strrchr(parent, '/');
@@ -983,8 +992,9 @@ static void api_fs(request *r, response *s) {
             js_close(&b, '}');
         }
         closedir(d);
-    } else js_kstr(&b, "error", "can't open this folder");
+    }
     js_close(&b, ']');
+    if (!d) js_kstr(&b, "error", "can't open this folder");       /* outside the list, so the reply stays valid JSON */
     js_close(&b, '}');
     resp_json(s, &b);
 }
@@ -1050,6 +1060,7 @@ static void handler(request *r, response *s) {
     if (!strcmp(path, "state")) {
         buf b = {0}; js_open(&b, '{');
         js_kstr(&b, "version", CARD_PULL_VERSION);
+        if (g_last_crash[0]) { js_kstr(&b, "lastCrash", g_last_crash); js_kstr(&b, "crashLog", g_crash_saved); }
         js_kstr(&b, "commit", CARD_PULL_COMMIT);
         js_kstr(&b, "repo", CARD_PULL_REPO);
 #if !defined(_WIN32) && !defined(__APPLE__)
@@ -1297,6 +1308,25 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--write-update-script")) return self_update_write_script(argv[2]) ? 1 : 0;
     g_lock = mutex_new();
     config_dir(g_cfg, sizeof g_cfg);
+    {   /* did the last run crash? keep its report as crash-previous.log, then watch this one */
+        char cur[1100]; snprintf(cur, sizeof cur, "%s/crash.log", g_cfg);
+        FILE *f = fopen(cur, "rb");
+        if (f) {
+            size_t n = fread(g_last_crash, 1, sizeof g_last_crash - 1, f); g_last_crash[n] = 0; fclose(f);
+            snprintf(g_crash_saved, sizeof g_crash_saved, "%s/crash-previous.log", g_cfg);
+            remove(g_crash_saved); rename(cur, g_crash_saved);
+        }
+        char head[300];
+        time_t now = time(NULL); struct tm tmv; char when[64] = "";
+#ifdef _WIN32
+        localtime_s(&tmv, &now);
+#else
+        localtime_r(&now, &tmv);
+#endif
+        strftime(when, sizeof when, "%Y-%m-%d %H:%M", &tmv);
+        snprintf(head, sizeof head, "Card Pull %s (%s), started %s, stopped unexpectedly:\n", CARD_PULL_VERSION, CARD_PULL_COMMIT, when);
+        crash_report_install(cur, head);
+    }
     snprintf(g_play_dir, sizeof g_play_dir, "%s/playback", g_cfg);
     rm_tree(g_play_dir, 0);                  /* takes converted for Playback last time */
     snprintf(g_upd_dir, sizeof g_upd_dir, "%s/update", g_cfg);

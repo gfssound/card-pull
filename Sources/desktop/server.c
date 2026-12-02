@@ -17,6 +17,9 @@ typedef SOCKET sock_t;
 #include <unistd.h>
 #include <signal.h>
 #include <spawn.h>
+#if defined(__GLIBC__) || defined(__APPLE__)
+#include <execinfo.h>
+#endif
 #include <fcntl.h>
 #include <dirent.h>
 #include <pwd.h>
@@ -267,7 +270,15 @@ void server_loop(void (*handler)(request *, response *), int (*idle)(void)) {
 #ifndef _WIN32
             if (c != INVALID_SOCKET) fcntl(c, F_SETFD, FD_CLOEXEC);
 #endif
-            if (c != INVALID_SOCKET) handle_conn(c, handler);
+            if (c != INVALID_SOCKET) {
+                /* A connection that never sends its request (a browser's spare one) mustn't hold up the rest. */
+#ifdef _WIN32
+                DWORD ms = 10000; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, sizeof ms);
+#else
+                struct timeval to = { 10, 0 }; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof to);
+#endif
+                handle_conn(c, handler);
+            }
         }
         if (idle && idle()) break;
     }
@@ -645,6 +656,56 @@ int self_update_write_script(const char *path) {
 #endif
     fclose(f); return 0;
 }
+
+/* ======================================================= crash report */
+/* If Card Pull crashes, write what happened to crash.log in its settings folder; the next
+   launch tells the user and points at it. */
+static char g_crash_path[1100], g_crash_head[300];
+#ifdef _WIN32
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS *e) {
+    HANDLE f = CreateFileA(g_crash_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        void *addr = e->ExceptionRecord->ExceptionAddress;
+        HMODULE m = NULL; char mod[MAX_PATH] = "";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)addr, &m) && m)
+            GetModuleFileNameA(m, mod, sizeof mod);
+        char s[1600];
+        int n = snprintf(s, sizeof s, "%sException 0x%08lx at %s+0x%llx\r\n", g_crash_head, (unsigned long)e->ExceptionRecord->ExceptionCode,
+                         mod[0] ? mod : "?", (unsigned long long)((char *)addr - (char *)m));
+        DWORD w; WriteFile(f, s, (DWORD)n, &w, NULL); CloseHandle(f);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+void crash_report_install(const char *path, const char *head) {
+    snprintf(g_crash_path, sizeof g_crash_path, "%s", path); snprintf(g_crash_head, sizeof g_crash_head, "%s", head);
+    SetUnhandledExceptionFilter(crash_filter);
+}
+#else
+static void crash_handler(int sig) {
+    int fd = open(g_crash_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        const char *what = sig == SIGSEGV ? "SIGSEGV (bad memory access)" : sig == SIGBUS ? "SIGBUS (bad memory access)"
+                         : sig == SIGFPE ? "SIGFPE (arithmetic error)" : sig == SIGILL ? "SIGILL (illegal instruction)" : "SIGABRT (aborted)";
+        ssize_t r = write(fd, g_crash_head, strlen(g_crash_head)); r = write(fd, what, strlen(what)); r = write(fd, "\n", 1); (void)r;
+#if defined(__GLIBC__) || defined(__APPLE__)
+        void *bt[64]; int k = backtrace(bt, 64); backtrace_symbols_fd(bt, k, fd);
+#endif
+        close(fd);
+    }
+    signal(sig, SIG_DFL); raise(sig);
+}
+void crash_report_install(const char *path, const char *head) {
+    snprintf(g_crash_path, sizeof g_crash_path, "%s", path); snprintf(g_crash_head, sizeof g_crash_head, "%s", head);
+#if defined(__GLIBC__) || defined(__APPLE__)
+    { void *bt[2]; backtrace(bt, 2); }          /* load what backtrace needs now, not inside the handler */
+#endif
+    int sigs[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT };
+    for (size_t i = 0; i < sizeof sigs / sizeof *sigs; i++) {
+        struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = crash_handler; sa.sa_flags = SA_RESETHAND;
+        sigaction(sigs[i], &sa, NULL);
+    }
+}
+#endif
 
 /* Processor cores (at least 1). */
 int cpu_count(void) {

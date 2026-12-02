@@ -31,7 +31,7 @@ ifeq ($(OS),Windows_NT)
 else
   DESKTOP_EXE  = build/card-pull
   DESKTOP_RES  =
-  DESKTOP_LIBS = -lpthread
+  DESKTOP_LIBS = -lpthread -rdynamic          # -rdynamic: function names in crash reports
   DESKTOP_STD  = -std=gnu11 -D_DEFAULT_SOURCE
 endif
 
