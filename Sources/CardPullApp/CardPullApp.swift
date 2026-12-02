@@ -34,6 +34,9 @@ struct CardPullApp: App {
                     .keyboardShortcut(.delete, modifiers: [.command, .shift])
                     .disabled(model.isBusy)
             }
+            // Menu items Card Pull has no use for: printing, and a toolbar it doesn't have.
+            CommandGroup(replacing: .printItem) {}
+            CommandGroup(replacing: .toolbar) {}
             CommandGroup(after: .sidebar) {
                 Picker("Appearance", selection: $model.appearance) {
                     Text("System").tag(AppAppearance.system)
@@ -41,11 +44,24 @@ struct CardPullApp: App {
                     Text("Daylight").tag(AppAppearance.light)
                 }
             }
+            // Help opens the manual (the default item only says help isn't available).
+            CommandGroup(replacing: .help) {
+                Button("Card Pull Manual") {
+                    NSWorkspace.shared.open(URL(string: "https://github.com/\(Updater.repo)/blob/main/docs/manual/README.md")!)
+                }
+            }
         }
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // One window, no tabs: drops View > Show Tab Bar / Show All Tabs and the Window menu's tab items.
+        NSWindow.allowsAutomaticWindowTabbing = false
+        // Edit > Start Dictation… and Emoji & Symbols, which macOS adds to every app.
+        UserDefaults.standard.set(true, forKey: "NSDisabledDictationMenuItem")
+        UserDefaults.standard.set(true, forKey: "NSDisabledCharacterPaletteMenuItem")
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Needed when launched as a bare SwiftPM executable (swift run).
         NSApp.setActivationPolicy(.regular)

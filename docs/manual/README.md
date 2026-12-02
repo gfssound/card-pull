@@ -49,7 +49,9 @@ Card Pull is one window: what's loaded on the left, the takes in the middle, and
 5. **Take list**: one row per take, ticked rows are selected.
 6. **Convert / Conform**: the settings for what happens to the selected takes.
 7. **Save To** and the action button: where results go, and the button that starts the job.
-8. **Status bar**: the latest message, progress while a job runs, the **Log**, and the Dark/Daylight switch (on the Mac it's under View ▸ Appearance).
+8. **Status bar**: the dropout check's progress and result on the left (with **Re-Scan**), the latest message, the **Log**, and at the far right a job's progress once you've hidden its window. On Windows and Linux it also has **Check for Updates**.
+
+The sun / moon button at the right of the top bar switches between Dark and Daylight. On the Mac, **Help ▸ Card Pull Manual** opens this manual.
 
 ![The Card Pull window with its parts numbered](images/01-main-numbered.png)
 
