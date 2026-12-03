@@ -80,7 +80,8 @@ Build it yourself with `make desktop` (Linux: gcc; Windows: MSYS2 UCRT64 with gc
 
 Every push to `main` builds all three platforms on GitHub Actions and publishes them as the next version: one more
 than the newest `v*` tag (0.1.4 → 0.1.5), or the number in `VERSION` when that's higher (put `0.2.0` there to start
-0.2.0). `tools/set_version.sh` stamps the number into the apps before building, and the release notes come from
+0.2.0). `tools/set_version.sh` stamps the number into the apps before building (a build from source works out
+the same number itself: the higher of `VERSION` and the newest release tag it's built on, via `tools/build_version.sh`), and the release notes come from
 `docs/release-notes/<version>.md` if there is one, otherwise from the commit messages since the last version. It
 also refreshes the rolling **latest build** release, which copies from before 0.1.5 use to update. To publish a
 particular number, open **Actions → Build → Run workflow** and type it.

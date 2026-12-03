@@ -17,9 +17,12 @@ for arg in "$@"; do
   esac
 done
 
-swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --product CardPullApp
-swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --product cardpull
-BIN="$(swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --show-bin-path)"
+# The number this build reports: the higher of VERSION and the release tag it's built on.
+VERSION="$(sh tools/build_version.sh)"
+VDEF=(-Xcc "-DCP_VERSION_BUILD=$VERSION")
+swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} "${VDEF[@]}" --product CardPullApp
+swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} "${VDEF[@]}" --product cardpull
+BIN="$(swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} "${VDEF[@]}" --show-bin-path)"
 
 APP="build/Card Pull.app"
 rm -rf "$APP" build/AppIcon.iconset
@@ -33,6 +36,7 @@ PLIST="$APP/Contents/Info.plist"
 COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo local)"
 COUNT="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $COUNT" "$PLIST"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CardPullCommit string $COMMIT" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CardPullSourceDir string $(pwd)" "$PLIST"
 
@@ -46,7 +50,7 @@ iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 cp "$BIN/cardpull" build/cardpull
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 
-echo "Built $(pwd)/$APP (build $COUNT, $COMMIT)"
+echo "Built $(pwd)/$APP (version $VERSION, build $COUNT, $COMMIT)"
 echo "Built $(pwd)/build/cardpull"
 
 if [[ $INSTALL == 1 ]]; then
