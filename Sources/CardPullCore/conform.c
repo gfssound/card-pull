@@ -177,18 +177,43 @@ static int wav_read(wavin *w, uint64_t start, size_t n, float *out, uint8_t *scr
 
 typedef struct { char file[512]; } csvrow;
 
+/* Field `want` of one CSV line (0-based), quotes removed and spaces trimmed. */
+static void csv_field(const char *line, int want, char *out, size_t n) {
+    int col = 0; size_t k = 0; int q = 0;
+    out[0] = 0;
+    for (const char *p = line; *p && *p != '\n' && *p != '\r'; p++) {
+        if (*p == '"') { if (q && p[1] == '"') { if (col == want && k + 1 < n) out[k++] = '"'; p++; } else q = !q; continue; }
+        if (*p == ',' && !q) { if (col == want) break; col++; continue; }
+        if (col == want && k + 1 < n) out[k++] = *p;
+    }
+    out[k] = 0;
+    while (k && isspace((unsigned char)out[k - 1])) out[--k] = 0;
+    size_t b = 0; while (out[b] && isspace((unsigned char)out[b])) b++;
+    if (b) memmove(out, out + b, k - b + 1);
+}
+
+/* A sound report: a "FileID" header line, then a line per file. The file name is the FileName
+   column (Zaxcom recorders and ZaxConvert quote it; the Nova doesn't), else the second column. */
 static int read_report(const char *path, csvrow **rows, char *err, size_t errlen) {
     FILE *f = fopen(path, "r");
     if (!f) { seterr(err, errlen, "can't open %s", path); return -1; }
-    char line[8192]; int n = 0, cap = 0, hdr = 0;
+    char line[8192]; int n = 0, cap = 0, hdr = 0, col = 1;
     *rows = NULL;
     while (fgets(line, sizeof line, f)) {
-        if (!hdr) { if (strncmp(line, "FileID", 6) == 0) hdr = 1; continue; }
-        char *q = strchr(line, '"'); if (!q) continue;
-        char *e = strchr(q + 1, '"'); if (!e) continue;
+        if (!hdr) {
+            if (strncmp(line, "FileID", 6) == 0) {
+                hdr = 1;
+                for (int c = 0; c < 64; c++) {
+                    char h[64]; csv_field(line, c, h, sizeof h);
+                    if (!strcasecmp(h, "FileName") || !strcasecmp(h, "File Name")) { col = c; break; }
+                }
+            }
+            continue;
+        }
+        char name[512]; csv_field(line, col, name, sizeof name);
+        if (!name[0]) continue;
         if (n == cap) { cap = cap ? cap * 2 : 64; csvrow *r = realloc(*rows, (size_t)cap * sizeof **rows); if (!r) break; *rows = r; }
-        size_t l = (size_t)(e - q - 1); if (l > 511) l = 511;
-        memcpy((*rows)[n].file, q + 1, l); (*rows)[n].file[l] = 0; n++;
+        snprintf((*rows)[n].file, sizeof (*rows)[n].file, "%s", name); n++;
     }
     fclose(f);
     if (!hdr) { seterr(err, errlen, "%s is not a sound report (no FileID header)", path); free(*rows); *rows = NULL; return -1; }

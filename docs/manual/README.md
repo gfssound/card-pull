@@ -170,7 +170,7 @@ Conform takes the audio a transmitter recorded onto its own card and lines it up
 
 - **Selected Recorder Takes**: the takes ticked in the list. Takes from a recorder card are converted to poly WAV first (the progress window shows **Step 1 of 2**, converting, then **Step 2 of 2**, conforming); WAV files from a mirror card or an imported folder are conformed as they are.
 - **Mirror Card or BWF Folder…**: every WAV in the folder, used as it is. Nothing is written to that folder.
-- **Sound Report…**: an existing `SoundReport_….csv`, with its WAV files in the same folder. If Card Pull can't read the report (another recorder's layout, say) or finds none of the files it lists, it conforms every WAV in the report's folder instead, and says so in the Log.
+- **Sound Report…**: an existing `SoundReport_….csv` (from a Zaxcom recorder, a Nova, ZaxConvert or Card Pull), with its WAV files in the same folder. If Card Pull can't read the report (another recorder's layout, say) or finds none of the files it lists, it conforms every WAV in the report's folder instead, and says so in the Log.
 
 **Replace a Track** adds **Track to Replace** (a list of the recorder's track names, or **Matching Track (Automatic)**, which replaces the track that best matches the transmitter). It also adds **Match the Replaced Track's Level**.
 
