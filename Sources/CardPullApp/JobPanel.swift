@@ -51,7 +51,7 @@ struct JobPanelView: View {
                     ProgressView().controlSize(.small)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(finished ? ((model.jobResult ?? "").hasPrefix("Stopped") ? "Stopped" : "Finished") : model.jobTitle)
+                    Text(finished ? (model.jobNotStarted ? "Couldn't Start" : (model.jobResult ?? "").hasPrefix("Stopped") ? "Stopped" : "Finished") : model.jobTitle)
                         .font(.system(size: 15, weight: .semibold))
                     if finished {
                         Text(model.jobTitle).font(.system(size: 12)).foregroundColor(t.sub)
@@ -81,19 +81,21 @@ struct JobPanelView: View {
                 if !finished && !model.progressText.isEmpty {
                     row("Takes", model.progressText.replacingOccurrences(of: " takes", with: " done"))
                 }
-                row("Elapsed", CardModel.durationText(now.timeIntervalSince(model.jobStarted)))
+                if !model.jobNotStarted { row("Elapsed", CardModel.durationText(now.timeIntervalSince(model.jobStarted))) }
                 if !finished && !latest.isEmpty { row("Latest", latest) }
-                row("Saving to", model.jobOutput)
+                if !model.jobOutput.isEmpty { row("Saving to", model.jobOutput) }
             }
             .font(.system(size: 12))
 
             HStack(spacing: 8) {
                 Spacer()
                 if finished {
-                    Button("Show in Finder") {
-                        NSWorkspace.shared.open(URL(fileURLWithPath: model.jobOutput, isDirectory: true))
+                    if !model.jobNotStarted {
+                        Button("Show in Finder") {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: model.jobOutput, isDirectory: true))
+                        }
+                        .buttonStyle(ThemedButtonStyle())
                     }
-                    .buttonStyle(ThemedButtonStyle())
                     Button("Close") { model.jobPanelShown = false; model.jobHidden = false }
                         .buttonStyle(ThemedButtonStyle(prominent: true))
                         .keyboardShortcut(.defaultAction)

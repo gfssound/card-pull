@@ -543,7 +543,10 @@ function renderFoot() {
   else if (s.conformMode === 'merge') label = selectedDay() == null ? 'Merge Transmitters' : 'Merge This Day';
   else if (s.recSource === 'folder' && s.recFolder) label = 'Conform Folder';
   else if (s.recSource === 'report' && s.conformReport) label = 'Conform Sound Report';
-  else { const n = picked.filter((t) => !t.tx).length; label = n ? `Conform ${n} File${n === 1 ? '' : 's'}` : 'Conform'; }
+  else {                                  /* recorder takes and imported WAVs */
+    const n = [...S.picked].map((id) => S.byId.get(id)).filter((t) => t && !t.tx).length;
+    label = n ? `Conform ${n} File${n === 1 ? '' : 's'}` : 'Conform';
+  }
   const hasTx = S.cards.some((c) => c.tx);
   if (busy) label = 'Show Progress';           // the progress window can be hidden; this brings it back
   const dis = !busy && s.output && (conform ? !hasTx : !picked.length);
@@ -784,7 +787,8 @@ async function primary() {
     force48k: s.force48k, skip: s.skip, rate: s.rate, maxBytes: s.maxBytes, from: s.from.trim(), to: s.to.trim(), format: s.format, bitrate: s.bitrate, report: s.report };
   let title, twoStep = false;
   if (s.tab === 'convert') {
-    await api('convert', Object.assign({ take: picked.map((t) => t.id) }, common));
+    try { await api('convert', Object.assign({ take: picked.map((t) => t.id) }, common)); }
+    catch (e) { log(e.message); msgBox('Convert couldn’t start', `<p>${esc(e.message)}</p>`, [{ label: 'OK', v: '' }]); return; }
     title = `Converting ${picked.length} take${picked.length === 1 ? '' : 's'}`;
   } else {
     S.measured = [];
@@ -792,11 +796,14 @@ async function primary() {
     const p = Object.assign({ take: recs, mode: s.conformMode, align: s.align, offset: s.offset, matchLevel: s.matchLevel, replace: s.conformMode === 'replace' ? s.replace : '',
       outRate: s.rate || 48000, day: s.conformMode === 'merge' ? selectedDayCode() : '' }, common);
     if (s.conformMode !== 'merge' && s.recSource === 'folder' && s.recFolder) p.recdir = s.recFolder;
-    if (s.conformMode !== 'merge' && s.recSource === 'report' && s.conformReport) p.report = s.conformReport;
-    await api('conform', p);
+    if (s.conformMode !== 'merge' && s.recSource === 'report' && s.conformReport) p.soundReport = s.conformReport;
+    /* Selected WAVs (from a mirror card or an imported folder) are recorder files too, conformed as they are. */
+    if (s.conformMode !== 'merge' && !p.recdir && !p.soundReport) p.wav = [...S.picked].map((id) => S.byId.get(id)).filter((t) => t && t.imported).map((t) => t.file);
+    try { await api('conform', p); }
+    catch (e) { log(e.message); msgBox('Conform couldn’t start', `<p>${esc(e.message)}</p>`, [{ label: 'OK', v: '' }]); return; }
     const tx = S.cards.filter((c) => c.tx).map((c) => c.label || c.path).join(', ');
     title = `${s.conformMode === 'merge' ? 'Merging' : 'Conforming'} with ${tx}`;
-    twoStep = recs.length > 0 && !p.recdir && !p.report && s.conformMode !== 'merge';
+    twoStep = recs.length > 0 && !p.recdir && !p.soundReport && s.conformMode !== 'merge';
   }
   S.jp = { shown: true, title, output: s.output, started: Date.now(), ended: 0, result: null, problem: false, stopping: false, twoStep };
   S.job.running = true; renderPanel(); renderFoot(); renderStatus();

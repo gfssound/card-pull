@@ -762,7 +762,11 @@ typedef struct {
     /* kind 2 */
     char rec[1024], unit[128];
     double latency_ms;
+    /* conform: selected imported WAVs (a mirror card's, say), conformed as they are */
+    char (*wavs)[1024]; int nwav;
 } job_t;
+
+static void job_free(job_t *j) { if (j) { free(j->refs); free(j->wavs); free(j); } }
 
 static void conform_log(void *ctx, const char *line) { (void)ctx; app_log("%s", line); }
 
@@ -788,7 +792,8 @@ static void *job_main(void *arg) {
         static char reports[256][1024]; int nrep = 0;
         int merge = j->cf.mode == CP_CONFORM_MERGE_TX;
         const char *phase = merge ? "Merging" : "Conforming";
-        if (!merge && !j->recdir[0] && !j->report[0]) {
+        int first_convert = !merge && !j->recdir[0] && !j->report[0] && j->nrefs > 0;
+        if (first_convert) {
             app_log("Converting %d recorder take(s) first", j->nrefs);
             convert_refs(j->refs, j->nrefs, &j->co, 0, 0.5, reports, &nrep, NULL);
             job_begin_phase(phase, 0.5, 0.5);
@@ -810,14 +815,41 @@ static void *job_main(void *arg) {
         } else {
             if (j->report[0]) { snprintf(reports[0], 1024, "%s", j->report); nrep = 1; }
             for (int i = 0; i < nrep; i++) {
+                /* Into the output folder (as Save To says), never next to a report on a card. */
                 snprintf(jobs[nj].csv, sizeof jobs[nj].csv, "%s", reports[i]);
                 char d[1024]; snprintf(d, sizeof d, "%s", reports[i]);
                 char *sl = strrchr(d, '/'); if (sl) *sl = 0;
-                snprintf(jobs[nj].out, sizeof jobs[nj].out, "%s_Conformed", d);
+                const char *folder = strrchr(d, '/'); folder = folder ? folder + 1 : d;
+                snprintf(jobs[nj].out, sizeof jobs[nj].out, "%s/%s_Conformed", j->co.out, folder);
                 nj++;
             }
+            /* Selected imported WAVs: one job per folder they were imported from, with a list of
+               just those files (in sound report form), read from that folder. */
+            for (int i = 0; i < j->nwav && nj < 256; i++) {
+                char root[1024] = "", rel[1024];
+                mutex_lock(g_lock);
+                for (int k = 0; k < g_nimp; k++) if (!strcmp(g_imp[k].path, j->wavs[i])) { snprintf(root, sizeof root, "%s", g_imp[k].root); break; }
+                mutex_unlock(g_lock);
+                size_t rl = strlen(root);
+                if (!rl || strncmp(j->wavs[i], root, rl) || j->wavs[i][rl] != '/') continue;
+                snprintf(rel, sizeof rel, "%s", j->wavs[i] + rl + 1);
+                int k = 0; while (k < nj && strcmp(jobs[k].rec, root)) k++;
+                if (k == nj) {
+                    snprintf(jobs[nj].rec, sizeof jobs[nj].rec, "%s", root);
+                    snprintf(jobs[nj].csv, sizeof jobs[nj].csv, "%s/conform-list-%d.csv", g_cfg, nj);
+                    char nm[256]; volume_name(root, nm, sizeof nm);
+                    for (char *c = nm; *c; c++) if (*c == ':') *c = '_';
+                    snprintf(jobs[nj].out, sizeof jobs[nj].out, "%s/%s_Conformed", j->co.out, nm);
+                    FILE *f = fopen(jobs[nj].csv, "w");
+                    if (!f) { app_log("Couldn't write the list of files to conform (%s)", jobs[nj].csv); continue; }
+                    fputs("FileID,File\n", f); fclose(f);
+                    nj++;
+                }
+                FILE *f = fopen(jobs[k].csv, "a");
+                if (f) { fprintf(f, "%d,\"%s\"\n", i + 1, rel); fclose(f); }
+            }
         }
-        double base = (!merge && !j->recdir[0] && !j->report[0]) ? 0.5 : 0.0;
+        double base = first_convert ? 0.5 : 0.0;
         int written = 0;
         for (int i = 0; i < nj; i++) {
             mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
@@ -844,9 +876,10 @@ static void *job_main(void *arg) {
         if (!nj) app_log("Nothing to conform: no sound report was written.");
         mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
         app_log(cancel ? "Stopped." : "Conform done: %d file(s), see ConformReport.csv", written);
+        for (int i = 0; i < nj; i++) if (!strncmp(jobs[i].csv, g_cfg, strlen(g_cfg)) && strstr(jobs[i].csv, "/conform-list-")) remove(jobs[i].csv);
         free(jobs);
     }
-    free(j->refs); free(j);
+    job_free(j);
     mutex_lock(g_lock); g_job.running = 0; g_job.progress = 1; g_job.label[0] = 0; mutex_unlock(g_lock);
     return NULL;
 }
@@ -1183,13 +1216,19 @@ static void handler(request *r, response *s) {
         job_t *j = calloc(1, sizeof *j);
         j->kind = conform;
         j->nrefs = read_refs(r, &j->refs);
+        if (conform) {
+            static const char *wv[20000];
+            int nw = req_params(r, "wav", wv, 20000);
+            j->wavs = calloc((size_t)nw + 1, sizeof *j->wavs);
+            for (int i = 0; i < nw && j->wavs; i++) { snprintf(j->wavs[j->nwav], sizeof j->wavs[0], "%s", wv[i]); path_normalize(j->wavs[j->nwav]); j->nwav++; }
+        }
         read_conv_opts(r, &j->co, conform);
-        if (!j->co.out[0]) { free(j->refs); free(j); resp_error(s, 400, "Choose an output folder first."); return; }
-        if (!valid_tc(j->co.from) || !valid_tc(j->co.to)) { free(j->refs); free(j); resp_error(s, 400, "Timecodes must be HH:MM:SS:FF, or empty."); return; }
+        if (!j->co.out[0]) { job_free(j); resp_error(s, 400, "Choose an output folder first."); return; }
+        if (!valid_tc(j->co.from) || !valid_tc(j->co.to)) { job_free(j); resp_error(s, 400, "Timecodes must be HH:MM:SS:FF, or empty."); return; }
         if (!conform) {
-            if (!j->nrefs) { free(j->refs); free(j); resp_error(s, 400, "Select at least one take to convert."); return; }
+            if (!j->nrefs) { job_free(j); resp_error(s, 400, "Select at least one take to convert."); return; }
             app_log("Converting %d take(s) to %s", j->nrefs, j->co.out);
-            if (start_job(j, "Converting")) { free(j->refs); free(j); resp_error(s, 409, "Card Pull is already working."); return; }
+            if (start_job(j, "Converting")) { job_free(j); resp_error(s, 409, "Card Pull is already working."); return; }
         } else {
             cp_conform_options_default(&j->cf);
             const char *m = req_param(r, "mode");
@@ -1206,17 +1245,18 @@ static void handler(request *r, response *s) {
             j->cf.replace_track = j->replace[0] ? j->replace : NULL;
             snprintf(j->day, sizeof j->day, "%s", (v = req_param(r, "day")) ? v : "");
             j->cf.only_date = (j->cf.mode == CP_CONFORM_MERGE_TX && j->day[0]) ? j->day : NULL;
-            snprintf(j->report, sizeof j->report, "%s", (v = req_param(r, "report")) ? v : ""); path_normalize(j->report);
+            /* "soundReport", not "report": that's the Convert setting (write a sound report), sent too */
+            snprintf(j->report, sizeof j->report, "%s", (v = req_param(r, "soundReport")) ? v : ""); path_normalize(j->report);
             snprintf(j->recdir, sizeof j->recdir, "%s", (v = req_param(r, "recdir")) ? v : ""); path_normalize(j->recdir);
             int ntx = 0; for (int i = 0; i < g_ncards; i++) ntx += g_cards[i].tx;
             const char *err = !ntx ? "Load a transmitter card to conform."
-                            : (j->cf.mode != CP_CONFORM_MERGE_TX && !j->recdir[0] && !j->report[0] && !j->nrefs) ? "Select recorder takes to conform, or choose recorder files."
+                            : (j->cf.mode != CP_CONFORM_MERGE_TX && !j->recdir[0] && !j->report[0] && !j->nrefs && !j->nwav) ? "Select the recorder files to conform (recorder takes or imported WAVs), or choose a sound report or mirror card under Recorder Files."
                             : NULL;
-            if (err) { free(j->refs); free(j); resp_error(s, 400, err); return; }
+            if (err) { job_free(j); resp_error(s, 400, err); return; }
             app_log("Conforming with %d transmitter card(s)", ntx);
-            int first_convert = j->cf.mode != CP_CONFORM_MERGE_TX && !j->recdir[0] && !j->report[0];
+            int first_convert = j->cf.mode != CP_CONFORM_MERGE_TX && !j->recdir[0] && !j->report[0] && j->nrefs > 0;
             if (start_job(j, first_convert ? "Converting" : (j->cf.mode == CP_CONFORM_MERGE_TX ? "Merging" : "Conforming"))) {
-                free(j->refs); free(j); resp_error(s, 409, "Card Pull is already working."); return;
+                job_free(j); resp_error(s, 409, "Card Pull is already working."); return;
             }
             if (first_convert) job_begin_phase("Converting", 0, 0.5);
         }

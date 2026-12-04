@@ -989,7 +989,7 @@ struct InspectorView: View {
         if model.conformMode == .merge { return selectedDayCode == nil ? "Merge Transmitters" : "Merge This Day" }
         if model.conformRecorderFolder != nil { return "Conform Folder" }
         if model.conformReport != nil { return "Conform Sound Report" }
-        let n = model.takes.filter { model.selection.contains($0.id) && !$0.isTX && !$0.isImported }.count
+        let n = model.takes.filter { model.selection.contains($0.id) && !$0.isTX }.count     // recorder takes and imported WAVs
         return n == 0 ? "Conform" : "Conform \(n) File\(n == 1 ? "" : "s")"
     }
 }

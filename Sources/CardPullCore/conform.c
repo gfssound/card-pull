@@ -1005,8 +1005,24 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
     else dirname_of(rdir, sizeof rdir, o->report_csv);
     int from_folder = !o->report_csv || !o->report_csv[0];
     int nr = from_folder ? scan_wavs(rdir, o->out_dir, &rows, err, errlen) : read_report(o->report_csv, &rows, err, errlen);
+    if (!from_folder) {
+        /* A report Card Pull can't use (another recorder's layout, or its files renamed or moved
+           away): conform every WAV in the report's folder instead of writing nothing. */
+        int found = 0;
+        for (int i = 0; i < nr && !found; i++) {
+            char path[1800]; snprintf(path, sizeof path, "%s/%s", rdir, rows[i].file);
+            cp_stat_t st; if (!cp_stat(path, &st)) found = 1;
+        }
+        if (!found) {
+            const char *base = strrchr(o->report_csv, '/'); base = base ? base + 1 : o->report_csv;
+            logf_(o, nr < 0 ? "%s isn't a sound report Card Pull can read; conforming every WAV in its folder"
+                            : "%s lists no WAV files in its folder; conforming every WAV in its folder", base);
+            free(rows); rows = NULL;
+            nr = scan_wavs(rdir, o->out_dir, &rows, err, errlen);
+            if (nr >= 0) { from_folder = 1; logf_(o, "%d WAV file(s) in %s", nr, rdir); }
+        }
+    } else if (nr >= 0) logf_(o, "%d WAV file(s) in %s", nr, rdir);
     if (nr < 0) return -1;
-    if (from_folder) logf_(o, "%d WAV file(s) in %s", nr, rdir);
     if (mkdir_p(o->out_dir)) { free(rows); seterr(err, errlen, "can't create %s", o->out_dir); return -1; }
 
     pres (*res)[MAX_TX * 4] = calloc((size_t)nr + 1, sizeof *res);

@@ -168,9 +168,9 @@ Conform takes the audio a transmitter recorded onto its own card and lines it up
 
 **Recorder Files** (every mode except Merge) says where the recorder audio comes from:
 
-- **Selected Recorder Takes**: the takes ticked in the list, converted to poly WAV first. The progress window shows **Step 1 of 2** (converting), then **Step 2 of 2** (conforming).
+- **Selected Recorder Takes**: the takes ticked in the list. Takes from a recorder card are converted to poly WAV first (the progress window shows **Step 1 of 2**, converting, then **Step 2 of 2**, conforming); WAV files from a mirror card or an imported folder are conformed as they are.
 - **Mirror Card or BWF Folder…**: every WAV in the folder, used as it is. Nothing is written to that folder.
-- **Sound Report…**: an existing `SoundReport_….csv`, with its WAV files in the same folder.
+- **Sound Report…**: an existing `SoundReport_….csv`, with its WAV files in the same folder. If Card Pull can't read the report (another recorder's layout, say) or finds none of the files it lists, it conforms every WAV in the report's folder instead, and says so in the Log.
 
 **Replace a Track** adds **Track to Replace** (a list of the recorder's track names, or **Matching Track (Automatic)**, which replaces the track that best matches the transmitter). It also adds **Match the Replaced Track's Level**.
 
@@ -180,7 +180,7 @@ Conform takes the audio a transmitter recorded onto its own card and lines it up
 
 **Measure Latency and Drift** (on by default) places each transmitter take by timecode, then measures the exact delay against the recorder tracks and removes it. It measures two ways, plain cross-correlation and GCC-PHAT (which treats every frequency equally), and uses whichever gives the more consistent result across the take; the report says which. Under **More Options**, an offset in milliseconds is used when a file can't be measured (or always, with measuring off). **Merge Transmitters** places takes by timecode only. With a day selected in the sidebar it merges just that day; otherwise every day.
 
-Results go in `‹output›/‹recorder folder›_Conformed`, or `Merged_‹date›` for Merge. Each run writes a `ConformReport.csv`; Transmitters Only and Merge also write a sound report. After a run, **Measured** in the panel lists each file's matched track and latency.
+Results go in `‹output›/‹recorder folder›_Conformed` (always in your output folder, never next to a sound report or on a card), or `Merged_‹date›` for Merge. If Conform can't start (nothing to conform, no transmitter card), a window says why. Each run writes a `ConformReport.csv`; Transmitters Only and Merge also write a sound report. After a run, **Measured** in the panel lists each file's matched track and latency.
 
 ## Checking sync
 

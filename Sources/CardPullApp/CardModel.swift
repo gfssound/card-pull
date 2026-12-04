@@ -240,8 +240,19 @@ final class CardModel: ObservableObject {
     /// Stop was clicked; the current take finishes first.
     @Published var stopping = false
 
+    /// The job window shows why a Convert / Conform didn't start (no files written, nothing to show in Finder).
+    @Published var jobNotStarted = false
+
+    /// Convert / Conform can't start: say why in the job window, not just in the Log.
+    func refuseJob(_ title: String, _ why: String) {
+        append(why)
+        openJobPanel(title: title, output: outputFolder?.path ?? "")
+        jobNotStarted = true
+        finishJobPanel(why, problem: true)
+    }
+
     func openJobPanel(title: String, output: String) {
-        jobTitle = title; jobOutput = output; jobStarted = Date()
+        jobTitle = title; jobOutput = output; jobStarted = Date(); jobNotStarted = false
         jobResult = nil; jobProblem = false; stopping = false
         jobPanelShown = true; jobHidden = false
     }
@@ -962,20 +973,20 @@ final class CardModel: ObservableObject {
                         format: forcePolyReport ? .wav : outputFormat, bitrate: bitrate)
     }
 
-    private func validRanges() -> Bool {
+    private func validRanges(_ job: String) -> Bool {
         for (name, tc) in [("From", tcFrom), ("To", tcTo)] where !tc.isEmpty && !Self.isValidTimecode(tc) {
-            append("\(name) timecode '\(tc)' isn't valid. Use HH:MM:SS:FF, or leave it empty."); return false
+            refuseJob(job, "\(name) timecode '\(tc)' isn't valid. Use HH:MM:SS:FF, or leave it empty."); return false
         }
         return true
     }
 
     func convertSelected() {
-        guard !isPreparingPlayback else { append("Wait a moment: a take is being prepared for Playback."); return }
-        guard let out = outputFolder else { append("Choose an output folder first."); return }
+        guard !isPreparingPlayback else { refuseJob("Convert", "Wait a moment: a take is being prepared for Playback."); return }
+        guard let out = outputFolder else { refuseJob("Convert", "Choose an output folder first."); return }
         let rows = takes.filter { selection.contains($0.id) && !$0.isImported }
             .sorted { ($0.card, $0.folder, $0.slot) < ($1.card, $1.folder, $1.slot) }
-        guard !rows.isEmpty else { append("Select at least one take to convert."); return }
-        guard validRanges() else { return }
+        guard !rows.isEmpty else { refuseJob("Convert", "Select at least one take to convert."); return }
+        guard validRanges("Convert") else { return }
         let opts = currentOptions(outDir: out.path)
         let cardsByID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
         let flag = CancelFlag(); cancelFlag = flag
@@ -1053,23 +1064,31 @@ final class CardModel: ObservableObject {
     /// card), a chosen sound report, or else the selected recorder takes, converted first.
     /// `dayCode` limits merge mode to one day (MMDDYY).
     func conform(dayCode: String?) {
-        guard !isPreparingPlayback else { append("Wait a moment: a take is being prepared for Playback."); return }
-        guard let out = outputFolder else { append("Choose an output folder first."); return }
+        guard !isPreparingPlayback else { refuseJob("Conform", "Wait a moment: a take is being prepared for Playback."); return }
+        guard let out = outputFolder else { refuseJob("Conform", "Choose an output folder first."); return }
         let tx = transmitterCards
-        guard !tx.isEmpty else { append("Load a transmitter card to conform."); return }
+        guard !tx.isEmpty else { refuseJob("Conform", "Load a transmitter card to conform."); return }
         let mode = conformMode
         var reportPaths: [String] = []
         var recRows: [TakeRow] = []
+        var importedJobs: [(csv: String, rec: String, out: String)] = []
         let recFolder = mode == .merge ? nil : conformRecorderFolder
         if mode != .merge && recFolder == nil {
             if let r = conformReport { reportPaths = [r.path] }
             else {
+                // Selected recorder-card takes are converted first; selected WAVs (from a mirror
+                // card or an imported folder) are conformed as they are.
                 recRows = takes.filter { selection.contains($0.id) && !$0.isTX && !$0.isImported }
                     .sorted { ($0.card, $0.folder, $0.slot) < ($1.card, $1.folder, $1.slot) }
-                guard !recRows.isEmpty else {
-                    append("Select recorder takes to conform, or choose a sound report."); return
+                let wavs = takes.filter { selection.contains($0.id) && $0.isImported }
+                guard !recRows.isEmpty || !wavs.isEmpty else {
+                    refuseJob("Conform", "Select the recorder files to conform (recorder takes or imported WAVs), or choose a sound report or mirror card under Recorder Files."); return
                 }
-                guard validRanges() else { return }
+                if !recRows.isEmpty { guard validRanges("Conform") else { return } }
+                importedJobs = Self.importedConformJobs(wavs, out: out)
+                guard importedJobs.count == Set(wavs.map(\.importRoot)).count else {
+                    refuseJob("Conform", "Couldn't write the list of selected WAV files to conform."); return
+                }
             }
         }
         let convOpts = currentOptions(outDir: out.path, forcePolyReport: true)
@@ -1080,7 +1099,7 @@ final class CardModel: ObservableObject {
                                        matchLevel: conformMatchLevel, outRate: outputRate == .keep ? 48000 : UInt32(outputRate.rawValue),
                                        bits: bitDepth.rawValue, dayCode: mode == .merge ? (dayCode ?? "") : "")
         let flag = CancelFlag(); cancelFlag = flag
-        let givenReports = reportPaths, recTakes = recRows
+        let givenReports = reportPaths, recTakes = recRows, wavJobs = importedJobs
         isConforming = true; isConverting = true; progress = 0
         let conformPhase = mode == .merge ? "Merging" : "Conforming"
         if recRows.isEmpty { beginPhase(conformPhase, base: 0, share: 1) } else { beginPhase("Converting", base: 0, share: 0.5) }
@@ -1105,7 +1124,11 @@ final class CardModel: ObservableObject {
                 // Written to the output folder, never onto the mirror card.
                 jobs = [(csv: "", rec: f.path, out: out.appendingPathComponent(f.lastPathComponent + "_Conformed").path)]
             } else {
-                jobs = reports.map { (csv: $0, rec: "", out: URL(fileURLWithPath: $0).deletingLastPathComponent().path + "_Conformed") }
+                // Into the output folder (as Save To says), never next to a report on a card.
+                jobs = reports.map { r in
+                    let folder = URL(fileURLWithPath: r).deletingLastPathComponent().lastPathComponent
+                    return (csv: r, rec: "", out: out.appendingPathComponent(folder + "_Conformed").path)
+                } + wavJobs
             }
             if !recTakes.isEmpty && !jobs.isEmpty {
                 await MainActor.run { self.beginPhase(conformPhase, base: 0.5, share: 0.5) }
@@ -1151,6 +1174,30 @@ final class CardModel: ObservableObject {
                 self.finishJobPanel(msg, problem: cancelled || failedTotal > 0 || jobs.isEmpty)
             }
         }
+    }
+
+    /// Selected imported WAVs as conform jobs, one per folder they were imported from: a list of
+    /// the files (in sound report form, so only those are conformed), read from that folder,
+    /// written to <output>/<folder>_Conformed.
+    static func importedConformJobs(_ rows: [TakeRow], out: URL) -> [(csv: String, rec: String, out: String)] {
+        var jobs: [(csv: String, rec: String, out: String)] = []
+        var roots: [String] = []
+        for r in rows where !roots.contains(r.importRoot) { roots.append(r.importRoot) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("CardPullConform", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for root in roots {
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            let files = rows.filter { $0.importRoot == root }.map { r in
+                r.filePath.hasPrefix(prefix) ? String(r.filePath.dropFirst(prefix.count)) : (r.filePath as NSString).lastPathComponent
+            }
+            var csv = "FileID,File\n"
+            for (i, f) in files.enumerated() { csv += "\(i + 1),\"\(f)\"\n" }
+            let list = dir.appendingPathComponent(UUID().uuidString + ".csv")
+            guard (try? csv.write(to: list, atomically: true, encoding: .utf8)) != nil else { continue }
+            let name = (root as NSString).lastPathComponent
+            jobs.append((csv: list.path, rec: root, out: out.appendingPathComponent((name.isEmpty ? "Recorder" : name) + "_Conformed").path))
+        }
+        return jobs
     }
 
     nonisolated static func isValidTimecode(_ s: String) -> Bool {
