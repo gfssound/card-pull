@@ -68,14 +68,14 @@ Use **Find Cards** for cards in a card reader, **Add Cards** for a card or folde
 | **Import Audio** | WAV / BWF files, or folders of them, up to four folders deep | Anywhere you choose |
 
 - **Transmitter cards** hold one folder per transmitter unit. Each unit appears as its own card, named after the unit (LAV02, BOOM01).
-- **Mirror cards** (a recorder's second card of Broadcast WAV files): Find Cards lists their files under **Imported Audio**, one row per folder, checks them for RF dropouts like any imported file, and sets the card as the **Recorder Files** source for Conform.
+- **Mirror cards** (a recorder's second card of Broadcast WAV files): Find Cards lists their files under the card's name (for example **MIRROR128**), checks them for RF dropouts like any imported file, and sets the card as the **Recorder Files** source for Conform.
 - **Imported files** appear with a grey **WAV** badge, at their own date and timecode, next to the card takes. You can select them, play them and remove them; Convert and Conform work from cards, so they skip imported files. Each imported file is also checked for RF dropouts (see [RF dropout check](#rf-dropout-check)).
 
-In the Card & Folder view, imported files are grouped under **Imported Audio**, by the folder they came from.
+In the Card & Folder view, each folder you imported (or mirror card) has a row of its own, named after it, like a card. If it holds several folders of WAVs, click its arrow to see them.
 
-![The Card & Folder view with the Imported Audio group](images/06-card-view.png)
+![The Card & Folder view with a mirror card's row](images/06-card-view.png)
 
-*The Card & Folder view: the recorder card's folders, and five imported files from a mirror card under Imported Audio.*
+*The Card & Folder view: a recorder card, a transmitter card, and the mirror card MIRROR128 with its day folders, its 12 files listed.*
 
 ## Browsing takes
 

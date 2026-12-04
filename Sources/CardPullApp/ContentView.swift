@@ -286,6 +286,7 @@ struct ContentView: View {
     @State private var showLog = false
     @State private var selectedGroup: String? = nil
     @State private var expandedCards = Set<UUID>()        // cards start collapsed
+    @State private var expandedRoots = Set<String>()      // imported folders with folders inside
     @State private var toggledMonths = Set<String>()      // newest month starts open, others closed
     @State private var anchorID: TakeRow.ID? = nil
     @AppStorage("groupBy") private var groupBy = "date"
@@ -295,6 +296,7 @@ struct ContentView: View {
     @State private var showDrops = false
     private static let allKey = "__all__"
     private static let cardPrefix = "card|"
+    private static let rootPrefix = "root|"
     private static let datePrefix = "date|"
 
     private var theme: Theme {
@@ -392,6 +394,10 @@ struct ContentView: View {
         if key.hasPrefix(Self.cardPrefix) {
             let id = String(key.dropFirst(Self.cardPrefix.count))
             return model.takes.filter { $0.cardID.uuidString == id }
+        }
+        if key.hasPrefix(Self.rootPrefix) {
+            let root = String(key.dropFirst(Self.rootPrefix.count))
+            return model.takes.filter { $0.isImported && $0.importRoot == root }
         }
         return model.takes.filter { $0.folderKey == key }
     }
@@ -612,38 +618,61 @@ struct ContentView: View {
         if !model.importedRows.isEmpty { importedGroup(t) }
     }
 
-    /// "Imported Audio" in the Card & Folder view, with a row per source folder.
+    /// Imported audio in the Card & Folder view: a row per folder imported (or mirror card), like a
+    /// card's, with its own folders underneath when it has more than one.
     @ViewBuilder private func importedGroup(_ t: Theme) -> some View {
-        let id = CardModel.importedCardID
-        let open = expandedCards.contains(id)
-        let key = Self.cardPrefix + id.uuidString
-        HStack(spacing: 0) {
-            Button {
-                if open { expandedCards.remove(id) } else { expandedCards.insert(id) }
-            } label: {
-                Image(systemName: open ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 9, weight: .bold)).foregroundColor(t.sub)
-                    .frame(width: 18, height: 30).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            sideRow(t, selected: selectedGroup == key, indent: 4, action: { selectedGroup = key }) {
-                Image(systemName: "waveform").foregroundColor(selectedGroup == key ? .white : t.sub)
-                Text("Imported Audio").fontWeight(.semibold).lineLimit(1)
-                Spacer()
-                Badge(isTX: false, imported: true)
-            }
-        }
-        .contextMenu { Button("Remove Imported Audio") { model.removeImportedAudio() } }
-        if open {
-            ForEach(model.folders.filter { $0.cardID == id }) { f in
-                sideRow(t, selected: selectedGroup == f.id, indent: 36, action: { selectedGroup = f.id }) {
-                    Text(f.name).lineLimit(1)
-                    Spacer()
-                    Text("\(f.takeIDs.count)").foregroundColor(selectedGroup == f.id ? .white : t.sub)
+        let rows = model.takes.filter { $0.isImported }
+        let roots = rows.reduce(into: [String]()) { if !$0.contains($1.importRoot) { $0.append($1.importRoot) } }
+        ForEach(roots, id: \.self) { root in
+            let mine = rows.filter { $0.importRoot == root }
+            let ids = mine.map(\.id)
+            let subs = model.folders.filter { f in f.cardID == CardModel.importedCardID && mine.contains { $0.folderKey == f.id } }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            let nested = subs.count > 1 || subs.first.map { $0.id != "\(CardModel.importedCardID.uuidString)|\(root)" } ?? false
+            let open = expandedRoots.contains(root)
+            let key = Self.rootPrefix + root
+            HStack(spacing: 0) {
+                Button {
+                    if open { expandedRoots.remove(root) } else { expandedRoots.insert(root) }
+                } label: {
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .bold)).foregroundColor(t.sub)
+                        .frame(width: 18, height: 30).contentShape(Rectangle())
+                        .opacity(nested ? 1 : 0)
                 }
-                .monospacedDigit()
+                .buttonStyle(.plain)
+                .disabled(!nested)
+                sideRow(t, selected: selectedGroup == key, indent: 4, action: { selectedGroup = key }) {
+                    Image(systemName: "folder").foregroundColor(selectedGroup == key ? .white : t.sub)
+                    Text(Self.rootName(root)).fontWeight(.semibold).lineLimit(1)
+                    Spacer()
+                    Badge(isTX: false, imported: true)
+                }
+            }
+            .help(root)
+            .contextMenu {
+                Button("Select All Files in \(Self.rootName(root))") { model.select(ids) }
+                Button("Deselect Files in \(Self.rootName(root))") { model.deselect(ids) }
+                Divider()
+                Button("Remove \(Self.rootName(root))") { model.removeTakes(Set(ids)) }.disabled(model.isBusy)
+            }
+            if nested && open {
+                ForEach(subs) { f in
+                    sideRow(t, selected: selectedGroup == f.id, indent: 36, action: { selectedGroup = f.id }) {
+                        Text(f.name).lineLimit(1)
+                        Spacer()
+                        Text("\(f.takeIDs.count)").foregroundColor(selectedGroup == f.id ? .white : t.sub)
+                    }
+                    .monospacedDigit()
+                }
             }
         }
+    }
+
+    /// "MIRROR128" for /Volumes/MIRROR128, "/" for the root.
+    static func rootName(_ path: String) -> String {
+        let n = (path as NSString).lastPathComponent
+        return n.isEmpty ? path : n
     }
 
     // MARK: main
@@ -653,6 +682,9 @@ struct ContentView: View {
         if let d = selectedDay { return RecDate.long(d) }
         if key.hasPrefix(Self.cardPrefix) {
             if key == Self.cardPrefix + CardModel.importedCardID.uuidString { return "Imported Audio" }
+        }
+        if key.hasPrefix(Self.rootPrefix) { return Self.rootName(String(key.dropFirst(Self.rootPrefix.count))) }
+        if key.hasPrefix(Self.cardPrefix) {
             return model.cards.first { Self.cardPrefix + $0.id.uuidString == key }?.displayName ?? ""
         }
         return model.folders.first { $0.id == key }?.name ?? ""

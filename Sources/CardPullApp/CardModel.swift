@@ -63,6 +63,8 @@ struct TakeRow: Identifiable, Hashable {
     /// WAV/BWF file imported from outside a card (listed only; not converted or conformed).
     var isImported = false
     var filePath = ""
+    /// The folder (or mirror card) an imported file was imported from: its row in the sidebar.
+    var importRoot = ""
 
     var source: String { isImported ? "WAV" : (isTX ? "TX" : "REC") }
     var takeLabel: String {
@@ -81,7 +83,8 @@ struct TakeRow: Identifiable, Hashable {
                          : String(format: "%d:%02d", s / 60, s % 60)
     }
     var slotText: String { String(format: "%03d", slot) }
-    var folderKey: String { "\(cardID.uuidString)|\(folder)" }
+    /// Imported files group by their folder's full path, so two imports with a same-named folder stay apart.
+    var folderKey: String { isImported ? "\(cardID.uuidString)|" + (filePath as NSString).deletingLastPathComponent : "\(cardID.uuidString)|\(folder)" }
 }
 
 /// A recorder folder shown in the sidebar.
@@ -365,28 +368,35 @@ final class CardModel: ObservableObject {
 
     func importAudio(_ urls: [URL]) {
         let fm = FileManager.default
-        var files: [URL] = []
-        func scan(_ u: URL, depth: Int) {
+        var files: [(url: URL, root: String)] = []
+        func scan(_ u: URL, depth: Int, root: String) {
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: u.path, isDirectory: &isDir) else { return }
             if isDir.boolValue {
                 guard depth < 4, let names = try? fm.contentsOfDirectory(atPath: u.path) else { return }
-                for n in names.sorted() where !n.hasPrefix(".") { scan(u.appendingPathComponent(n), depth: depth + 1) }
+                for n in names.sorted() where !n.hasPrefix(".") { scan(u.appendingPathComponent(n), depth: depth + 1, root: root) }
             } else if u.pathExtension.lowercased() == "wav" {
-                files.append(u)
+                files.append((u, root))
             }
         }
-        urls.forEach { scan($0, depth: 0) }
+        // Each folder imported (or mirror card) is a row in the sidebar; a file on its own goes under its folder.
+        for u in urls {
+            var isDir: ObjCBool = false
+            let dir = fm.fileExists(atPath: u.path, isDirectory: &isDir) && isDir.boolValue
+            scan(u, depth: 0, root: dir ? u.path : u.deletingLastPathComponent().path)
+        }
         var added = 0, failed = 0
         var newPaths: [String] = []
         var rows = importedRows
-        for u in files {
+        for (u, root) in files {
             let id = Self.importedPrefix + u.path
             if rows.contains(where: { $0.id == id }) { continue }
             var info = cp_wav_info()
             var err = [CChar](repeating: 0, count: 256)
             guard cp_wav_info_read(u.path, &info, &err, 256) == 0 else { failed += 1; continue }
-            rows.append(Self.importedRow(u, info, index: rows.count))
+            var row = Self.importedRow(u, info, index: rows.count)
+            row.importRoot = root
+            rows.append(row)
             added += 1
             newPaths.append(u.path)
         }

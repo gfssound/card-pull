@@ -46,6 +46,7 @@ static int      g_nreports;
 /* audio imported from outside a card (listed only) */
 typedef struct {
     char path[1024]; cp_wav_info w; uint64_t bytes;
+    char root[1024];                /* the folder imported (or mirror card): its row in the sidebar */
     int drop_state;                 /* RF dropout check: 0 queued, 1 checking, 2 done, -1 couldn't */
     cp_dropout_report drop;
     int drop_batch;                 /* which check it belongs to (files queued together) */
@@ -150,7 +151,7 @@ static int mirror_scan(const char *dir, int depth, int *checked) {
     return found;
 }
 
-static int import_one(const char *path) {
+static int import_one(const char *path, const char *root) {
     for (int i = 0; i < g_nimp; i++) if (!strcmp(g_imp[i].path, path)) return 0;
     cp_wav_info w; char err[256];
     if (cp_wav_info_read(path, &w, err, sizeof err)) return -1;
@@ -162,10 +163,11 @@ static int import_one(const char *path) {
     imported_t *m = &g_imp[g_nimp++];
     memset(m, 0, sizeof *m);
     snprintf(m->path, sizeof m->path, "%s", path); m->w = w;
+    snprintf(m->root, sizeof m->root, "%s", root);
     struct stat st; m->bytes = stat(path, &st) == 0 ? (uint64_t)st.st_size : 0;
     return 1;
 }
-static void import_scan(const char *path, int depth, int *added, int *failed) {
+static void import_scan(const char *path, const char *root, int depth, int *added, int *failed) {
     if (dir_exists(path)) {
         if (depth >= 4) return;
         DIR *d = opendir(path); if (!d) return;
@@ -173,14 +175,14 @@ static void import_scan(const char *path, int depth, int *added, int *failed) {
         while ((e = readdir(d))) {
             if (e->d_name[0] == '.') continue;
             char p[1100]; snprintf(p, sizeof p, "%s/%s", path, e->d_name);
-            import_scan(p, depth + 1, added, failed);
+            import_scan(p, root, depth + 1, added, failed);
         }
         closedir(d);
         return;
     }
     size_t l = strlen(path);
     if (l < 5 || strcasecmp(path + l - 4, ".wav")) return;
-    int r = import_one(path);
+    int r = import_one(path, root);
     if (r > 0) (*added)++; else if (r < 0) (*failed)++;
 }
 
@@ -298,7 +300,7 @@ static void takes_json(buf *b) {
         js_kbool(b, "tx", 0); js_kstr(b, "unit", "");
         char ub[16] = ""; if (w->has_ub) snprintf(ub, sizeof ub, "%08X", w->userbits); js_kstr(b, "ub", ub);
         js_knum(b, "startSec", w->rate ? (double)w->tref / w->rate : 0);
-        js_kbool(b, "imported", 1); js_kstr(b, "file", g_imp[i].path); js_kstr(b, "date", w->date);
+        js_kbool(b, "imported", 1); js_kstr(b, "file", g_imp[i].path); js_kstr(b, "root", g_imp[i].root); js_kstr(b, "date", w->date);
         const imported_t *m = &g_imp[i];
         js_kstr(b, "dropState", m->drop_state == 2 ? "done" : m->drop_state < 0 ? "failed" : "checking");
         js_key(b, "drops"); js_open(b, '[');
@@ -1117,7 +1119,12 @@ static void handler(request *r, response *s) {
         const char *vals[256]; int n = req_params(r, "path", vals, 256);
         int added = 0, failed = 0;
         mutex_lock(g_lock);
-        for (int i = 0; i < n; i++) { char p[1024]; snprintf(p, sizeof p, "%s", vals[i]); path_normalize(p); import_scan(p, 0, &added, &failed); }
+        for (int i = 0; i < n; i++) {
+            char p[1024]; snprintf(p, sizeof p, "%s", vals[i]); path_normalize(p);
+            char root[1024]; snprintf(root, sizeof root, "%s", p);         /* a file on its own: its folder */
+            if (!dir_exists(root)) { char *e = strrchr(root, '/'); if (e && e > root) *e = 0; }
+            import_scan(p, root, 0, &added, &failed);
+        }
         if (added) g_cards_version++;
         mutex_unlock(g_lock);
         if (!added && !failed) app_log("No new WAV files to import");

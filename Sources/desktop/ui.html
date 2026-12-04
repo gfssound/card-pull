@@ -272,7 +272,7 @@ const DEFAULTS = {
 const S = {
   set: Object.assign({}, DEFAULTS), platform: '', aac: false, defaultOutput: '',
   cards: [], takes: [], byId: new Map(), cardsVersion: 0, hidden: new Set(),
-  sel: null, months: new Set(), openCards: new Set(), filter: 'All', query: '', picked: new Set(), anchor: null,
+  sel: null, months: new Set(), openCards: new Set(), openRoots: new Set(), filter: 'All', query: '', picked: new Set(), anchor: null,
   job: { running: false }, log: [], logSeq: 0, reportsSeen: 0, measured: [],
   jp: { shown: false, title: '', output: '', started: 0, ended: 0, result: null, problem: false, stopping: false, twoStep: false },
   sync: { rows: [], selected: null, center: -1, ex: null, loadedId: '', before: true, stacked: false, zoom: 75, nudge: 0, loading: false, err: '' },
@@ -301,7 +301,7 @@ async function loadTakes() {
     const d = fromUB(t.ub) || (t.tx ? null : fromFolder(t.folderName)) || (t.date && /^\d{4}-\d\d-\d\d$/.test(t.date) ? mkDate(+t.date.slice(5, 7), +t.date.slice(8, 10), +t.date.slice(2, 4)) : null);
     const id = t.card + ':' + t.index;
     return Object.assign(t, { id, dayKey: d ? d.key : -1, dayCode: d ? d.code : '', endSec: t.startSec + t.seconds, coverage: '',
-      folderKey: t.card + '|' + t.folderName, cardName: (cardName.get(t.card) || {}).label || '' });
+      folderKey: t.imported ? '-1|' + t.file.slice(0, t.file.lastIndexOf('/')) : t.card + '|' + t.folderName, cardName: (cardName.get(t.card) || {}).label || '' });
   });
   const tx = takes.filter((t) => t.tx && t.dayKey > 0);
   for (const r of takes) {
@@ -335,6 +335,7 @@ function groupRows() {
   if (!S.sel) return S.takes;
   if (S.sel.startsWith('date|')) { const d = +S.sel.slice(5); return S.takes.filter((t) => t.dayKey === d); }
   if (S.sel.startsWith('card|')) { const c = +S.sel.slice(5); return S.takes.filter((t) => t.card === c); }
+  if (S.sel.startsWith('root|')) { const r = S.sel.slice(5); return S.takes.filter((t) => t.imported && t.root === r); }
   return S.takes.filter((t) => t.folderKey === S.sel);
 }
 function visibleTakes() {
@@ -362,6 +363,25 @@ function renderChrome() {
   segOn('viewseg', S.set.view); segOn('groupseg', S.set.groupBy); segOn('tabseg', S.set.tab);
   $('files').hidden = S.set.view === 'sync' || S.set.view === 'play'; $('sync').hidden = S.set.view !== 'sync'; $('play').hidden = S.set.view !== 'play';
 }
+/* "MIRROR128" for /media/me/MIRROR128 */
+function rootName(p) { const n = p.replace(/\/+$/, '').split('/').pop(); return n || p; }
+/* Imported audio in the Card & Folder view: a row per folder imported (or mirror card), like a
+   card's, with its own folders underneath when it has more than one. */
+function importedRows() {
+  const roots = new Map();
+  for (const t of S.takes) if (t.imported) {
+    if (!roots.has(t.root)) roots.set(t.root, new Map());
+    const f = roots.get(t.root); if (!f.has(t.folderKey)) f.set(t.folderKey, { name: t.folderName, n: 0 }); f.get(t.folderKey).n++;
+  }
+  const out = [];
+  for (const [root, folders] of roots) {
+    const nested = folders.size > 1 || !folders.has('-1|' + root);
+    const open = nested && S.openRoots.has(root), key = 'root|' + root;
+    out.push(`<button class="srow${S.sel === key ? ' on' : ''}" data-act="root" data-v="${esc(root)}" title="${esc(root)}"><span class="chev">${nested ? (open ? '▾' : '▸') : ''}</span><span class="lab">${esc(rootName(root))}</span><span class="badge wav">WAV</span></button>`);
+    if (open) for (const [k, f] of [...folders].sort((a, b) => a[1].name.localeCompare(b[1].name))) out.push(`<button class="srow${S.sel === k ? ' on' : ''}" data-act="sel" data-v="${esc(k)}" style="padding-left:24px"><span class="lab">${esc(f.name)}</span><span class="r">${f.n}</span></button>`);
+  }
+  return out;
+}
 function renderSide() {
   renderRemove();
   const out = [];
@@ -386,10 +406,10 @@ function renderSide() {
     $('sidefoot').textContent = ''; $('sidefoot').hidden = true;
   } else {
     for (const c of S.cards) {
+      if (c.imported) { out.push(...importedRows()); continue; }
       const open = S.openCards.has(c.id);
       const on = S.sel === 'card|' + c.id;
       out.push(`<button class="srow${on ? ' on' : ''}" data-act="card" data-v="${c.id}"><span class="chev">${open ? '▾' : '▸'}</span><span class="lab">${esc(c.label || c.path)}</span><span class="badge ${c.imported ? 'wav' : c.tx ? 'tx' : 'rec'}">${c.imported ? 'WAV' : c.tx ? 'TX' : 'REC'}</span></button>`);
-      if (c.imported && open) out.push('<button class="srow" data-act="clearimport" style="padding-left:24px;color:var(--sub)"><span class="lab">Remove Imported Audio</span></button>');
       if (!open) continue;
       const folders = new Map();
       for (const t of S.takes) if (t.card === c.id) { if (!folders.has(t.folderKey)) folders.set(t.folderKey, { name: t.folderName, n: 0, idx: t.folder }); folders.get(t.folderKey).n++; }
@@ -406,6 +426,7 @@ function groupTitle() {
   let title = 'Card Pull';
   if (S.sel && S.sel.startsWith('date|')) title = dlong(+S.sel.slice(5));
   else if (S.sel && S.sel.startsWith('card|')) { const c = S.cards.find((x) => 'card|' + x.id === S.sel); title = c ? (c.label || c.path) : title; }
+  else if (S.sel && S.sel.startsWith('root|')) title = rootName(S.sel.slice(5));
   else if (S.sel) { const t = S.takes.find((x) => x.folderKey === S.sel); title = t ? t.folderName : title; }
   return title;
 }
@@ -640,6 +661,7 @@ document.addEventListener('click', async (e) => {
     case 'tab': setS('tab', v); renderChrome(); renderPanel(); renderFoot(); break;
     case 'month': if (S.months.has(v)) S.months.delete(v); else S.months.add(v); renderSide(); break;
     case 'sel': S.sel = v; renderSide(); renderMain(); renderPanel(); renderFoot(); break;
+    case 'root': { if (S.openRoots.has(v)) S.openRoots.delete(v); else S.openRoots.add(v); S.sel = 'root|' + v; renderSide(); renderMain(); break; }
     case 'card': { const id = +v; if (S.openCards.has(id)) S.openCards.delete(id); else S.openCards.add(id); S.sel = 'card|' + id; renderSide(); renderMain(); break; }
     case 'selall': for (const t of visibleTakes()) S.picked.add(t.id); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
     case 'clear': S.picked.clear(); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
