@@ -773,7 +773,7 @@ final class CardModel: ObservableObject {
 
     /// Scan mounted volumes for Zaxcom media: recorder cards (ZFILES/ZDIR.ZZZ), transmitter
     /// cards (<unit>/ZDIR.ZZZ) and mirror cards (the recorder's Broadcast WAV copies, which are
-    /// listed under Imported Audio and used as the recorder files for Conform).
+    /// listed in the sidebar under their own names and used as the recorder files for Conform).
     func findCards() {
         let fm = FileManager.default
         let vols = (try? fm.contentsOfDirectory(atPath: "/Volumes")) ?? []
@@ -793,9 +793,13 @@ final class CardModel: ObservableObject {
                 let d = root.appendingPathComponent(sub)
                 if fm.fileExists(atPath: d.appendingPathComponent("ZDIR.ZZZ").path) { addCard(d); found += 1; here += 1 }
             }
-            // A recorder's mirror card holds Broadcast WAV files instead.
-            if here == 0 && (try? fm.destinationOfSymbolicLink(atPath: root.path)) == nil && Self.isMirrorCard(root) {
-                mirrors.append(root)
+            // A recorder's mirror card holds Broadcast WAV files instead. A Nova's is always named
+            // Nova_<size> (e.g. Nova_128): no need to look inside, and Conform takes its recorder
+            // files from that one first.
+            let nova = v.lowercased().hasPrefix("nova_")
+            if here == 0 && (try? fm.destinationOfSymbolicLink(atPath: root.path)) == nil && (nova || Self.isMirrorCard(root)) {
+                if nova { mirrors.insert(root, at: mirrors.firstIndex { !$0.lastPathComponent.lowercased().hasPrefix("nova_") } ?? mirrors.count) }
+                else { mirrors.append(root) }
             }
         }
         if let m = mirrors.first {
@@ -809,7 +813,7 @@ final class CardModel: ObservableObject {
             for other in mirrors.dropFirst() {
                 append("Also a mirror card: \(other.lastPathComponent) (choose it under Conform ▸ Recorder files)")
             }
-            // List the mirror cards' files too, under Imported Audio (one row per folder).
+            // List the mirror cards' files too, each card a row of its own in the sidebar.
             importAudio(mirrors)
         }
         if found == 0 { append("No Zaxcom cards found in /Volumes") }

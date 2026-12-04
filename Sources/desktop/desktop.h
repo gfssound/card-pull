@@ -85,6 +85,9 @@ int      self_update_write_script(const char *path);   /* tests */         /* pr
    /media/<user>, /run/media/<user>, /mnt on Linux; /Volumes on macOS. */
 int      list_roots(char roots[][512], const char *labels[], int max);
 int      card_search_roots(char roots[][512], int max);
+/* The name a folder goes by in the sidebar: its last path component, or for a Windows drive
+   (E:/) the drive's volume label (e.g. Nova_128), else "E:". */
+void volume_name(const char *path, char *out, size_t n);
 void     path_normalize(char *p);                     /* '\' → '/' on Windows; trims trailing '/' */
 
 typedef void *(*thread_fn)(void *);

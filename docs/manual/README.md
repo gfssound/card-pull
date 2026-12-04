@@ -68,7 +68,7 @@ Use **Find Cards** for cards in a card reader, **Add Cards** for a card or folde
 | **Import Audio** | WAV / BWF files, or folders of them, up to four folders deep | Anywhere you choose |
 
 - **Transmitter cards** hold one folder per transmitter unit. Each unit appears as its own card, named after the unit (LAV02, BOOM01).
-- **Mirror cards** (a recorder's second card of Broadcast WAV files): Find Cards lists their files under the card's name (for example **MIRROR128**), checks them for RF dropouts like any imported file, and sets the card as the **Recorder Files** source for Conform.
+- **Mirror cards** (a recorder's second card of Broadcast WAV files): Find Cards lists their files under the card's name (for example **MIRROR128**), checks them for RF dropouts like any imported file, and sets the card as the **Recorder Files** source for Conform. A Nova's mirror card is always named **Nova_** plus its size (e.g. **Nova_128**), so Card Pull recognizes it by name and picks it first. On Windows, a card goes by its volume label rather than its drive letter.
 - **Imported files** appear with a grey **WAV** badge, at their own date and timecode, next to the card takes. You can select them, play them and remove them; Convert and Conform work from cards, so they skip imported files. Each imported file is also checked for RF dropouts (see [RF dropout check](#rf-dropout-check)).
 
 In the Card & Folder view, each folder you imported (or mirror card) has a row of its own, named after it, like a card. If it holds several folders of WAVs, click its arrow to see them.

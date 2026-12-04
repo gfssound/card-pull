@@ -47,6 +47,7 @@ static int      g_nreports;
 typedef struct {
     char path[1024]; cp_wav_info w; uint64_t bytes;
     char root[1024];                /* the folder imported (or mirror card): its row in the sidebar */
+    char rootName[256];             /* what that row is called (a Windows drive's volume label) */
     int drop_state;                 /* RF dropout check: 0 queued, 1 checking, 2 done, -1 couldn't */
     cp_dropout_report drop;
     int drop_batch;                 /* which check it belongs to (files queued together) */
@@ -164,6 +165,7 @@ static int import_one(const char *path, const char *root) {
     memset(m, 0, sizeof *m);
     snprintf(m->path, sizeof m->path, "%s", path); m->w = w;
     snprintf(m->root, sizeof m->root, "%s", root);
+    volume_name(root, m->rootName, sizeof m->rootName);
     struct stat st; m->bytes = stat(path, &st) == 0 ? (uint64_t)st.st_size : 0;
     return 1;
 }
@@ -214,7 +216,14 @@ static void find_cards(buf *out) {
         if (sys && !strncasecmp(roots[i], sys, 2)) continue;    /* don't wade through C:\ */
 #endif
         int checked = 0;
-        if (!here && nm < 8 && mirror_scan(roots[i], 0, &checked)) snprintf(mirrors[nm++], 512, "%s", roots[i]);
+        /* A Nova's mirror card is always named Nova_<size> (e.g. Nova_128): no need to look inside,
+           and it's the one Conform takes its recorder files from. */
+        char vn[256]; volume_name(roots[i], vn, sizeof vn);
+        int nova = !strncasecmp(vn, "Nova_", 5);
+        if (!here && nm < 8 && (nova || mirror_scan(roots[i], 0, &checked))) {
+            if (nova) { memmove(mirrors[1], mirrors[0], sizeof mirrors[0] * (size_t)nm); snprintf(mirrors[0], 512, "%s", roots[i]); nm++; }
+            else snprintf(mirrors[nm++], 512, "%s", roots[i]);
+        }
     }
     if (!added && !nm) app_log("No Zaxcom cards found");
     js_open(out, '{'); js_kint(out, "added", added);
@@ -300,7 +309,7 @@ static void takes_json(buf *b) {
         js_kbool(b, "tx", 0); js_kstr(b, "unit", "");
         char ub[16] = ""; if (w->has_ub) snprintf(ub, sizeof ub, "%08X", w->userbits); js_kstr(b, "ub", ub);
         js_knum(b, "startSec", w->rate ? (double)w->tref / w->rate : 0);
-        js_kbool(b, "imported", 1); js_kstr(b, "file", g_imp[i].path); js_kstr(b, "root", g_imp[i].root); js_kstr(b, "date", w->date);
+        js_kbool(b, "imported", 1); js_kstr(b, "file", g_imp[i].path); js_kstr(b, "root", g_imp[i].root); js_kstr(b, "rootName", g_imp[i].rootName); js_kstr(b, "date", w->date);
         const imported_t *m = &g_imp[i];
         js_kstr(b, "dropState", m->drop_state == 2 ? "done" : m->drop_state < 0 ? "failed" : "checking");
         js_key(b, "drops"); js_open(b, '[');

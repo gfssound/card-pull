@@ -364,7 +364,11 @@ function renderChrome() {
   $('files').hidden = S.set.view === 'sync' || S.set.view === 'play'; $('sync').hidden = S.set.view !== 'sync'; $('play').hidden = S.set.view !== 'play';
 }
 /* "MIRROR128" for /media/me/MIRROR128 */
-function rootName(p) { const n = p.replace(/\/+$/, '').split('/').pop(); return n || p; }
+function rootName(p) {
+  const t = S.takes.find((x) => x.imported && x.root === p && x.rootName);   /* a Windows drive goes by its volume label */
+  if (t) return t.rootName;
+  const n = p.replace(/\/+$/, '').split('/').pop(); return n || p;
+}
 /* Imported audio in the Card & Folder view: a row per folder imported (or mirror card), like a
    card's, with its own folders underneath when it has more than one. */
 function importedRows() {
@@ -677,7 +681,7 @@ document.addEventListener('click', async (e) => {
       const r = await api('cards/find', {});
       if (r.mirrors && r.mirrors.length) {
         if (!S.set.recFolder) { setS('recFolder', r.mirrors[0]); setS('recSource', 'folder'); log('Mirror card ' + r.mirrors[0] + ': set as the recorder files for Conform'); }
-        await api('import', { path: r.mirrors });      // list the mirror cards' files too, under Imported Audio
+        await api('import', { path: r.mirrors });      // list the mirror cards' files too, each a row of its own
       }
       await loadTakes(); break;
     }

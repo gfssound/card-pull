@@ -477,6 +477,25 @@ int list_roots(char roots[][512], const char *labels[], int max) {
     return n;
 }
 
+void volume_name(const char *path, char *out, size_t n) {
+    char p[1024]; snprintf(p, sizeof p, "%s", path);
+    size_t l = strlen(p);
+    while (l > 1 && (p[l - 1] == '/' || p[l - 1] == '\\')) p[--l] = 0;
+#ifdef _WIN32
+    if (l == 2 && p[1] == ':') {
+        char rootdir[4] = { p[0], ':', '\\', 0 }, lab[MAX_PATH + 1] = "";
+        if (GetVolumeInformationA(rootdir, lab, sizeof lab, NULL, NULL, NULL, NULL, 0) && *lab) snprintf(out, n, "%s", lab);
+        else snprintf(out, n, "%s", p);
+        return;
+    }
+#endif
+    const char *e = strrchr(p, '/');
+#ifdef _WIN32
+    const char *e2 = strrchr(p, '\\'); if (e2 > e) e = e2;
+#endif
+    snprintf(out, n, "%s", e && e[1] ? e + 1 : p);
+}
+
 int card_search_roots(char roots[][512], int max) {
     int n = 0;
 #ifdef _WIN32
