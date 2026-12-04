@@ -87,7 +87,7 @@ The **Date** view puts every card's takes for a shooting day in one list, sorted
 
 *November is open; Nov 12 has 27 recorder, 9 transmitter and 5 imported takes, and the red 4 shows four of them are selected.*
 
-**Card & Folder view.** Cards start collapsed. Click the arrow to see a card's folders, or click the card itself to list all of its takes. The File Filter is hidden here because a card view always shows the whole card.
+**Card & Folder view.** Cards start collapsed. Click the arrow to see a card's folders, or click the card itself to list all of its takes. A transmitter card goes by its unit's name (e.g. **LAV02**) and has no arrow, since all its takes are in one folder. The File Filter is hidden here because a card view always shows the whole card.
 
 | Column | Shows |
 | --- | --- |

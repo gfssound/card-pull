@@ -22,6 +22,8 @@ final class LoadedCard: Identifiable {
 
     var displayName: String {
         let vol = url.pathComponents.count > 2 && url.path.hasPrefix("/Volumes/") ? url.pathComponents[2] : url.lastPathComponent
+        // A transmitter card goes by its unit's name (LAV02), not the card's volume (ZAXCOMSD).
+        if cp_card_is_transmitter(handle) != 0 && !label.isEmpty { return label }
         return label.isEmpty ? vol : "\(vol) (\(label))"
     }
 }

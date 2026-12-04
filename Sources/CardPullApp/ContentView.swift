@@ -569,18 +569,24 @@ struct ContentView: View {
     @ViewBuilder private func cardList(_ t: Theme) -> some View {
         ForEach(model.cards) { card in
             let isTX = cp_card_is_transmitter(card.handle) != 0
-            let open = expandedCards.contains(card.id)
+            // A card with one folder (a transmitter's, named like the card) has nothing to open.
+            let nested = model.folders.filter { $0.cardID == card.id }.count > 1
+            let open = nested && expandedCards.contains(card.id)
             let ids = model.takes.filter { $0.cardID == card.id }.map(\.id)
             let key = Self.cardPrefix + card.id.uuidString
             HStack(spacing: 0) {
-                Button {
-                    if open { expandedCards.remove(card.id) } else { expandedCards.insert(card.id) }
-                } label: {
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .bold)).foregroundColor(t.sub)
-                        .frame(width: 18, height: 30).contentShape(Rectangle())
+                if nested {
+                    Button {
+                        if open { expandedCards.remove(card.id) } else { expandedCards.insert(card.id) }
+                    } label: {
+                        Image(systemName: open ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .bold)).foregroundColor(t.sub)
+                            .frame(width: 18, height: 30).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Color.clear.frame(width: 18, height: 30)
                 }
-                .buttonStyle(.plain)
                 sideRow(t, selected: selectedGroup == key, indent: 4, action: { selectedGroup = key }) {
                     Image(systemName: isTX ? "antenna.radiowaves.left.and.right" : "sdcard")
                         .foregroundColor(selectedGroup == key ? .white : t.sub)

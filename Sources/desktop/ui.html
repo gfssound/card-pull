@@ -411,12 +411,13 @@ function renderSide() {
   } else {
     for (const c of S.cards) {
       if (c.imported) { out.push(...importedRows()); continue; }
-      const open = S.openCards.has(c.id);
       const on = S.sel === 'card|' + c.id;
-      out.push(`<button class="srow${on ? ' on' : ''}" data-act="card" data-v="${c.id}"><span class="chev">${open ? '▾' : '▸'}</span><span class="lab">${esc(c.label || c.path)}</span><span class="badge ${c.imported ? 'wav' : c.tx ? 'tx' : 'rec'}">${c.imported ? 'WAV' : c.tx ? 'TX' : 'REC'}</span></button>`);
-      if (!open) continue;
       const folders = new Map();
       for (const t of S.takes) if (t.card === c.id) { if (!folders.has(t.folderKey)) folders.set(t.folderKey, { name: t.folderName, n: 0, idx: t.folder }); folders.get(t.folderKey).n++; }
+      const nested = folders.size > 1;            /* a card with one folder (a transmitter's) has nothing to open */
+      const open = nested && S.openCards.has(c.id);
+      out.push(`<button class="srow${on ? ' on' : ''}" data-act="card" data-v="${c.id}"><span class="chev">${nested ? (open ? '▾' : '▸') : ''}</span><span class="lab">${esc(c.label || c.path)}</span><span class="badge ${c.imported ? 'wav' : c.tx ? 'tx' : 'rec'}">${c.imported ? 'WAV' : c.tx ? 'TX' : 'REC'}</span></button>`);
+      if (!open) continue;
       for (const [k, f] of [...folders].sort((a, b) => a[1].idx - b[1].idx)) {
         out.push(`<button class="srow${S.sel === k ? ' on' : ''}" data-act="sel" data-v="${esc(k)}" style="padding-left:24px"><span class="lab">${esc(f.name)}</span><span class="r">${f.n}</span></button>`);
       }
