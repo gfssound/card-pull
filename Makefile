@@ -10,7 +10,7 @@ APP_VERSION    := $(shell sh tools/build_version.sh)
 APP_VERSION_RC := $(shell echo $(APP_VERSION) | awk -F. '{ printf "%d,%d,%d,%d", $$1, $$2, $$3, $$4 }')
 VERSION_DEFS    = -DCP_VERSION_BUILD=$(APP_VERSION) -DCP_VERSION_BUILD_RC=$(APP_VERSION_RC)
 
-CORE = Sources/CardPullCore/cardpull.c Sources/CardPullCore/trx.c Sources/CardPullCore/conform.c Sources/CardPullCore/encode.c
+CORE = Sources/CardPullCore/cardpull.c Sources/CardPullCore/trx.c Sources/CardPullCore/conform.c Sources/CardPullCore/encode.c Sources/CardPullCore/postreport.c
 HDRS = Sources/CardPullCore/include/cardpull.h Sources/CardPullCore/cp_internal.h
 LAME_SRC = $(wildcard Sources/LAME/src/*.c)
 LAME_OBJ = $(patsubst Sources/LAME/src/%.c,build/lame/%.o,$(LAME_SRC))

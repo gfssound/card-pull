@@ -249,6 +249,15 @@ static void takes_json(buf *b) {
     }
     if (g_nimp) { js_comma(b); buf_str(b, "{\"id\":-1,\"path\":\"\",\"label\":\"Imported Audio\",\"tx\":false,\"imported\":true,\"capacity\":0}"); }
     js_close(b, ']');
+    js_key(b, "postColumns"); js_open(b, '[');           /* what the post report can have */
+    for (int i = 0; i < cp_post_column_count(); i++) {
+        js_comma(b); js_open(b, '{');
+        js_kstr(b, "id", cp_post_column_id(i)); js_kstr(b, "label", cp_post_column_label(i));
+        js_kstr(b, "desc", cp_post_column_desc(i)); js_kint(b, "group", cp_post_column_group(i));
+        js_kbool(b, "def", cp_post_column_default(i));
+        js_close(b, '}');
+    }
+    js_close(b, ']');
     js_key(b, "takes"); js_open(b, '[');
     for (int i = 0; i < g_ncards; i++) {
         card_t *k = &g_cards[i];
@@ -764,6 +773,9 @@ typedef struct {
     double latency_ms;
     /* conform: selected imported WAVs (a mirror card's, say), conformed as they are */
     char (*wavs)[1024]; int nwav;
+    /* conform: the post report (see cp_write_post_report) */
+    int  post_on, post_csv, post_pdf, post_wfin, post_wffile, post_keepcr, post_keepsr;
+    char post_cols[1024], post_prod[256], post_mixer[256], post_phone[128], post_email[256], post_notes[2048], post_source[600];
 } job_t;
 
 static void job_free(job_t *j) { if (j) { free(j->refs); free(j->wavs); free(j); } }
@@ -850,7 +862,7 @@ static void *job_main(void *arg) {
             }
         }
         double base = first_convert ? 0.5 : 0.0;
-        int written = 0;
+        int written = 0, ndone = 0; char *done_dirs[256];
         for (int i = 0; i < nj; i++) {
             mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
             if (cancel) break;
@@ -866,16 +878,58 @@ static void *job_main(void *arg) {
             else {
                 written += r;
                 app_log("%d file(s) written to %s", r, jobs[i].out);
+                int hide = j->post_on && !j->post_keepcr;
+                if (j->post_on) cp_conform_tidy_reports(jobs[i].out, j->post_keepcr, j->post_keepsr);
+                if (ndone < 256) done_dirs[ndone++] = jobs[i].out;
                 if (r > 0 && !merge) {
                     mutex_lock(g_lock);
-                    if (g_nreports < 256) snprintf(g_reports[g_nreports++], 1024, "%s/ConformReport.csv", jobs[i].out);
+                    if (g_nreports < 256) snprintf(g_reports[g_nreports++], 1024, "%s/%sConformReport.csv", jobs[i].out, hide ? "." : "");
                     mutex_unlock(g_lock);
                 }
             }
         }
+        char post_note[1200] = "";
+        mutex_lock(g_lock); int stopped = g_job.cancel; mutex_unlock(g_lock);
+        if (j->post_on && !stopped && ndone && (j->post_csv || j->post_pdf || j->post_wffile)) {
+            cp_post_report_options po; cp_post_report_options_default(&po);
+            po.columns = j->post_cols; po.csv = j->post_csv; po.pdf = j->post_pdf;
+            po.workflow_in_report = j->post_wfin; po.workflow_file = j->post_wffile;
+            po.production = j->post_prod; po.mixer = j->post_mixer; po.phone = j->post_phone;
+            po.email = j->post_email; po.notes = j->post_notes; po.recorder_source = j->post_source;
+            po.app = "Card Pull " CP_VERSION;
+            po.mode = j->cf.mode; po.auto_align = j->cf.auto_align; po.match_level = j->cf.match_level;
+            po.offset_ms = j->cf.offset_ms; po.replace_track = j->cf.replace_track;
+            static char cardtxt[32][300]; const char *cards[32]; int nc = 0;
+            mutex_lock(g_lock);
+            for (int k = 0; k < g_ncards && nc < 32; k++) if (g_cards[k].tx) {
+                char vol[256]; volume_name(g_cards[k].path, vol, sizeof vol);
+                int n = cp_card_take_count(g_cards[k].c);
+                snprintf(cardtxt[nc], sizeof cardtxt[0], "%s: %d take%s on the card %s", g_cards[k].label, n, n == 1 ? "" : "s", vol);
+                cards[nc] = cardtxt[nc]; nc++;
+            }
+            mutex_unlock(g_lock);
+            po.tx_cards = cards; po.ntx = nc;
+            char wrote[4096] = "", perr[256] = "";
+            int pn = cp_write_post_report(j->co.out, (const char *const *)done_dirs, ndone, &po, wrote, sizeof wrote, perr, sizeof perr);
+            if (pn < 0) { app_log("Post report not written: %s", perr); snprintf(post_note, sizeof post_note, " The post report wasn't written: %s.", perr); }
+            else {
+                size_t l = 0; char *line = wrote;
+                l += (size_t)snprintf(post_note, sizeof post_note, " Post report: ");
+                for (int first = 1; line && *line; first = 0) {
+                    char *nl = strchr(line, '\n'); if (nl) *nl = 0;
+                    app_log("Wrote %s", line);
+                    const char *b = strrchr(line, '/'); b = b ? b + 1 : line;
+                    if (l < sizeof post_note) l += (size_t)snprintf(post_note + l, sizeof post_note - l, "%s%s", first ? "" : ", ", b);
+                    line = nl ? nl + 1 : NULL;
+                }
+                if (l < sizeof post_note) snprintf(post_note + l, sizeof post_note - l, ".");
+            }
+        }
         if (!nj) app_log("Nothing to conform: no sound report was written.");
         mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
-        app_log(cancel ? "Stopped." : "Conform done: %d file(s), see ConformReport.csv", written);
+        if (cancel) app_log("Stopped.");
+        else if (post_note[0]) app_log("Conform done: %d file(s).%s", written, post_note);
+        else app_log("Conform done: %d file(s), see ConformReport.csv", written);
         for (int i = 0; i < nj; i++) if (!strncmp(jobs[i].csv, g_cfg, strlen(g_cfg)) && strstr(jobs[i].csv, "/conform-list-")) remove(jobs[i].csv);
         free(jobs);
     }
@@ -1248,6 +1302,17 @@ static void handler(request *r, response *s) {
             /* "soundReport", not "report": that's the Convert setting (write a sound report), sent too */
             snprintf(j->report, sizeof j->report, "%s", (v = req_param(r, "soundReport")) ? v : ""); path_normalize(j->report);
             snprintf(j->recdir, sizeof j->recdir, "%s", (v = req_param(r, "recdir")) ? v : ""); path_normalize(j->recdir);
+            j->post_on = req_int(r, "postOn", 0);
+            j->post_csv = req_int(r, "postCsv", 1); j->post_pdf = req_int(r, "postPdf", 1);
+            j->post_wfin = req_int(r, "postWfIn", 1); j->post_wffile = req_int(r, "postWfFile", 1);
+            j->post_keepcr = req_int(r, "postKeepCr", 1); j->post_keepsr = req_int(r, "postKeepSr", 1);
+            snprintf(j->post_cols, sizeof j->post_cols, "%s", (v = req_param(r, "postCols")) ? v : "");
+            snprintf(j->post_prod, sizeof j->post_prod, "%s", (v = req_param(r, "postProduction")) ? v : "");
+            snprintf(j->post_mixer, sizeof j->post_mixer, "%s", (v = req_param(r, "postMixer")) ? v : "");
+            snprintf(j->post_phone, sizeof j->post_phone, "%s", (v = req_param(r, "postPhone")) ? v : "");
+            snprintf(j->post_email, sizeof j->post_email, "%s", (v = req_param(r, "postEmail")) ? v : "");
+            snprintf(j->post_notes, sizeof j->post_notes, "%s", (v = req_param(r, "postNotes")) ? v : "");
+            snprintf(j->post_source, sizeof j->post_source, "%s", (v = req_param(r, "postSource")) ? v : "");
             int ntx = 0; for (int i = 0; i < g_ncards; i++) ntx += g_cards[i].tx;
             const char *err = !ntx ? "Load a transmitter card to conform."
                             : (j->cf.mode != CP_CONFORM_MERGE_TX && !j->recdir[0] && !j->report[0] && !j->nrefs && !j->nwav) ? "Select the recorder files to conform (recorder takes or imported WAVs), or choose a sound report or mirror card under Recorder Files."

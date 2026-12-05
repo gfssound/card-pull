@@ -186,6 +186,44 @@ int  cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *
                 cp_progress_fn progress, void *ctx, char *err, size_t errlen);
 int  cp_card_is_transmitter(const cp_card *c);
 
+/* ------------------------------------------------------------- post report
+   One report for post production after a Conform run: the sound report's columns (read from
+   the conformed WAVs) and the conform's (from each job's ConformReport.csv), as CSV and/or PDF,
+   with a write-up of the transmitter-card workflow in the report and/or as its own PDF. */
+typedef struct {
+    const char *columns;          /* column ids in order, comma separated (NULL/"" = the defaults) */
+    int  csv, pdf;                /* PostReport_<name>.csv / .pdf */
+    int  workflow_in_report;      /* the workflow write-up in the report too */
+    int  workflow_file;           /* TransmitterWorkflow_<name>.pdf */
+    const char *name;             /* <name> (NULL = the folder conformed, or today's date) */
+    const char *production, *mixer, *phone, *email, *notes;   /* report header */
+    const char *app;              /* "Card Pull 0.1.15" */
+    /* how the run was done, for the workflow write-up */
+    int  mode;                    /* cp_conform_mode */
+    int  auto_align, match_level;
+    double offset_ms;
+    const char *replace_track;
+    const char *recorder_source;  /* e.g. "the mirror card NOVA_64G" */
+    const char *const *tx_cards;  /* e.g. "LAV02: card ZAXCOMSD, 9 takes" */
+    int  ntx;
+} cp_post_report_options;
+
+void cp_post_report_options_default(cp_post_report_options *o);
+/* The columns there are to choose from, in their default order. group: 0 = sound report, 1 = conform. */
+int         cp_post_column_count(void);
+const char *cp_post_column_id(int i);
+const char *cp_post_column_label(int i);
+const char *cp_post_column_desc(int i);
+int         cp_post_column_group(int i);
+int         cp_post_column_default(int i);
+/* Writes into out_dir from the ConformReport.csv (or .ConformReport.csv) in each conform_dirs[i].
+   `written` gets the paths written, one per line. Returns the number of files written, or -1. */
+int cp_write_post_report(const char *out_dir, const char *const *conform_dirs, int ndirs,
+                         const cp_post_report_options *o, char *written, size_t wlen, char *err, size_t errlen);
+/* A conform folder's own reports, when not wanted: ConformReport.csv is kept as the hidden
+   .ConformReport.csv (the Sync tab reads it), SoundReport_<folder>.csv is removed. */
+void cp_conform_tidy_reports(const char *dir, int keep_conform_report, int keep_sound_report);
+
 /* ---------------------------------------------------------------- WAV / BWF metadata
    For audio imported from outside a card: what's needed to list it like a take. */
 typedef struct {
