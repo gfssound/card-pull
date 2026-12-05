@@ -1102,7 +1102,7 @@ final class CardModel: ObservableObject {
                                        bits: bitDepth.rawValue, dayCode: mode == .merge ? (dayCode ?? "") : "")
         let flag = CancelFlag(); cancelFlag = flag
         let givenReports = reportPaths, recTakes = recRows, wavJobs = importedJobs
-        let post = postReport, postApp = "Card Pull \(CardPullApp.version)"
+        let post = postReport, postApp = "Card Pull \(Updater.version)"
         let postSource: String = {
             if mode == .merge { return "" }
             if let f = recFolder { return "every WAV file in \(f.lastPathComponent)" }

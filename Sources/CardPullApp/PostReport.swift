@@ -63,11 +63,13 @@ struct PostReportSettings: Codable, Equatable {
     }
 }
 
+struct PostReportError: Error, CustomStringConvertible { let message: String; var description: String { message } }
+
 extension CardModel {
     /// Writes the post report for a finished run. Returns the files written, or an error.
     nonisolated static func writePostReport(_ s: PostReportSettings, out: String, dirs: [String], mode: ConformMode,
                                             align: Bool, offsetMs: Double, replaceTrack: String, matchLevel: Bool,
-                                            recorderSource: String, txCards: [String], app: String) -> Result<[String], String> {
+                                            recorderSource: String, txCards: [String], app: String) -> Result<[String], PostReportError> {
         var keep: [UnsafeMutablePointer<CChar>?] = []
         func c(_ s: String) -> UnsafeMutablePointer<CChar>? { let p = strdup(s); keep.append(p); return p }
         defer { keep.forEach { free($0) } }
@@ -92,7 +94,7 @@ extension CardModel {
                 return cp_write_post_report(out, db.baseAddress, Int32(db.count), &o, &written, 8192, &err, 512)
             }
         }
-        if n < 0 { return .failure(String(cString: err)) }
+        if n < 0 { return .failure(PostReportError(message: String(cString: err))) }
         return .success(String(cString: written).split(separator: "\n").map(String.init))
     }
 }

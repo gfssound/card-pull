@@ -180,7 +180,7 @@ Conform takes the audio a transmitter recorded onto its own card and lines it up
 
 **Measure Latency and Drift** (on by default) places each transmitter take by timecode, then measures the exact delay against the recorder tracks and removes it. It measures two ways, plain cross-correlation and GCC-PHAT (which treats every frequency equally), and uses whichever gives the more consistent result across the take; the report says which. Under **More Options**, an offset in milliseconds is used when a file can't be measured (or always, with measuring off). **Merge Transmitters** places takes by timecode only. With a day selected in the sidebar it merges just that day; otherwise every day.
 
-Results go in `‹output›/‹recorder folder›_Conformed` (always in your output folder, never next to a sound report or on a card), or `Merged_‹date›` for Merge. If Conform can't start (nothing to conform, no transmitter card), a window says why. Each run writes a `ConformReport.csv`; Transmitters Only and Merge also write a sound report. After a run, **Measured** in the panel lists each file's matched track and latency.
+Results go in `‹output›/‹recorder folder›_Conformed` (always in your output folder, never next to a sound report or on a card), or `Merged_‹date›` for Merge. If Conform can't start (nothing to conform, no transmitter card), a window says why. Each run writes a `ConformReport.csv`; Transmitters Only and Merge also write a sound report. It also writes one **post report** for the whole run (see [Post report](#post-report)). After a run, **Measured** in the panel lists each file's matched track and latency.
 
 ## Checking sync
 
@@ -268,6 +268,7 @@ Converted files go into a folder per recorder folder inside your output folder, 
 | Conformed file (Add, Replace) | `‹output›/111226_RELIANT_Conformed/101_T1_111226_RELIANT003.WAV` |
 | Transmitters Only | `…_Conformed/101_T1_111226_RELIANT003_TX.WAV` |
 | Merge Transmitters | `‹output›/Merged_111226/…` |
+| Post report | `‹output›/PostReport_111226_RELIANT.pdf` (and `.csv`), `TransmitterWorkflow_111226_RELIANT.pdf` |
 
 **Sound report.** One row per file with file ID, file name, tracks, frame rate, start timecode, user bits, duration, sample rate, scene, take, note and the track names. It is laid out like ZaxConvert's.
 
@@ -280,6 +281,29 @@ Converted files go into a folder per recorder folder inside your output folder, 
 - any notes, and the recorder file's full path
 
 The Sync view reads this file.
+
+### Post report
+
+After each Conform, Card Pull writes one report for post production in your output folder, covering every file of the run:
+
+| File | What's in it |
+| --- | --- |
+| `PostReport_‹folder›.csv` | the header details, the transmitter workflow (if chosen), then a row per file |
+| `PostReport_‹folder›.pdf` | the same, laid out to print or send (US Letter, landscape) |
+| `TransmitterWorkflow_‹folder›.pdf` | the transmitter workflow on its own |
+
+‹folder› is the folder conformed, or the date when a run covers several folders.
+
+**Configure.** In the Conform panel, **Post Report ▸ Configure…** opens the configurator. Changes save as you make them.
+
+- **Files:** the CSV, the PDF, the workflow inside the report, and the workflow as its own PDF. **Write a Post Report** turns it all off.
+- **Also Keep:** `ConformReport.csv` and the sound reports that Transmitters Only and Merge write. Turned off, ConformReport.csv is kept as a hidden `.ConformReport.csv`, so the Sync view still works.
+- **Report Header:** production, sound mixer, phone, email and notes, remembered for the next run.
+- **Columns:** tick the columns you want and use the arrows (or drag, on the Mac) to set their order. The *Sound Report* columns are the regular sound report's: FileID, FileName, Tracks, FrameRate, TimeCode, UserBits, Duration, SampleRate, Scene, Take, Note and the track names (Track1, Track2… in the CSV), plus EndTimeCode, BitDepth, Tape and Date. The *Conform* columns come from the conform: the recorder file and its path, the folder, the transmitters, their take numbers, the matched tracks, correlation, latency, drift, gain, method and notes. **Reset to Defaults** keeps your header details.
+
+These columns come from each conformed file's own metadata, so they describe the file as delivered. A recorder file with no transmitter at its timecode is still listed, with a note and no conformed file. With FileID first, the CSV is laid out like a sound report.
+
+**Transmitter workflow.** A write-up for post of what was done: that the transmitters' own recordings (no RF dropouts) were conformed to the production audio and in which mode, how they were lined up (by date and timecode, with each transmitter's latency and clock drift measured against the matching recorder track and removed, so the tracks should not be slipped), where the recorder files came from, the transmitter cards used, each transmitter's latency and drift across the run, and notes such as which recorder files had no transmitter recording.
 
 **Metadata.** WAV files carry Broadcast WAV (bext) and iXML metadata: timecode, user bits, scene, take, tape name, notes, frame rate and track names. Pro Tools, Resolve and other editors read these. The originator is written as **Card Pull**.
 
