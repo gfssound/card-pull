@@ -1080,6 +1080,7 @@ struct ConvertPanel: View {
 }
 
 struct ConformPanel: View {
+    @State private var showPostReport = false
     @EnvironmentObject var model: CardModel
     @Environment(\.theme) var t
     let selectedDayCode: String?
@@ -1115,6 +1116,15 @@ struct ConformPanel: View {
             } label: {
                 Text("More Options").font(.system(size: 12, weight: .medium)).foregroundColor(t.sub)
             }
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Post Report").font(.system(size: 13)).foregroundColor(t.text)
+                    Text(model.postReport.summary).font(.system(size: 11)).foregroundColor(t.sub).lineLimit(1)
+                }
+                Spacer()
+                Button("Configure…") { showPostReport = true }.buttonStyle(ThemedButtonStyle())
+            }
+            .padding(.top, 2)
             if !model.conformMeasured.isEmpty {
                 Button { measuredOpen.toggle() } label: {
                     HStack(spacing: 6) {
@@ -1148,6 +1158,9 @@ struct ConformPanel: View {
             }
         }
         .disabled(model.isConverting)
+        .sheet(isPresented: $showPostReport) {
+            PostReportView().environmentObject(model).environment(\.theme, t).environment(\.isEnabled, true)
+        }
     }
 
     private func modeCard(_ m: ConformMode) -> some View {

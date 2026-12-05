@@ -113,7 +113,10 @@ particular number, open **Actions → Build → Run workflow** and type it.
 takes (converted first as poly WAVs with a sound report), a **mirror card or BWF folder** (every WAV in it is used as
 it is, a few folders deep; nothing is written to it), or an existing **sound report**. Results go to
 `<output>/<folder>_Conformed/` with a `ConformReport.csv`; **Merge transmitters** writes to `<output>/Merged_<MMDDYY>/`
-for the selected day. Files without user bits take their date from a `MMDDYY` folder in their path. **Find Cards** also spots a
+for the selected day. Each run also writes one **post report** for post production (`PostReport_<folder>.csv` and
+`.pdf`, plus `TransmitterWorkflow_<folder>.pdf`): **Post Report ▸ Configure…** in the Conform panel picks its columns
+(the sound report's and the conform's) and their order, the header details (production, mixer, phone, email, notes), and
+whether ConformReport.csv and the sound reports are kept too. Files without user bits take their date from a `MMDDYY` folder in their path. **Find Cards** also spots a
 recorder's mirror card (a volume of Zaxcom Broadcast WAV files): it lists the card's files under the card's name and sets
 the card as the recorder files for Conform.
 
@@ -189,7 +192,11 @@ track, the latency at start and end, the drift, any gain applied and the measuri
 cardpull conform /Volumes/ZAXCOMSD -o ~/Desktop/Conformed --mode add --report ~/Desktop/111226_RELIANT/SoundReport_111226_RELIANT.csv
 cardpull conform /Volumes/ZAXCOMSD -o ~/Desktop/Conformed --mode add --recorder-dir /Volumes/MIRROR   # BWF files as they are
 cardpull conform /Volumes/TX1 /Volumes/TX2 -o ~/Desktop/Merged --mode merge --date 111226
+cardpull postreport -o ~/Desktop/Conformed --production "Oticon" --mixer "Ferris Shaheen" ~/Desktop/Conformed/111226_RELIANT_Conformed
 ```
+
+`cardpull postreport` writes the post report from one or more conform folders; `--columns fileid,file,tc,scene,take,tx,latency`
+picks the columns (run it with no folder to list them), `--no-csv`, `--no-pdf` and `--no-workflow` leave files out.
 
 ## Command line
 

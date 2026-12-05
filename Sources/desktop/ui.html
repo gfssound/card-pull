@@ -268,6 +268,9 @@ const DEFAULTS = {
   tcOffset: 0, force48k: false, skip: false, report: true, sceneNames: false, tracks: 0xFFFFFF, from: '', to: '',
   conformMode: 'add', align: true, offset: 0, replace: '', matchLevel: true, recSource: 'selected', recFolder: '', conformReport: '',
   groupBy: 'date', tab: 'convert', view: 'files', measuredOpen: false,
+  /* the post report written after each Conform */
+  postOn: true, postCsv: true, postPdf: true, postWfIn: true, postWfFile: true, postKeepCr: true, postKeepSr: true,
+  postOrder: null, postSel: null, postProduction: '', postMixer: '', postPhone: '', postEmail: '', postNotes: '',
 };
 const S = {
   set: Object.assign({}, DEFAULTS), platform: '', aac: false, defaultOutput: '',
@@ -295,7 +298,7 @@ function dur(s) { s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.fl
 /* ------------------------------------------------------------- takes */
 async function loadTakes() {
   const j = await apiGet('takes');
-  S.cardsVersion = j.version; S.cards = j.cards;
+  S.cardsVersion = j.version; S.cards = j.cards; S.postColumns = j.postColumns || [];
   const cardName = new Map(j.cards.map((c) => [c.id, c]));
   const takes = j.takes.filter((t) => !S.hidden.has(t.card + ':' + t.index)).map((t) => {
     const d = fromUB(t.ub) || (t.tx ? null : fromFolder(t.folderName)) || (t.date && /^\d{4}-\d\d-\d\d$/.test(t.date) ? mkDate(+t.date.slice(5, 7), +t.date.slice(8, 10), +t.date.slice(2, 4)) : null);
@@ -513,6 +516,7 @@ function renderPanel() {
     h += `<details${S.moreConform ? ' open' : ''} data-det="moreConform"><summary>More Options</summary><div>` +
       (s.conformMode === 'merge' ? `<span class="small">${selectedDay() == null ? 'Merges every day on the transmitter cards. Pick a date in the sidebar to merge just that day.' : 'Merges the day selected in the sidebar.'}</span>` : '') +
       `<label class="check">${s.align ? 'If Not Measurable' : 'Fixed Offset'} <input class="field mono" style="width:64px;height:28px" data-chg="offset" value="${esc(s.offset)}"> <span style="color:var(--sub)">ms</span></label></div></details>`;
+    h += `<div style="display:flex;align-items:center;gap:8px"><div style="flex:1;min-width:0"><div style="font-size:13px">Post Report</div><div class="small" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(postSummary())}</div></div><button class="btn small" data-act="postcfg">Configure…</button></div>`;
     if (S.measured.length) {
       h += `<button class="srow head" style="margin:0;padding:4px 0" data-act="measured"><span class="chev">${s.measuredOpen ? '▾' : '▸'}</span><span class="lab">MEASURED</span><span class="r">${S.measured.length} file${S.measured.length === 1 ? '' : 's'}</span></button>`;
       if (s.measuredOpen) h += '<div>' + S.measured.slice(-60).map((m) => `<div style="display:flex;gap:8px;padding:8px 0;border-top:1px solid var(--line);font-size:12px"><span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.file)}</span><span style="color:var(--sub)">${esc(m.track)}</span><span class="mono">${esc(m.ms)} ms</span></div>`).join('') + '</div>';
@@ -700,6 +704,7 @@ document.addEventListener('click', async (e) => {
     case 'update': checkUpdates(true); break;
     case 'log': $('logpop').hidden = !$('logpop').hidden; renderStatus(); $('logpop').scrollTop = 1e9; break;
     case 'look': setS('appearance', document.body.className === 'dark' ? 'light' : 'dark'); renderChrome(); if (S.set.view === 'sync') renderSync(); break;
+    case 'postcfg': postReportBox(); break;
     case 'openreport': { const p = await pickPath({ title: 'Choose a ConformReport.csv', mode: 'file', ext: '.csv' }); if (p) await addSyncReport(p); break; }
     case 'syncrow': if (S.sync.selected !== v) { S.sync.selected = v; S.sync.center = -1; S.sync.nudge = 0; stopAudio(); } renderSync(); loadSync(); break;
     case 'sy': syncAction(b.dataset.k, v); break;
@@ -799,6 +804,7 @@ async function primary() {
     if (s.conformMode !== 'merge' && s.recSource === 'report' && s.conformReport) p.soundReport = s.conformReport;
     /* Selected WAVs (from a mirror card or an imported folder) are recorder files too, conformed as they are. */
     if (s.conformMode !== 'merge' && !p.recdir && !p.soundReport) p.wav = [...S.picked].map((id) => S.byId.get(id)).filter((t) => t && t.imported).map((t) => t.file);
+    Object.assign(p, postParams(p));
     try { await api('conform', p); }
     catch (e) { log(e.message); msgBox('Conform couldn’t start', `<p>${esc(e.message)}</p>`, [{ label: 'OK', v: '' }]); return; }
     const tx = S.cards.filter((c) => c.tx).map((c) => c.label || c.path).join(', ');
@@ -1374,6 +1380,106 @@ function dropReport() {
 /* ---------------------------------------------------------------- updates */
 // The repository is public, so this asks GitHub directly (no sign-in). It compares the
 // commit this copy was built from with the one the "latest" download was built from.
+/* ------------------------------------------------------- post report */
+/* Every column, in the order chosen (new ones last), and the ones that are on. */
+function postCols() {
+  const all = S.postColumns || [], ids = all.map((c) => c.id), s = S.set;
+  const order = (Array.isArray(s.postOrder) ? s.postOrder.filter((id) => ids.includes(id)) : []);
+  for (const id of ids) if (!order.includes(id)) order.push(id);
+  const sel = Array.isArray(s.postSel) ? s.postSel.filter((id) => ids.includes(id)) : all.filter((c) => c.def).map((c) => c.id);
+  return { all, order, sel };
+}
+function postSummary() {
+  const s = S.set;
+  if (!s.postOn || !(s.postCsv || s.postPdf || s.postWfFile)) return 'Off';
+  const parts = [];
+  if (s.postCsv && s.postPdf) parts.push('CSV + PDF'); else if (s.postCsv) parts.push('CSV'); else if (s.postPdf) parts.push('PDF');
+  if (s.postWfFile) parts.push('Transmitter Workflow');
+  return parts.join(' · ');
+}
+/* How the recorder files were chosen, for the workflow write-up. */
+function postSourceText(p) {
+  const s = S.set;
+  if (s.conformMode === 'merge') return '';
+  const base = (x) => String(x).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+  if (p.recdir) return 'every WAV file in ' + base(p.recdir);
+  if (p.soundReport) return 'the WAV files listed in the sound report ' + base(p.soundReport);
+  const parts = [];
+  const recs = [...S.picked].map((id) => S.byId.get(id)).filter((t) => t && !t.tx && !t.imported);
+  if (recs.length) {
+    const names = [...new Set(recs.map((t) => (S.cards.find((c) => c.id === t.card) || {}).label).filter(Boolean))].sort();
+    parts.push(`${recs.length} take${recs.length === 1 ? '' : 's'} from the recorder card${names.length === 1 ? '' : 's'} ${names.join(', ')}, converted to poly WAV`);
+  }
+  const roots = [...new Set([...S.picked].map((id) => S.byId.get(id)).filter((t) => t && t.imported).map((t) => t.rootName || base(t.root || '')))];
+  if (roots.length) parts.push('WAV files from ' + roots.join(', '));
+  return parts.join('; ');
+}
+function postParams(p) {
+  const s = S.set, c = postCols();
+  return { postOn: !!s.postOn, postCsv: !!s.postCsv, postPdf: !!s.postPdf, postWfIn: !!s.postWfIn, postWfFile: !!s.postWfFile,
+    postKeepCr: !!s.postKeepCr, postKeepSr: !!s.postKeepSr, postCols: c.order.filter((id) => c.sel.includes(id)).join(','),
+    postProduction: s.postProduction || '', postMixer: s.postMixer || '', postPhone: s.postPhone || '', postEmail: s.postEmail || '',
+    postNotes: s.postNotes || '', postSource: postSourceText(p) };
+}
+/* The configurator. Changes save as they're made. */
+function postReportBox() {
+  const close = () => { $('modal').innerHTML = ''; document.removeEventListener('keydown', key); renderPanel(); };
+  const key = (e) => { if (e.key === 'Escape' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) close(); };
+  const draw = () => {
+    const s = S.set, c = postCols(), on = !!s.postOn;
+    const ck = (k, label) => `<label class="check"><input type="checkbox" data-pk="${k}"${s[k] ? ' checked' : ''}> ${esc(label)}</label>`;
+    const fld = (k, label) => `<label style="display:flex;align-items:center;gap:8px;font-size:12px"><span style="width:84px;color:var(--sub)">${esc(label)}</span><input class="field" style="flex:1;height:28px" data-pt="${k}" value="${esc(s[k] || '')}"></label>`;
+    const lab = (t) => `<div class="small" style="font-weight:600;letter-spacing:.6px;text-transform:uppercase;margin-top:6px">${t}</div>`;
+    const rows = c.order.map((id, i) => {
+      const col = c.all.find((x) => x.id === id), sel = c.sel.includes(id);
+      return `<div style="display:flex;align-items:center;gap:10px;padding:6px 4px;border-top:1px solid var(--line);opacity:${sel ? 1 : 0.6}">` +
+        `<label class="check" style="margin:0"><input type="checkbox" data-pc="${id}"${sel ? ' checked' : ''}></label>` +
+        `<div style="flex:1;min-width:0"><div class="mono" style="font-size:12px;font-weight:600">${esc(col.label)}</div><div class="small" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(col.desc)}</div></div>` +
+        `<span class="small" style="border:1px solid var(--line);border-radius:4px;padding:1px 6px">${col.group ? 'Conform' : 'Sound Report'}</span>` +
+        `<button class="btn small" style="padding:0 7px" data-pm="${i}:-1"${i === 0 ? ' disabled' : ''} title="Move up">▲</button>` +
+        `<button class="btn small" style="padding:0 7px" data-pm="${i}:1"${i === c.order.length - 1 ? ' disabled' : ''} title="Move down">▼</button></div>`;
+    }).join('');
+    $('modal').innerHTML = `<div class="modal-bg"><div class="modal" style="width:900px;max-height:88vh" role="dialog" aria-label="Post Report">` +
+      `<header style="display:flex;align-items:center;gap:12px"><div style="flex:1">Post Report<div class="small" style="font-weight:400;margin-top:3px">One report for post production after each Conform, with the sound report's columns and the conform's.</div></div>` +
+      `<label class="check" style="font-weight:500"><input type="checkbox" data-pk="postOn"${on ? ' checked' : ''}> Write a Post Report</label></header>` +
+      `<div style="display:flex;min-height:0;flex:1;border-top:1px solid var(--line);${on ? '' : 'opacity:.5;pointer-events:none'}">` +
+      `<div style="width:320px;padding:12px 16px;overflow:auto;display:flex;flex-direction:column;gap:8px;border-right:1px solid var(--line)">` +
+        lab('Files') + ck('postCsv', 'Post report (CSV)') + ck('postPdf', 'Post report (PDF)') + ck('postWfIn', 'Transmitter workflow in the report') + ck('postWfFile', 'Transmitter workflow as its own PDF') +
+        `<span class="small">Written to the output folder: PostReport_‹folder›.csv / .pdf and TransmitterWorkflow_‹folder›.pdf.</span>` +
+        lab('Also Keep') + ck('postKeepCr', 'ConformReport.csv') + ck('postKeepSr', 'Sound reports (Transmitters Only, Merge)') +
+        `<span class="small">Turned off, ConformReport.csv is kept as a hidden file so the Sync tab still works.</span>` +
+        lab('Report Header') + fld('postProduction', 'Production') + fld('postMixer', 'Sound Mixer') + fld('postPhone', 'Phone') + fld('postEmail', 'Email') +
+        `<label style="display:flex;flex-direction:column;gap:4px;font-size:12px"><span style="color:var(--sub)">Notes</span><textarea class="field" style="height:70px;padding:6px 8px;resize:vertical" data-pt="postNotes">${esc(s.postNotes || '')}</textarea></label>` +
+      `</div><div style="flex:1;min-width:0;padding:12px 16px;overflow:auto">` +
+        `<div style="display:flex;align-items:center;gap:8px">${lab('Columns')}<span style="flex:1"></span><span class="small">${c.sel.length} of ${c.all.length}</span>` +
+        `<button class="btn small" data-pa="all">All</button><button class="btn small" data-pa="none">None</button></div>` +
+        `<div class="small" style="margin:4px 0 8px">Columns marked Sound Report are the regular sound report's; Conform ones come from the conform. The arrows set the order.</div>${rows}` +
+      `</div></div><footer><button class="btn small" data-pa="reset" style="margin-right:auto">Reset to Defaults</button><button class="btn small" data-pa="done" style="background:var(--accent);color:#fff;border:0">Done</button></footer></div></div>`;
+    const m = $('modal');
+    m.querySelectorAll('[data-pk]').forEach((el) => { el.onchange = () => { setS(el.dataset.pk, el.checked); draw(); }; });
+    m.querySelectorAll('[data-pt]').forEach((el) => { el.oninput = () => setS(el.dataset.pt, el.value); });
+    m.querySelectorAll('[data-pc]').forEach((el) => { el.onchange = () => {
+      const cc = postCols(), id = el.dataset.pc;
+      setS('postSel', el.checked ? [...cc.sel.filter((x) => x !== id), id] : cc.sel.filter((x) => x !== id)); draw();
+    }; });
+    m.querySelectorAll('[data-pm]').forEach((el) => { el.onclick = () => {
+      const [i, d] = el.dataset.pm.split(':').map(Number), cc = postCols(), o = cc.order.slice(), j = i + d;
+      if (j < 0 || j >= o.length) return;
+      [o[i], o[j]] = [o[j], o[i]]; setS('postOrder', o); draw();
+    }; });
+    m.querySelectorAll('[data-pa]').forEach((el) => { el.onclick = () => {
+      const a = el.dataset.pa, cc = postCols();
+      if (a === 'done') return close();
+      if (a === 'all') setS('postSel', cc.order.slice());
+      if (a === 'none') setS('postSel', []);
+      if (a === 'reset') { for (const k of ['postCsv', 'postPdf', 'postWfIn', 'postWfFile', 'postKeepCr', 'postKeepSr', 'postOn']) S.set[k] = true; S.set.postOrder = null; S.set.postSel = null; save(); }
+      draw();
+    }; });
+  };
+  document.addEventListener('keydown', key);
+  draw();
+}
+
 function msgBox(title, html, buttons) {
   return new Promise((resolve) => {
     const close = (v) => { $('modal').innerHTML = ''; document.removeEventListener('keydown', key); resolve(v); };

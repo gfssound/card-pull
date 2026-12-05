@@ -308,6 +308,8 @@ final class CardModel: ObservableObject {
     @Published var conformResults: [String] = []
     @Published var conformMeasured: [MeasuredRow] = []
     @Published var isConforming = false
+    /// The post report written after each Conform (and which other reports are kept).
+    @Published var postReport = PostReportSettings.load() { didSet { if postReport != oldValue { postReport.save() } } }
 
     var transmitterCards: [LoadedCard] { cards.filter { cp_card_is_transmitter($0.handle) != 0 } }
 
@@ -1100,6 +1102,27 @@ final class CardModel: ObservableObject {
                                        bits: bitDepth.rawValue, dayCode: mode == .merge ? (dayCode ?? "") : "")
         let flag = CancelFlag(); cancelFlag = flag
         let givenReports = reportPaths, recTakes = recRows, wavJobs = importedJobs
+        let post = postReport, postApp = "Card Pull \(Updater.version)"
+        let postSource: String = {
+            if mode == .merge { return "" }
+            if let f = recFolder { return "every WAV file in \(f.lastPathComponent)" }
+            if let r = reportPaths.first { return "the WAV files listed in the sound report \((r as NSString).lastPathComponent)" }
+            var parts: [String] = []
+            if !recRows.isEmpty {
+                let names = Array(Set(recRows.compactMap { r in cards.first { $0.id == r.cardID }?.label })).sorted()
+                parts.append("\(recRows.count) take\(recRows.count == 1 ? "" : "s") from the recorder card\(names.count == 1 ? "" : "s") \(names.joined(separator: ", ")), converted to poly WAV")
+            }
+            if !importedJobs.isEmpty {
+                parts.append("WAV files from \(importedJobs.map { ($0.rec as NSString).lastPathComponent }.joined(separator: ", "))")
+            }
+            return parts.joined(separator: "; ")
+        }()
+        let postCards: [String] = tx.map { c in
+            let comps = c.url.pathComponents
+            let vol = comps.count > 2 && comps[1] == "Volumes" ? comps[2] : c.url.lastPathComponent
+            let n = Int(cp_card_take_count(c.handle))
+            return "\(c.label): \(n) take\(n == 1 ? "" : "s") on the card \(vol)"
+        }
         isConforming = true; isConverting = true; progress = 0
         let conformPhase = mode == .merge ? "Merging" : "Conforming"
         if recRows.isEmpty { beginPhase(conformPhase, base: 0, share: 1) } else { beginPhase("Converting", base: 0, share: 0.5) }
@@ -1116,6 +1139,7 @@ final class CardModel: ObservableObject {
                 reports = r.reports
             }
             var written = 0, failedRuns = 0
+            var doneDirs: [String] = []
             let mergeDir = out.appendingPathComponent(settings.dayCode.isEmpty ? "Merged" : "Merged_" + settings.dayCode).path
             let jobs: [(csv: String, rec: String, out: String)]
             if mode == .merge {
@@ -1154,22 +1178,41 @@ final class CardModel: ObservableObject {
                     }
                 }
                 let msg = r < 0 ? "Conform failed: \(String(cString: err))" : "\(r) file(s) written to \(job.out)"
+                if r >= 0 && post.enabled {
+                    cp_conform_tidy_reports(job.out, post.keepConformReport ? 1 : 0, post.keepSoundReports ? 1 : 0)
+                }
                 if r > 0 && mode != .merge {
-                    let report = URL(fileURLWithPath: job.out).appendingPathComponent("ConformReport.csv")
+                    let name = post.enabled && !post.keepConformReport ? ".ConformReport.csv" : "ConformReport.csv"
+                    let report = URL(fileURLWithPath: job.out).appendingPathComponent(name)
                     await MainActor.run { self.addSyncReport(report) }
                 }
+                if r >= 0 { doneDirs.append(job.out) }
                 if r < 0 { failedRuns += 1 } else { written += Int(r) }
                 await MainActor.run { self.append(msg) }
             }
             let cancelled = flag.cancelled
-            let writtenTotal = written, failedTotal = failedRuns
+            var postNote = ""
+            if post.enabled && !cancelled && !doneDirs.isEmpty && (post.csv || post.pdf || post.workflowFile) {
+                switch Self.writePostReport(post, out: out.path, dirs: doneDirs, mode: mode, align: settings.align, offsetMs: settings.offsetMs,
+                                            replaceTrack: settings.replaceTrack, matchLevel: settings.matchLevel,
+                                            recorderSource: postSource, txCards: postCards, app: postApp) {
+                case .success(let files):
+                    let names = files.map { ($0 as NSString).lastPathComponent }
+                    postNote = names.isEmpty ? "" : " Post report: \(names.joined(separator: ", "))."
+                    await MainActor.run { for f in files { self.append("Wrote \(f)") } }
+                case .failure(let e):
+                    postNote = " The post report wasn't written: \(e)."
+                    await MainActor.run { self.append("Post report not written: \(e)") }
+                }
+            }
+            let writtenTotal = written, failedTotal = failedRuns, postLine = postNote
             await MainActor.run {
                 self.isConforming = false; self.isConverting = false
                 self.progress = 1; self.progressText = ""
                 if jobs.isEmpty { self.append("Nothing to conform: no sound report was written.") }
                 let msg = cancelled ? "Stopped. \(writtenTotal) file(s) written."
                         : jobs.isEmpty ? "Nothing to conform: no sound report was written."
-                        : "Done: \(writtenTotal) file(s) written\(failedTotal > 0 ? ", \(failedTotal) failed" : ""). See ConformReport.csv."
+                        : "Done: \(writtenTotal) file(s) written\(failedTotal > 0 ? ", \(failedTotal) failed" : "").\(postLine.isEmpty ? " See ConformReport.csv." : postLine)"
                 self.append(cancelled ? "Stopped." : "Conform done: \(writtenTotal) file(s), see ConformReport.csv")
                 self.finishJobPanel(msg, problem: cancelled || failedTotal > 0 || jobs.isEmpty)
             }

@@ -84,6 +84,47 @@ static void cli_item_done(void *ctx, int i, int r, const char *err) {
 static void print_line(void *ctx, const char *line) { (void)ctx; fprintf(stderr, "\r  %s\n", line); }
 
 /* cardpull resync <tx card>... --report ConformReport.csv --file RECORDER.WAV --unit NAME --latency MS */
+/* cardpull postreport -o <dir> [--columns a,b,c] [--production X] [--mixer X] [--mode add|tx-only|replace|merge]
+                      [--no-csv] [--no-pdf] [--no-workflow] [--tx "LAV02: card ZAXCOMSD"]... <conform folder>... */
+static int postreport_main(int argc, char **argv) {
+    cp_post_report_options o; cp_post_report_options_default(&o);
+    const char *out = NULL, *dirs[64], *tx[32]; int nd = 0, nt = 0;
+    o.app = "Card Pull " CP_VERSION;
+    for (int i = 2; i < argc; i++) {
+        const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
+        if (!strcmp(a, "-o") && v) { out = v; i++; }
+        else if (!strcmp(a, "--columns") && v) { o.columns = v; i++; }
+        else if (!strcmp(a, "--production") && v) { o.production = v; i++; }
+        else if (!strcmp(a, "--mixer") && v) { o.mixer = v; i++; }
+        else if (!strcmp(a, "--phone") && v) { o.phone = v; i++; }
+        else if (!strcmp(a, "--email") && v) { o.email = v; i++; }
+        else if (!strcmp(a, "--notes") && v) { o.notes = v; i++; }
+        else if (!strcmp(a, "--source") && v) { o.recorder_source = v; i++; }
+        else if (!strcmp(a, "--tx") && v) { if (nt < 32) tx[nt++] = v; i++; }
+        else if (!strcmp(a, "--mode") && v) {
+            o.mode = !strcmp(v, "tx-only") ? CP_CONFORM_TX_ONLY : !strcmp(v, "replace") ? CP_CONFORM_REPLACE_TRACK
+                   : !strcmp(v, "merge") ? CP_CONFORM_MERGE_TX : CP_CONFORM_ADD_TRACKS; i++;
+        }
+        else if (!strcmp(a, "--no-csv")) o.csv = 0;
+        else if (!strcmp(a, "--no-pdf")) o.pdf = 0;
+        else if (!strcmp(a, "--no-workflow")) { o.workflow_in_report = 0; o.workflow_file = 0; }
+        else if (nd < 64) dirs[nd++] = a;
+    }
+    if (!out || !nd) {
+        fprintf(stderr, "usage: cardpull postreport -o <dir> [--columns ids] [--production X] [--mixer X] [--mode add|tx-only|replace|merge] "
+                        "[--no-csv] [--no-pdf] [--no-workflow] <conform folder>...\ncolumns:");
+        for (int i = 0; i < cp_post_column_count(); i++) fprintf(stderr, " %s%s", cp_post_column_id(i), cp_post_column_default(i) ? "*" : "");
+        fputc('\n', stderr);
+        return 2;
+    }
+    o.tx_cards = tx; o.ntx = nt;
+    char written[4096], err[256];
+    int n = cp_write_post_report(out, dirs, nd, &o, written, sizeof written, err, sizeof err);
+    if (n < 0) { fprintf(stderr, "postreport: %s\n", err); return 1; }
+    printf("%s\n", written);
+    return 0;
+}
+
 static int resync_main(int argc, char **argv) {
     const char *cards[16]; int ncards = 0; const char *report = NULL, *file = NULL, *unit = NULL; double ms = 0; int have = 0;
     for (int i = 2; i < argc; i++) {
@@ -161,6 +202,7 @@ int main(int argc, char **argv) {
     if (argc < 3) { usage(); return 2; }
     if (!strcmp(argv[1], "conform")) return conform_main(argc, argv);
     if (!strcmp(argv[1], "resync")) return resync_main(argc, argv);
+    if (!strcmp(argv[1], "postreport")) return postreport_main(argc, argv);
     const char *cmd = argv[1], *card_path = argv[2];
     char err[512] = "";
     cp_card *c = cp_card_open(card_path, err, sizeof err);
