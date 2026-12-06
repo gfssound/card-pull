@@ -63,6 +63,13 @@ jobs:
         run: |
           make cardpull
           make desktop
+      - name: Manual screenshots up to date?
+        run: |
+          # docs/manual/images/SCREENS is the fingerprint of the window the screenshots show
+          have=$(sh tools/manual/stamp.sh); want=$(cat docs/manual/images/SCREENS 2>/dev/null || echo none)
+          if [ "$have" != "$want" ]; then
+            echo "::warning title=Manual screenshots are out of date::The Windows/Linux window changed since the manual's screenshots were taken. Retake them with sh tools/manual/shots.sh and commit docs/manual/images."
+          else echo "The manual's screenshots show this version of the window."; fi
       - name: Smoke test
         run: |
           ./build/card-pull --no-window --url-file url.txt > /dev/null &

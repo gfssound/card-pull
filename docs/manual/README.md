@@ -143,9 +143,9 @@ Card Pull converts several takes at once (one per processor core, up to 8), star
 
 While a job runs, a progress window shows the stage and how far along it is, the time left, how many takes are done, the latest take finished, the time elapsed and where the files are going. When Conform converts recorder takes first, it says **Step 1 of 2** or **Step 2 of 2**.
 
-![The progress window during a conversion](images/18-progress.png)
+![The progress window during a conform](images/18-progress.png)
 
-*The progress window during a conversion.*
+*The progress window during a conform: how far along it is and the time left, the latest file finished, the time elapsed and where the files are going.*
 
 - **Stop** cancels the job. Files already written stay.
 - **Hide** puts the window away so you can keep working. While the job runs, the **Convert** (or **Conform**) button reads **Show Progress**; click it to open the window again. While the window is hidden, the far right of the status bar shows the job's percentage and time left (for example *Conforming: 50%  8 s left*), then how it ended: green **Convert Complete · 89 Files**, red **Convert Failed** (with the number of files that failed), or **Convert Stopped**. That stays until the next job; click it to open the window again. The status dot stays orange until the job is done. Convert and Conform's other messages are in the progress window and the Log, not the status bar.
@@ -295,6 +295,10 @@ After each Conform, Card Pull writes one report for post production in your outp
 ‹folder› is the folder conformed, or the date when a run covers several folders.
 
 **Configure.** In the Conform panel, **Post Report ▸ Configure…** opens the configurator. Changes save as you make them.
+
+![The Post Report configurator](images/19-post-report.png)
+
+*The configurator: the files to write and the reports to keep on the left, with the header details; the columns on the right, ticked and in order, each marked as a Sound Report or Conform column.*
 
 - **Files:** the CSV, the PDF, the workflow inside the report, and the workflow as its own PDF. **Write a Post Report** turns it all off.
 - **Also Keep:** `ConformReport.csv` and the sound reports that Transmitters Only and Merge write. Turned off, ConformReport.csv is kept as a hidden `.ConformReport.csv`, so the Sync view still works.
