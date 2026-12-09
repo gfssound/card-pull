@@ -44,6 +44,26 @@ final class PlaybackEngine: ObservableObject {
 
     deinit { if let r = reader { cp_wav_reader_close(r) } }
 
+    private var openPath = ""
+    private var ejectObserver: NSObjectProtocol? = nil
+
+    init() {
+        // A card about to be ejected: let go of its file.
+        ejectObserver = NotificationCenter.default.addObserver(forName: .cardPullWillEject, object: nil, queue: .main) { [weak self] n in
+            guard let vol = n.object as? String else { return }
+            MainActor.assumeIsolated { self?.release(onVolume: vol) }
+        }
+    }
+
+    private func release(onVolume vol: String) {
+        let root = vol.hasSuffix("/") ? vol : vol + "/"
+        guard !openPath.isEmpty, openPath == vol || openPath.hasPrefix(root) else { return }
+        stop(rewind: true)
+        if let r = reader { cp_wav_reader_close(r); reader = nil }
+        openPath = ""; key = ""; info = nil; levels = []; peaks = []
+        status = "The card was ejected."
+    }
+
     // MARK: loading
 
     func load(key: String, model: CardModel) async {
@@ -72,6 +92,7 @@ final class PlaybackEngine: ObservableObject {
             status = String(cString: err); return
         }
         reader = r
+        openPath = path
         let nch = Int(w.channels)
         let names: [String] = withUnsafeBytes(of: &w.names) { raw in
             (0..<min(nch, Int(CP_MAX_TRACKS))).map { c in
@@ -524,7 +545,13 @@ struct DropReportView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             Rectangle().fill(t.line).frame(height: 1)
-            HStack { Spacer(); Button("Done") { dismiss() }.buttonStyle(ThemedButtonStyle(prominent: true)).keyboardShortcut(.defaultAction) }
+            HStack {
+                if !model.dropRows.isEmpty {
+                    Button("Select These Files") { model.selectDropoutFiles(); dismiss() }.buttonStyle(ThemedButtonStyle())
+                }
+                Spacer()
+                Button("Done") { dismiss() }.buttonStyle(ThemedButtonStyle(prominent: true)).keyboardShortcut(.defaultAction)
+            }
                 .padding(12)
         }
         .frame(width: 600, height: 460)

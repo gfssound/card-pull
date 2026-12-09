@@ -6,6 +6,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <winioctl.h>
 #include <direct.h>
 typedef SOCKET sock_t;
 #define CLOSESOCK closesocket
@@ -732,5 +733,192 @@ int cpu_count(void) {
     SYSTEM_INFO si; GetSystemInfo(&si); return si.dwNumberOfProcessors > 0 ? (int)si.dwNumberOfProcessors : 1;
 #else
     long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (int)n : 1;
+#endif
+}
+
+/* ------------------------------------------------------------------ eject */
+
+#ifndef _WIN32
+#include <sys/wait.h>
+/* Runs a program (argv[0] looked up on PATH) and waits; its error output goes to err. */
+static int run_wait(char *const argv[], char *err, size_t errlen) {
+    int fd[2]; if (pipe(fd)) return -1;
+    posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, fd[1], 2);
+    posix_spawn_file_actions_adddup2(&fa, fd[1], 1);
+    posix_spawn_file_actions_addclose(&fa, fd[0]);
+    pid_t pid; int rc = posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    close(fd[1]);
+    size_t k = 0; char b[512]; ssize_t r;
+    while ((r = read(fd[0], b, sizeof b)) > 0) if (err && k + 1 < errlen) {
+        size_t c = (size_t)r < errlen - 1 - k ? (size_t)r : errlen - 1 - k; memcpy(err + k, b, c); k += c;
+    }
+    close(fd[0]);
+    if (err && errlen) { err[k] = 0; while (k && (err[k - 1] == '\n' || err[k - 1] == ' ')) err[--k] = 0; }
+    if (rc) return -1;
+    int st = 0; if (waitpid(pid, &st, 0) < 0) return -1;
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1;
+}
+#endif
+
+#ifdef __linux__
+/* /proc/self/mounts escapes spaces and the like as \040 */
+static void unescape_mount(char *s) {
+    char *o = s;
+    for (char *p = s; *p; p++) {
+        if (p[0] == '\\' && isdigit((unsigned char)p[1]) && isdigit((unsigned char)p[2]) && isdigit((unsigned char)p[3])) {
+            *o++ = (char)((p[1] - '0') * 64 + (p[2] - '0') * 8 + (p[3] - '0')); p += 3;
+        } else *o++ = *p;
+    }
+    *o = 0;
+}
+
+/* The disk a partition is on: sdb1 -> sdb, mmcblk0p1 -> mmcblk0, nvme0n1p2 -> nvme0n1. */
+static void disk_of(const char *part, char *disk, size_t n) {
+    snprintf(disk, n, "%s", part);
+    size_t l = strlen(disk);
+    if (!strncmp(disk, "mmcblk", 6) || !strncmp(disk, "nvme", 4) || !strncmp(disk, "loop", 4)) {
+        char *p = strrchr(disk, 'p');
+        if (p && p > disk + 3 && isdigit((unsigned char)p[1])) *p = 0;
+    } else while (l && isdigit((unsigned char)disk[l - 1])) disk[--l] = 0;
+}
+#endif
+
+int volume_root(const char *path, char *root, size_t n) {
+    root[0] = 0;
+#ifdef _WIN32
+    char r[MAX_PATH];
+    if (!GetVolumePathNameA(path, r, sizeof r)) return -1;
+    snprintf(root, n, "%s", r);
+    return 0;
+#elif defined(__linux__)
+    FILE *f = fopen("/proc/self/mounts", "r");
+    if (!f) return -1;
+    char line[2048]; size_t best = 0;
+    while (fgets(line, sizeof line, f)) {
+        char dev[512], mnt[1024];
+        if (sscanf(line, "%511s %1023s", dev, mnt) != 2) continue;
+        unescape_mount(mnt);
+        size_t l = strlen(mnt);
+        if (strncmp(path, mnt, l) || (l > 1 && path[l] && path[l] != '/')) continue;
+        if (l >= best) { best = l; snprintf(root, n, "%s", mnt); }
+    }
+    fclose(f);
+    return root[0] ? 0 : -1;
+#else
+    struct stat a, b; char cur[1024], up[1024];
+    snprintf(cur, sizeof cur, "%s", path);
+    if (stat(cur, &a)) return -1;
+    for (;;) {                                    /* walk up until the device changes */
+        snprintf(up, sizeof up, "%s", cur);
+        char *e = strrchr(up, '/');
+        if (!e) break;
+        if (e == up) e[1] = 0; else *e = 0;
+        if (stat(up, &b) || b.st_dev != a.st_dev || !strcmp(up, cur)) break;
+        snprintf(cur, sizeof cur, "%s", up);
+        if (!strcmp(cur, "/")) break;
+    }
+    snprintf(root, n, "%s", cur);
+    return 0;
+#endif
+}
+
+/* Linux: the device mounted at root, and whether it's a removable card or drive. */
+#ifdef __linux__
+static int linux_device(const char *root, char *real, size_t rn, char *disk, size_t dn, char *msg, size_t n) {
+    if (!strcmp(root, "/") || !strncmp(root, "/boot", 5) || !strcmp(root, "/home") || !strncmp(root, "/usr", 4) || !strncmp(root, "/var", 4)) {
+        snprintf(msg, n, "it's on the computer's own disk, not a card"); return -1;
+    }
+    char dev[512] = "";
+    FILE *f = fopen("/proc/self/mounts", "r");
+    if (f) {
+        char line[2048];
+        while (fgets(line, sizeof line, f)) {
+            char d[512], m[1024];
+            if (sscanf(line, "%511s %1023s", d, m) == 2) { unescape_mount(m); if (!strcmp(m, root)) snprintf(dev, sizeof dev, "%s", d); }
+        }
+        fclose(f);
+    }
+    if (strncmp(dev, "/dev/", 5)) { snprintf(msg, n, "it isn't on a card or drive Card Pull can eject"); return -1; }
+    if (!realpath(dev, real)) snprintf(real, rn, "%s", dev);
+    char sysp[300], link[1024] = "";
+    disk_of(strrchr(real, '/') + 1, disk, dn);
+    snprintf(sysp, sizeof sysp, "/sys/block/%s/removable", disk);
+    int removable = 0;
+    FILE *rf = fopen(sysp, "r"); if (rf) { removable = fgetc(rf) == '1'; fclose(rf); }
+    snprintf(sysp, sizeof sysp, "/sys/block/%s", disk);
+    ssize_t ll = readlink(sysp, link, sizeof link - 1); if (ll > 0) link[ll] = 0;
+    if (!removable && !strstr(link, "/usb") && !strstr(link, "/mmc")) { snprintf(msg, n, "it isn't on a removable card or drive"); return -1; }
+    return 0;
+}
+#endif
+
+int volume_check(const char *root, char *msg, size_t n) {
+    msg[0] = 0;
+#ifdef _WIN32
+    char sys[MAX_PATH] = "";
+    GetWindowsDirectoryA(sys, sizeof sys);
+    if (!root[0] || (sys[0] && toupper((unsigned char)sys[0]) == toupper((unsigned char)root[0]) && root[1] == ':')) {
+        snprintf(msg, n, "it's on the computer's own disk (%c:), not a card", root[0] ? root[0] : 'C'); return -1;
+    }
+    UINT type = GetDriveTypeA(root);
+    if (type != DRIVE_REMOVABLE && type != DRIVE_FIXED) { snprintf(msg, n, "it isn't on a card or drive Card Pull can eject"); return -1; }
+    return 0;
+#elif defined(__linux__)
+    char real[512], disk[128];
+    return linux_device(root, real, sizeof real, disk, sizeof disk, msg, n);
+#else
+    if (!strcmp(root, "/") || strncmp(root, "/Volumes/", 9)) { snprintf(msg, n, "it's on the computer's own disk, not a card"); return -1; }
+    return 0;
+#endif
+}
+
+int volume_eject(const char *root, char *msg, size_t n) {
+    if (volume_check(root, msg, n)) return -1;
+#ifdef _WIN32
+    char dev[16]; snprintf(dev, sizeof dev, "\\\\.\\%c:", root[0]);
+    HANDLE h = CreateFileA(dev, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) { snprintf(msg, n, "can't open %c: (error %lu)", root[0], GetLastError()); return -1; }
+    DWORD got; int locked = 0;
+    for (int i = 0; i < 20 && !locked; i++) {                  /* other programs may still have files open */
+        if (DeviceIoControl(h, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &got, NULL)) locked = 1;
+        else Sleep(250);
+    }
+    if (!locked) { CloseHandle(h); snprintf(msg, n, "something is still using %c: (close any window or program showing its files)", root[0]); return -1; }
+    if (!DeviceIoControl(h, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &got, NULL)) {
+        CloseHandle(h); snprintf(msg, n, "couldn't dismount %c: (error %lu)", root[0], GetLastError()); return -1;
+    }
+    PREVENT_MEDIA_REMOVAL pmr = { FALSE };
+    DeviceIoControl(h, IOCTL_STORAGE_MEDIA_REMOVAL, &pmr, sizeof pmr, NULL, 0, &got, NULL);
+    DeviceIoControl(h, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &got, NULL);   /* card readers; a USB drive is safe once dismounted */
+    CloseHandle(h);
+    return 0;
+#elif defined(__linux__)
+    char real[512], disk[128];
+    if (linux_device(root, real, sizeof real, disk, sizeof disk, msg, n)) return -1;
+    char err[512] = "";
+    int ok = -1;
+    for (int i = 0; i < 12 && ok; i++) {                       /* files just closed can keep it busy a moment */
+        char *u[] = { "udisksctl", "unmount", "--no-user-interaction", "-b", real, NULL };
+        ok = run_wait(u, err, sizeof err);
+        if (ok) { char *g[] = { "gio", "mount", "-u", (char *)root, NULL }; ok = run_wait(g, err, sizeof err); }
+        if (ok) { char *m[] = { "umount", (char *)root, NULL }; ok = run_wait(m, err, sizeof err); }
+        if (ok) usleep(250000);
+    }
+    if (ok) { snprintf(msg, n, "%s", err[0] ? err : "it's still in use"); return -1; }
+    char whole[160]; snprintf(whole, sizeof whole, "/dev/%s", disk);
+    char *p[] = { "udisksctl", "power-off", "--no-user-interaction", "-b", whole, NULL };
+    char ignore[256]; run_wait(p, ignore, sizeof ignore);     /* if it can: the card reader's light goes off */
+    return 0;
+#else
+    char err[512] = ""; int ok = -1;
+    for (int i = 0; i < 12 && ok; i++) {
+        char *d[] = { "diskutil", "eject", (char *)root, NULL };
+        ok = run_wait(d, err, sizeof err);
+        if (ok) usleep(250000);
+    }
+    if (ok) { snprintf(msg, n, "%s", err[0] ? err : "it's still in use"); return -1; }
+    return 0;
 #endif
 }

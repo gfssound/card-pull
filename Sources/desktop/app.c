@@ -348,6 +348,25 @@ static void takes_json(buf *b) {
 
 typedef struct { char path[1024]; int serial; } drop_ctx;
 
+/* The files dropout-check threads have open right now (eject waits for them). */
+static char g_drop_open[16][1024];
+
+static int drop_open_slot(const char *path) {
+    mutex_lock(g_lock);
+    int k = -1;
+    for (int i = 0; i < 16; i++) if (!g_drop_open[i][0]) { snprintf(g_drop_open[i], sizeof g_drop_open[i], "%s", path); k = i; break; }
+    mutex_unlock(g_lock);
+    return k;
+}
+static void drop_close_slot(int k) { if (k >= 0) { mutex_lock(g_lock); g_drop_open[k][0] = 0; mutex_unlock(g_lock); } }
+
+static int on_volume(const char *path, const char *root) {
+    size_t l = strlen(root);
+    while (l > 1 && (root[l - 1] == '/' || root[l - 1] == '\\')) l--;
+    if (strncmp(path, root, l)) return 0;
+    return !path[l] || path[l] == '/' || path[l] == '\\' || (l && (root[l - 1] == '/' || root[l - 1] == '\\'));
+}
+
 /* Also stops the scan when its file has been removed from the list. */
 static int drop_progress(void *ctx, uint64_t done, uint64_t total, const char *what) {
     drop_ctx *d = ctx; (void)what;
@@ -375,7 +394,9 @@ static void *drop_worker(void *arg) {
         cp_dropout_report *rep = calloc(1, sizeof *rep);
         char err[256] = "";
         drop_ctx dc; snprintf(dc.path, sizeof dc.path, "%s", path); dc.serial = serial;
+        int slot = drop_open_slot(path);
         int rc = rep ? cp_dropouts_scan(path, 0, rep, drop_progress, &dc, err, sizeof err) : -1;
+        drop_close_slot(slot);
         int tracks = 0, total = 0;
         int last = 0, nfiles = 0, nwith = 0, removed = 1;
         mutex_lock(g_lock);
@@ -1210,6 +1231,58 @@ static void handler(request *r, response *s) {
         if (preparing) { resp_error(s, 409, "Wait until the take for Playback is ready."); return; }
         remove_card(req_int(r, "id", -1));
         buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
+    }
+    if (!strcmp(path, "cards/eject")) {
+        /* Take every card and imported file on the card's volume out of Card Pull, then eject it. */
+        if (busy) { resp_error(s, 409, "Wait for the current job to finish, then eject."); return; }
+        mutex_lock(g_lock); int preparing = g_prep.state == 1; mutex_unlock(g_lock);
+        if (preparing) { resp_error(s, 409, "Wait until the take for Playback is ready, then eject."); return; }
+        char p[1024], root[1024], name[256], msg[600];
+        snprintf(p, sizeof p, "%s", req_param(r, "path") ? req_param(r, "path") : ""); path_normalize(p);
+#ifdef _WIN32
+        for (char *c = p; *c; c++) if (*c == '/') *c = '\\';
+#endif
+        if (!p[0] || volume_root(p, root, sizeof root)) { resp_error(s, 400, "Couldn't find the card's volume."); return; }
+#ifdef _WIN32
+        for (char *c = p; *c; c++) if (*c == '\\') *c = '/';
+        char rootn[1024]; snprintf(rootn, sizeof rootn, "%s", root); for (char *c = rootn; *c; c++) if (*c == '\\') *c = '/';
+#else
+        const char *rootn = root;
+#endif
+        volume_name(root, name, sizeof name);
+        if (volume_check(root, msg, sizeof msg)) {      /* not a card: leave everything as it is */
+            const char *b = strrchr(p, '/'); snprintf(name, sizeof name, "%s", b && b[1] ? b + 1 : p);
+            buf b2 = {0}; js_open(&b2, '{');
+            js_kbool(&b2, "ok", 0); js_kstr(&b2, "name", name); js_kstr(&b2, "root", ""); js_kstr(&b2, "message", msg);
+            js_kbool(&b2, "refused", 1);
+            js_close(&b2, '}'); resp_json(s, &b2); return;
+        }
+        int ncards = 0, nfiles = 0;
+        mutex_lock(g_lock);
+        for (int i = 0; i < g_ncards; i++) if (on_volume(g_cards[i].path, rootn)) {
+            cp_card_close(g_cards[i].c);
+            memmove(&g_cards[i], &g_cards[i + 1], sizeof g_cards[0] * (size_t)(g_ncards - i - 1));
+            g_ncards--; i--; ncards++;
+        }
+        for (int i = 0; i < g_nimp; i++) if (on_volume(g_imp[i].path, rootn)) {
+            memmove(&g_imp[i], &g_imp[i + 1], sizeof g_imp[0] * (size_t)(g_nimp - i - 1));
+            g_nimp--; i--; nfiles++;
+        }
+        g_cards_version++;
+        mutex_unlock(g_lock);
+        for (int t = 0; t < 100; t++) {                  /* a dropout check reading from it stops at its next block */
+            int open = 0;
+            mutex_lock(g_lock); for (int i = 0; i < 16; i++) open |= g_drop_open[i][0] && on_volume(g_drop_open[i], rootn); mutex_unlock(g_lock);
+            if (!open) break;
+            sleep_ms(50);
+        }
+        int rc = volume_eject(root, msg, sizeof msg);
+        if (rc) app_log("Couldn't eject %s: %s", name, msg);
+        else app_log("Ejected %s: it's safe to remove", name);
+        buf b = {0}; js_open(&b, '{');
+        js_kbool(&b, "ok", rc == 0); js_kstr(&b, "name", name); js_kstr(&b, "root", rootn); js_kstr(&b, "message", msg);
+        js_kint(&b, "cards", ncards); js_kint(&b, "files", nfiles);
+        js_close(&b, '}'); resp_json(s, &b); return;
     }
     if (!strcmp(path, "import")) {
         const char *vals[256]; int n = req_params(r, "path", vals, 256);
