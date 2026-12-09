@@ -6,6 +6,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <winioctl.h>
 #include <direct.h>
 typedef SOCKET sock_t;
 #define CLOSESOCK closesocket

@@ -589,6 +589,7 @@ struct ContentView: View {
             let open = nested && expandedCards.contains(card.id)
             let ids = model.takes.filter { $0.cardID == card.id }.map(\.id)
             let key = Self.cardPrefix + card.id.uuidString
+            let ejectable = CardModel.ejectableVolume(of: card.url) != nil
             HStack(spacing: 0) {
                 if nested {
                     Button {
@@ -602,7 +603,6 @@ struct ContentView: View {
                 } else {
                     Color.clear.frame(width: 18, height: 30)
                 }
-                let ejectable = CardModel.ejectableVolume(of: card.url) != nil
                 sideRow(t, selected: selectedGroup == key, indent: 4, action: { selectedGroup = key }) {
                     Image(systemName: isTX ? "antenna.radiowaves.left.and.right" : "sdcard")
                         .foregroundColor(selectedGroup == key ? .white : t.sub)
@@ -658,6 +658,7 @@ struct ContentView: View {
             let nested = subs.count > 1 || subs.first.map { $0.id != "\(CardModel.importedCardID.uuidString)|\(root)" } ?? false
             let open = expandedRoots.contains(root)
             let key = Self.rootPrefix + root
+            let ejectable = CardModel.ejectableVolume(of: URL(fileURLWithPath: root)) != nil
             HStack(spacing: 0) {
                 Button {
                     if open { expandedRoots.remove(root) } else { expandedRoots.insert(root) }
@@ -669,7 +670,6 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!nested)
-                let ejectable = CardModel.ejectableVolume(of: URL(fileURLWithPath: root)) != nil
                 sideRow(t, selected: selectedGroup == key, indent: 4, action: { selectedGroup = key }) {
                     Image(systemName: "folder").foregroundColor(selectedGroup == key ? .white : t.sub)
                     Text(Self.rootName(root)).fontWeight(.semibold).lineLimit(1)
