@@ -68,7 +68,7 @@ Use **Find Cards** for cards in a card reader, **Add Cards** for a card or folde
 | **Import Audio** | WAV / BWF files, or folders of them, up to four folders deep | Anywhere you choose |
 
 - **Transmitter cards** hold one folder per transmitter unit. Each unit appears as its own card, named after the unit (LAV02, BOOM01).
-- **Mirror cards** (a recorder's second card of Broadcast WAV files): Find Cards lists their files under the card's name (for example **MIRROR128**), checks them for RF dropouts like any imported file, and sets the card as the **Recorder Files** source for Conform. A Nova's mirror card is always named **Nova_** plus its size (e.g. **Nova_128**), so Card Pull recognizes it by name and picks it first. On Windows, a card goes by its volume label rather than its drive letter.
+- **Mirror cards** (a recorder's second card of Broadcast WAV files): Find Cards lists their files under the card's name (for example **MIRROR128**), and checks them for RF dropouts like any imported file. They're recorder files like any other: tick them to conform them (Recorder Files stays on **Selected Recorder Takes**), or choose the whole card under **Mirror Card or BWF Folder…**. A Nova's mirror card is always named **Nova_** plus its size (e.g. **Nova_128**), so Card Pull recognizes it by name and lists it first. On Windows, a card goes by its volume label rather than its drive letter.
 - **Imported files** appear with a grey **WAV** badge, at their own date and timecode, next to the card takes. You can select them, play them and remove them; Convert and Conform work from cards, so they skip imported files. Each imported file is also checked for RF dropouts (see [RF dropout check](#rf-dropout-check)).
 
 In the Card & Folder view, each folder you imported (or mirror card) has a row of its own, named after it, like a card. If it holds several folders of WAVs, click its arrow to see them.
@@ -102,7 +102,7 @@ The **Date** view puts every card's takes for a shooting day in one list, sorted
 
 *Scene 101's takes with LAV02 coverage. 101 / R1 and R2 are re-records, and the WAV rows are imported copies of the same takes.*
 
-**Selecting.** Click a row to tick or untick it. Shift-click ticks every row between it and the last one you clicked. **Select All** ticks everything in the current list, and **Clear** unticks everything. On the Mac, right-click a day, card or folder to select or deselect all of its takes.
+**Selecting.** Click a row to tick or untick it. Shift-click ticks every row between it and the last one you clicked. **Select All** ticks everything in the current list, and **Clear** unticks everything. **Select Dropouts** (there once the dropout check has found some) ticks just the files with dropouts, wherever they are; on the Mac it's also **Edit ▸ Select Files with Dropouts** (⇧⌘D). On the Mac, right-click a day, card or folder to select or deselect all of its takes.
 
 **Removing.** **Remove ▾**, next to Select All and Clear, takes audio out of Card Pull; nothing on a card or disk is deleted.
 
@@ -111,6 +111,8 @@ The **Date** view puts every card's takes for a shooting day in one list, sorted
 - On the Mac, **File ▸ Remove All Cards** (⇧⌘⌫) removes every card and imported file at once, and right-clicking a card or folder in the sidebar offers **Remove Card** / **Remove Folder**.
 
 To get a removed card back, use **Find Cards** or **Add Cards** again.
+
+**Ejecting.** When you're done with a card, eject it from Card Pull: hover over the card in the sidebar (Card & Folder view) and click **⏏**, or choose **Eject All Cards** (in **Remove ▾**, and on the Mac in the File menu, ⌘E). Card Pull first takes everything it has from that card out of the list (stopping the dropout check and playback if they're reading from it), then ejects it, and says when it's safe to remove. An imported folder or mirror card on a removable drive has ⏏ too: ejecting it ejects that drive. If something else is still using the card (a Finder or Explorer window, another app), Card Pull says so; close it and eject again. Card Pull only ejects removable cards and drives, never the computer's own disk. On the Mac, right-clicking a card also offers **Eject**.
 
 ![Imported files in the take list, two of them ticked](images/17-list-imported.png)
 
@@ -235,6 +237,7 @@ It checks several files at once (one per processor core, up to six), in the back
 - a red ⚠ appears beside the file's **WAV** badge (hover for the tracks),
 - the Log lists each file with dropouts, and
 - **⚠ Dropouts in N Files** appears at the left of the status bar. Click it for the report.
+- **Select Dropouts** appears beside Select All: it ticks every file with dropouts (the report's **Select These Files** does the same), for example to conform just those.
 
 **Re-Scan**, beside the result, checks all the imported audio again from the start: use it after replacing files on disk, or to recheck everything together after importing more. Files you import later are checked automatically; Re-Scan isn't needed for them.
 

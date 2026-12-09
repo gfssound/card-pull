@@ -88,6 +88,14 @@ int      card_search_roots(char roots[][512], int max);
 /* The name a folder goes by in the sidebar: its last path component, or for a Windows drive
    (E:/) the drive's volume label (e.g. Nova_128), else "E:". */
 void volume_name(const char *path, char *out, size_t n);
+/* The mount point (Windows: the drive root, E:\) a path is on. 0 on success. */
+int volume_root(const char *path, char *root, size_t n);
+/* Unmounts and ejects the card or drive mounted at root (from volume_root), retrying for a few
+   seconds while files are being closed. Refuses system and internal disks. 0 on success, else
+   -1 with the reason in msg. Blocks. */
+int volume_eject(const char *root, char *msg, size_t n);
+/* Whether volume_eject would try: 0, or -1 with the reason (system disk, not removable). */
+int volume_check(const char *root, char *msg, size_t n);
 void     path_normalize(char *p);                     /* '\' → '/' on Windows; trims trailing '/' */
 
 typedef void *(*thread_fn)(void *);

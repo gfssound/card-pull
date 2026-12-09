@@ -117,8 +117,8 @@ for the selected day. Each run also writes one **post report** for post producti
 `.pdf`, plus `TransmitterWorkflow_<folder>.pdf`): **Post Report ▸ Configure…** in the Conform panel picks its columns
 (the sound report's and the conform's) and their order, the header details (production, mixer, phone, email, notes), and
 whether ConformReport.csv and the sound reports are kept too. Files without user bits take their date from a `MMDDYY` folder in their path. **Find Cards** also spots a
-recorder's mirror card (a volume of Zaxcom Broadcast WAV files): it lists the card's files under the card's name and sets
-the card as the recorder files for Conform.
+recorder's mirror card (a volume of Zaxcom Broadcast WAV files): it lists the card's files under the card's name, as
+recorder files to select and conform.
 
 **Playback tab:** plays the takes shown in Files (card takes are turned into a temporary WAV first) or any WAV you
 open, with a strip per track: its waveform across the whole file (click to play from there; dropouts marked in red;

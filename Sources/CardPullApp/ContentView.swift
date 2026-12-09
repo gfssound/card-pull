@@ -350,6 +350,7 @@ struct ContentView: View {
         .onChange(of: groupBy) { _ in selectedGroup = nil; fixSelectionGroup() }
         .onAppear { fixSelectionGroup() }
         .sheet(isPresented: $showTracks) { TrackSelectView().environmentObject(model) }
+        .alert(item: $model.ejectResult) { r in Alert(title: Text(r.title), message: Text(r.message)) }
         .sheet(isPresented: $showDrops) {
             DropReportView(play: { id, sec in
                 mainView = "play"
@@ -519,6 +520,20 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
+    /// ⏏ at the end of a card's row.
+    private func ejectButton(_ t: Theme, selected: Bool, name: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "eject.fill").font(.system(size: 10))
+                .foregroundColor(selected ? .white.opacity(0.85) : t.sub)
+                .frame(width: 18, height: 22).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.trailing, 4)
+        .disabled(model.isBusy || model.ejecting)
+        .help("Eject \(name)")
+        .accessibilityLabel("Eject \(name)")
+    }
+
     @ViewBuilder private func dateList(_ t: Theme) -> some View {
         let all = days
         let months = all.reduce(into: [String]()) { acc, d in let m = RecDate.month(d.key); if !acc.contains(m) { acc.append(m) } }
@@ -587,12 +602,17 @@ struct ContentView: View {
                 } else {
                     Color.clear.frame(width: 18, height: 30)
                 }
+                let ejectable = CardModel.ejectableVolume(of: card.url) != nil
                 sideRow(t, selected: selectedGroup == key, indent: 4, action: { selectedGroup = key }) {
                     Image(systemName: isTX ? "antenna.radiowaves.left.and.right" : "sdcard")
                         .foregroundColor(selectedGroup == key ? .white : t.sub)
                     Text(card.displayName).fontWeight(.semibold).lineLimit(1)
                     Spacer()
                     Badge(isTX: isTX)
+                    if ejectable { Color.clear.frame(width: 16, height: 1) }
+                }
+                .overlay(alignment: .trailing) {
+                    if ejectable { ejectButton(t, selected: selectedGroup == key, name: card.displayName) { model.eject([card.url]) } }
                 }
             }
             .help(card.url.path)
@@ -601,6 +621,7 @@ struct ContentView: View {
                 Button("Deselect Takes on This Card") { model.deselect(ids) }
                 Divider()
                 Button("Remove Card") { model.removeCard(card) }.disabled(model.isBusy)
+                if ejectable { Button("Eject \(card.displayName)") { model.eject([card.url]) }.disabled(model.isBusy || model.ejecting) }
             }
             if open {
                 ForEach(model.folders.filter { $0.cardID == card.id }) { f in
@@ -648,11 +669,16 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!nested)
+                let ejectable = CardModel.ejectableVolume(of: URL(fileURLWithPath: root)) != nil
                 sideRow(t, selected: selectedGroup == key, indent: 4, action: { selectedGroup = key }) {
                     Image(systemName: "folder").foregroundColor(selectedGroup == key ? .white : t.sub)
                     Text(Self.rootName(root)).fontWeight(.semibold).lineLimit(1)
                     Spacer()
                     Badge(isTX: false, imported: true)
+                    if ejectable { Color.clear.frame(width: 16, height: 1) }
+                }
+                .overlay(alignment: .trailing) {
+                    if ejectable { ejectButton(t, selected: selectedGroup == key, name: Self.rootName(root)) { model.eject([URL(fileURLWithPath: root)]) } }
                 }
             }
             .help(root)
@@ -661,6 +687,7 @@ struct ContentView: View {
                 Button("Deselect Files in \(Self.rootName(root))") { model.deselect(ids) }
                 Divider()
                 Button("Remove \(Self.rootName(root))") { model.removeTakes(Set(ids)) }.disabled(model.isBusy)
+                if ejectable { Button("Eject the Card \(Self.rootName(root)) Is On") { model.eject([URL(fileURLWithPath: root)]) }.disabled(model.isBusy || model.ejecting) }
             }
             if nested && open {
                 ForEach(subs) { f in
@@ -727,6 +754,11 @@ struct ContentView: View {
             HStack(spacing: 6) {
                 if groupBy == "date" { fileFilter(t) }
                 Spacer()
+                if !model.dropRows.isEmpty {
+                    Button("Select Dropouts") { model.selectDropoutFiles() }
+                        .buttonStyle(ThemedButtonStyle(height: 28, small: true))
+                        .help("Select every file the dropout check found dropouts in")
+                }
                 Button("Select All") { model.select(visibleTakes.map(\.id)) }
                     .buttonStyle(ThemedButtonStyle(height: 28, small: true))
                     .disabled(visibleTakes.isEmpty)

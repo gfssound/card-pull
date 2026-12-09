@@ -45,6 +45,9 @@ nav.side { flex: 0 0 240px; width: 240px; min-width: 0; background: var(--side);
 .srow { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: transparent; border-radius: 7px; padding: 6px 8px; margin-top: 1px; text-align: left; font-size: 13px; }
 .srow.head { font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--sub); text-transform: uppercase; margin-top: 8px; }
 .srow.on { background: var(--sel); }
+.srow .ej { flex: none; width: 20px; height: 20px; border-radius: 5px; display: none; align-items: center; justify-content: center; color: var(--sub); font-size: 12px; }
+.srow:hover .ej, .srow .ej:focus { display: inline-flex; }
+.srow .ej:hover { background: var(--line); color: var(--text); }
 .srow .chev { width: 10px; font-size: 9px; color: var(--sub); }
 .srow .lab { flex: 1; min-width: 3.6em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srow .r { color: var(--sub); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -374,6 +377,46 @@ function rootName(p) {
 }
 /* Imported audio in the Card & Folder view: a row per folder imported (or mirror card), like a
    card's, with its own folders underneath when it has more than one. */
+/* ⏏ on a card's row (shown on hover): eject the card. */
+function ejectBtn(path, label) {
+  return `<span class="ej" role="button" tabindex="0" data-act="eject" data-v="${esc(path)}" title="Eject ${esc(label)}" aria-label="Eject ${esc(label)}">⏏</span>`;
+}
+/* Ejects the cards (or drives) these paths are on, one after another: everything Card Pull has
+   from each is taken out of the list first. Then says which are safe to remove. */
+async function ejectCards(paths) {
+  if (S.job.running) { msgBox('Wait for the job to finish', '<p>Cards can be ejected once the current Convert or Conform is done.</p>', [{ label: 'OK', v: '' }]); return; }
+  const done = [], failed = [], refused = [], roots = [];
+  for (const path of paths) {
+    if (roots.some((r) => path === r || path.startsWith(r.replace(/\/+$/, '') + '/'))) continue;   /* the same card, already ejected */
+    let r;
+    try { r = await api('cards/eject', { path }); } catch (e) { failed.push({ name: rootName(path), msg: e.message }); continue; }
+    if (r.refused) { refused.push({ name: r.name, msg: r.message }); continue; }      /* not a card: nothing was changed */
+    roots.push(r.root);
+    (r.ok ? done : failed).push({ name: r.name, msg: r.message });
+  }
+  for (const root of roots) {
+    const on = (p) => p && (p === root || p.startsWith(root.replace(/\/+$/, '') + '/'));
+    if (on(S.set.recFolder)) { setS('recFolder', ''); if (S.set.recSource === 'folder') setS('recSource', 'selected'); }
+    if (on(S.set.conformReport)) { setS('conformReport', ''); if (S.set.recSource === 'report') setS('recSource', 'selected'); }
+    if (P.key.startsWith('file|') && on(P.key.slice(5))) { playStop(true); P.key = ''; }
+  }
+  await loadTakes();
+  if (P.key && !P.key.startsWith('file|') && !S.byId.get(P.key)) { playStop(true); P.key = ''; renderPlay(); }
+  for (const id of [...S.picked]) if (!S.byId.get(id)) S.picked.delete(id);
+  renderAll();
+  const list = (a) => a.map((x) => `<b>${esc(x.name)}</b>${x.msg ? ': ' + esc(x.msg) : ''}`).join('<br>');
+  if (refused.length && !failed.length && !done.length) {
+    msgBox(`Can’t eject ${refused[0].name}`, `<p>${list(refused)}.</p><p>Card Pull only ejects removable cards and drives. Nothing was changed.</p>`, [{ label: 'OK', v: '' }]);
+    return;
+  }
+  if (refused.length) failed.push(...refused);
+  if (failed.length) msgBox(done.length ? 'Some cards couldn’t be ejected' : `Couldn’t eject ${failed[0].name}`,
+    (done.length ? `<p>Safe to remove: ${done.map((x) => esc(x.name)).join(', ')}.</p>` : '') +
+    `<p>${list(failed)}</p><p>Its files are out of Card Pull. Close any other window or program using the card, then eject it again (or use your computer's own eject).</p>`, [{ label: 'OK', v: '' }]);
+  else if (done.length) msgBox(done.length === 1 ? `${done[0].name} is ejected` : `${done.length} cards are ejected`,
+    `<p>It’s safe to remove ${done.length === 1 ? 'the card' : `them: ${done.map((x) => esc(x.name)).join(', ')}`}.</p>`, [{ label: 'OK', v: '' }]);
+}
+
 function importedRows() {
   const roots = new Map();
   for (const t of S.takes) if (t.imported) {
@@ -384,7 +427,7 @@ function importedRows() {
   for (const [root, folders] of roots) {
     const nested = folders.size > 1 || !folders.has('-1|' + root);
     const open = nested && S.openRoots.has(root), key = 'root|' + root;
-    out.push(`<button class="srow${S.sel === key ? ' on' : ''}" data-act="root" data-v="${esc(root)}" title="${esc(root)}"><span class="chev">${nested ? (open ? '▾' : '▸') : ''}</span><span class="lab">${esc(rootName(root))}</span><span class="badge wav">WAV</span></button>`);
+    out.push(`<button class="srow${S.sel === key ? ' on' : ''}" data-act="root" data-v="${esc(root)}" title="${esc(root)}"><span class="chev">${nested ? (open ? '▾' : '▸') : ''}</span><span class="lab">${esc(rootName(root))}</span>${ejectBtn(root, rootName(root))}<span class="badge wav">WAV</span></button>`);
     if (open) for (const [k, f] of [...folders].sort((a, b) => a[1].name.localeCompare(b[1].name))) out.push(`<button class="srow${S.sel === k ? ' on' : ''}" data-act="sel" data-v="${esc(k)}" style="padding-left:24px"><span class="lab">${esc(f.name)}</span><span class="r">${f.n}</span></button>`);
   }
   return out;
@@ -419,7 +462,7 @@ function renderSide() {
       for (const t of S.takes) if (t.card === c.id) { if (!folders.has(t.folderKey)) folders.set(t.folderKey, { name: t.folderName, n: 0, idx: t.folder }); folders.get(t.folderKey).n++; }
       const nested = folders.size > 1;            /* a card with one folder (a transmitter's) has nothing to open */
       const open = nested && S.openCards.has(c.id);
-      out.push(`<button class="srow${on ? ' on' : ''}" data-act="card" data-v="${c.id}"><span class="chev">${nested ? (open ? '▾' : '▸') : ''}</span><span class="lab">${esc(c.label || c.path)}</span><span class="badge ${c.imported ? 'wav' : c.tx ? 'tx' : 'rec'}">${c.imported ? 'WAV' : c.tx ? 'TX' : 'REC'}</span></button>`);
+      out.push(`<button class="srow${on ? ' on' : ''}" data-act="card" data-v="${c.id}"><span class="chev">${nested ? (open ? '▾' : '▸') : ''}</span><span class="lab">${esc(c.label || c.path)}</span>${c.imported ? '' : ejectBtn(c.path, c.label || c.path)}<span class="badge ${c.imported ? 'wav' : c.tx ? 'tx' : 'rec'}">${c.imported ? 'WAV' : c.tx ? 'TX' : 'REC'}</span></button>`);
       if (!open) continue;
       for (const [k, f] of [...folders].sort((a, b) => a[1].idx - b[1].idx)) {
         out.push(`<button class="srow${S.sel === k ? ' on' : ''}" data-act="sel" data-v="${esc(k)}" style="padding-left:24px"><span class="lab">${esc(f.name)}</span><span class="r">${f.n}</span></button>`);
@@ -447,7 +490,7 @@ function renderMain() {
   $('subtitle').textContent = [nRec - nWav ? (nRec - nWav) + ' recorder take' + (nRec - nWav === 1 ? '' : 's') : '', nTx ? nTx + ' transmitter take' + (nTx === 1 ? '' : 's') : '', nWav ? nWav + ' imported file' + (nWav === 1 ? '' : 's') : ''].filter(Boolean).join(' · ') + (S.set.groupBy === 'date' && rows.length ? ', sorted by timecode' : '');
   const filt = S.set.groupBy === 'date'
     ? `<label>File Filter<select class="field inline" data-chg="filter">${['All', 'Recorder', 'Transmitters'].map((f) => `<option${f === S.filter ? ' selected' : ''}>${f}</option>`).join('')}</select></label>` : '';
-  $('tools').innerHTML = `${filt}<div style="flex:1"></div><button class="btn small" data-act="selall"${rows.length ? '' : ' disabled'}>Select All</button><button class="btn small" data-act="clear"${S.picked.size ? '' : ' disabled'}>Clear</button><button class="btn small" data-act="removemenu" id="removeBtn" title="Take the selected files, or a whole card, out of Card Pull. Nothing on disk is deleted.">Remove ▾</button>`;
+  $('tools').innerHTML = `${filt}<div style="flex:1"></div>${dropFiles().length ? '<button class="btn small" data-act="seldrops" title="Select every file the dropout check found dropouts in">Select Dropouts</button>' : ''}<button class="btn small" data-act="selall"${rows.length ? '' : ' disabled'}>Select All</button><button class="btn small" data-act="clear"${S.picked.size ? '' : ' disabled'}>Clear</button><button class="btn small" data-act="removemenu" id="removeBtn" title="Take the selected files, or a whole card, out of Card Pull. Nothing on disk is deleted.">Remove ▾</button>`;
   renderRemove();
   if (!S.cards.length) {
     $('list').innerHTML = `<div class="empty"><div style="font-size:34px">▭</div><b>Insert a recorder or transmitter card</b><span>Cards are read, never written.</span><div style="display:flex;gap:8px"><button class="btn" style="background:var(--accent);color:#fff;border:0" data-act="find">Find Cards</button><button class="btn" data-act="addcard">Add Cards</button></div></div>`;
@@ -675,6 +718,7 @@ document.addEventListener('click', async (e) => {
     case 'sel': S.sel = v; renderSide(); renderMain(); renderPanel(); renderFoot(); break;
     case 'root': { if (S.openRoots.has(v)) S.openRoots.delete(v); else S.openRoots.add(v); S.sel = 'root|' + v; renderSide(); renderMain(); break; }
     case 'card': { const id = +v; if (S.openCards.has(id)) S.openCards.delete(id); else S.openCards.add(id); S.sel = 'card|' + id; renderSide(); renderMain(); break; }
+    case 'seldrops': selectDropoutFiles(); break;
     case 'selall': for (const t of visibleTakes()) S.picked.add(t.id); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
     case 'clear': S.picked.clear(); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
     case 'setseg': { const k = b.dataset.k; setS(k, /^\d+$/.test(v) && k !== 'maxBytes' ? +v : v); renderPanel(); renderFoot(); break; }
@@ -684,11 +728,15 @@ document.addEventListener('click', async (e) => {
     case 'clearimport': await api('import/clear', {}); await loadTakes(); break;
     case 'removemenu': openRemoveMenu(b); break;
     case 'rmsel': closeRemoveMenu(); await removeFiles([...S.picked]); break;
+    case 'eject': await ejectCards([v]); break;
+    case 'ejectall': closeRemoveMenu(); await ejectCards([...S.cards.filter((c) => !c.imported).map((c) => c.path), ...new Set(S.takes.filter((t) => t.imported && t.root).map((t) => t.root))]); break;
     case 'rmcard': { closeRemoveMenu(); const c = S.cards.find((k) => String(k.id) === v); if (c && c.imported) { await api('import/clear', {}); log('Removed the imported audio'); await loadTakes(); } else if (c) await removeCard(c); break; }
     case 'find': {
       const r = await api('cards/find', {});
       if (r.mirrors && r.mirrors.length) {
-        if (!S.set.recFolder) { setS('recFolder', r.mirrors[0]); setS('recSource', 'folder'); log('Mirror card ' + r.mirrors[0] + ': set as the recorder files for Conform'); }
+        /* its files are listed like recorder takes: select them to conform them (Recorder Files stays on Selected Recorder Takes) */
+        if (S.set.recSource === 'folder' && r.mirrors.includes(S.set.recFolder)) setS('recSource', 'selected');
+        for (const m of r.mirrors) log('Mirror card ' + m + ': its files are listed under ' + m.replace(/[\\/]+$/, '').split(/[\\/]/).pop() + '; select them to conform');
         await api('import', { path: r.mirrors });      // list the mirror cards' files too, each a row of its own
       }
       await loadTakes(); break;
@@ -744,7 +792,8 @@ function openRemoveMenu(btn) {
   if (!m.hidden) { closeRemoveMenu(); return; }
   const n = S.picked.size;
   let h = `<button data-act="rmsel"${n ? '' : ' disabled'}>${n ? `Remove ${n} Selected File${n === 1 ? '' : 's'}` : 'Remove Selected Files'}</button>`;
-  if (S.cards.length) h += '<hr>' + S.cards.map((c) => `<button data-act="rmcard" data-v="${c.id}">${c.imported ? 'Remove Imported Audio' : 'Remove Card ' + esc(c.label || c.path)}</button>`).join('');
+  if (S.cards.length) h += '<hr>' + S.cards.map((c) => `<button data-act="rmcard" data-v="${c.id}">${c.imported ? 'Remove Imported Audio' : 'Remove Card ' + esc(c.label || c.path)}</button>`).join('') +
+    '<hr><button data-act="ejectall">Eject All Cards</button>';
   m.innerHTML = h; m.hidden = false;
   const r = btn.getBoundingClientRect();
   m.style.top = (r.bottom + 4) + 'px';
@@ -1374,7 +1423,17 @@ function dropReport() {
   }
   if (checking) html += `<p class="small" style="margin-top:10px">Still checking ${checking} file${checking === 1 ? '' : 's'}…</p>`;
   html += '<p class="small" style="margin-top:12px">A dropout is a stretch where a track’s audio stops dead (usually digital silence) in the middle of sound. Click a time to hear it in Playback.</p>';
-  msgBox('RF Dropout Check', html, [{ label: 'Done', v: '' }]);
+  msgBox('RF Dropout Check', html, files.length ? [{ label: 'Select These Files', v: 'sel' }, { label: 'Done', v: '' }] : [{ label: 'Done', v: '' }])
+    .then((v) => { if (v === 'sel') selectDropoutFiles(); });
+}
+
+/* Selects every file the dropout check found dropouts in (and nothing else). */
+function selectDropoutFiles() {
+  const ids = dropFiles().map((t) => t.id);
+  if (!ids.length) return;
+  S.picked = new Set(ids);
+  log(`Selected the ${ids.length} file${ids.length === 1 ? '' : 's'} with dropouts`);
+  renderSide(); renderMain(); renderPanel(); renderFoot();
 }
 
 /* ---------------------------------------------------------------- updates */

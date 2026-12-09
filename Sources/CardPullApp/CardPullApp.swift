@@ -29,6 +29,15 @@ struct CardPullApp: App {
                 Button("Remove All Cards") { model.removeEverything() }      // and any imported audio
                     .keyboardShortcut(.delete, modifiers: [.command, .shift])
                     .disabled(model.isBusy)
+                Button("Eject All Cards") { model.eject(model.ejectableVolumes) }
+                    .keyboardShortcut("e", modifiers: .command)
+                    .disabled(model.isBusy || model.ejecting || model.ejectableVolumes.isEmpty)
+            }
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Button("Select Files with Dropouts") { model.selectDropoutFiles() }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+                    .disabled(model.dropRows.isEmpty)
             }
             // Menu items Card Pull has no use for: printing, and a toolbar it doesn't have.
             CommandGroup(replacing: .printItem) {}

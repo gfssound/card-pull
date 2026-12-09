@@ -719,6 +719,7 @@ final class CardModel: ObservableObject {
     }
 
     /// A convert or conform is reading the cards right now.
+    /// (Also blocks ejecting.)
     var isBusy: Bool { isConverting || isConforming || isPreparingPlayback }
 
     /// Takes a card out of Card Pull (nothing on the card is touched).
@@ -769,6 +770,101 @@ final class CardModel: ObservableObject {
         rebuildTakes()
     }
 
+    /// Selects every file the dropout check found dropouts in (and nothing else).
+    func selectDropoutFiles() {
+        let ids = dropRows.map(\.id)
+        guard !ids.isEmpty else { return }
+        selection = Set(ids)
+        append("Selected the \(ids.count) file\(ids.count == 1 ? "" : "s") with dropouts")
+    }
+
+    // MARK: eject
+
+    /// What happened when cards were ejected, for the alert.
+    struct EjectResult: Identifiable { let id = UUID(); let title: String; let message: String }
+    @Published var ejectResult: EjectResult? = nil
+    @Published private(set) var ejecting = false
+
+    /// The volume a card or file is on, if Card Pull may eject it: a removable or external disk,
+    /// never the startup disk.
+    nonisolated static func ejectableVolume(of url: URL) -> URL? {
+        guard let vol = (try? url.resourceValues(forKeys: [.volumeURLKey]))?.volume else { return nil }
+        let r = try? vol.resourceValues(forKeys: [.volumeIsEjectableKey, .volumeIsRemovableKey, .volumeIsInternalKey, .volumeIsRootFileSystemKey])
+        if r?.volumeIsRootFileSystem == true { return nil }
+        if r?.volumeIsEjectable == true || r?.volumeIsRemovable == true || r?.volumeIsInternal == false { return vol }
+        return nil
+    }
+
+    /// Every volume Card Pull has cards or imported files from that can be ejected.
+    var ejectableVolumes: [URL] {
+        var vols: [URL] = []
+        let urls = cards.map(\.url) + importedRows.map { URL(fileURLWithPath: $0.importRoot.isEmpty ? $0.filePath : $0.importRoot) }
+        for u in urls { if let v = Self.ejectableVolume(of: u), !vols.contains(v) { vols.append(v) } }
+        return vols
+    }
+
+    /// Ejects the cards these files or folders are on. Everything Card Pull has from each card
+    /// is taken out of the list first (and playback and the dropout check let go of it).
+    func eject(_ urls: [URL]) {
+        guard !isBusy else {
+            ejectResult = EjectResult(title: "Wait for the job to finish", message: "Cards can be ejected once the current Convert or Conform is done."); return
+        }
+        var vols: [URL] = [], refused: [String] = []
+        for u in urls {
+            if let v = Self.ejectableVolume(of: u) { if !vols.contains(v) { vols.append(v) } }
+            else { refused.append(u.lastPathComponent) }
+        }
+        guard !vols.isEmpty else {
+            ejectResult = EjectResult(title: "Can't eject \(refused.first ?? "that")", message: "It isn't on a removable card or drive."); return
+        }
+        for vol in vols {
+            let root = vol.path.hasSuffix("/") ? vol.path : vol.path + "/"
+            let on = { (p: String) in p == vol.path || p.hasPrefix(root) }
+            NotificationCenter.default.post(name: .cardPullWillEject, object: vol.path)
+            let gone = cards.filter { on($0.url.path) }
+            for card in gone {
+                let prefix = card.id.uuidString + "-"
+                selection = selection.filter { !$0.hasPrefix(prefix) }
+                hiddenTakes = hiddenTakes.filter { !$0.hasPrefix(prefix) }
+            }
+            cards.removeAll { c in gone.contains { $0 === c } }
+            let files = importedRows.filter { on($0.filePath) }.map(\.id)
+            importedRows.removeAll { on($0.filePath) }
+            selection.subtract(files)
+            if let f = conformRecorderFolder, on(f.path) { conformRecorderFolder = nil }
+            if let r = conformReport, on(r.path) { conformReport = nil }
+        }
+        rebuildTakes()
+        ejecting = true
+        Task.detached(priority: .userInitiated) {
+            var done: [String] = [], failed: [String] = []
+            for vol in vols {
+                let name = (try? vol.resourceValues(forKeys: [.volumeNameKey]))?.volumeName ?? vol.lastPathComponent
+                var lastError = ""
+                var ok = false
+                for _ in 0..<12 {           // a file just closed (playback, the dropout check) can keep it busy a moment
+                    do { try NSWorkspace.shared.unmountAndEjectDevice(at: vol); ok = true; break }
+                    catch { lastError = error.localizedDescription; try? await Task.sleep(nanoseconds: 250_000_000) }
+                }
+                if ok { done.append(name) } else { failed.append("\(name): \(lastError)") }
+            }
+            await MainActor.run {
+                self.ejecting = false
+                for n in done { self.append("Ejected \(n): it's safe to remove") }
+                for f in failed { self.append("Couldn't eject \(f)") }
+                if !failed.isEmpty {
+                    self.ejectResult = EjectResult(
+                        title: done.isEmpty ? "Couldn't eject \(failed[0].components(separatedBy: ":").first ?? "the card")" : "Some cards couldn't be ejected",
+                        message: (done.isEmpty ? "" : "Safe to remove: \(done.joined(separator: ", ")).\n\n") + failed.joined(separator: "\n")
+                            + "\n\nIts files are out of Card Pull. Close any other window or app using the card, then eject it again (or eject it in Finder).")
+                } else if !done.isEmpty {
+                    self.ejectResult = EjectResult(title: done.count == 1 ? "\(done[0]) is ejected" : "\(done.count) cards are ejected",
+                                                   message: done.count == 1 ? "It's safe to remove the card." : "It's safe to remove them: \(done.joined(separator: ", ")).")
+                }
+            }
+        }
+    }
+
     /// Removes every card, imported file, the mirror card / sound report chosen for Conform,
     /// and the Sync list, so Card Pull is back to empty. Files on disk are not touched.
     func removeEverything() {
@@ -817,16 +913,13 @@ final class CardModel: ObservableObject {
                 else { mirrors.append(root) }
             }
         }
-        if let m = mirrors.first {
+        if !mirrors.isEmpty {
             found += 1
-            if conformRecorderFolder == nil || conformRecorderFolder == m {
-                conformRecorderFolder = m; conformReport = nil
-                append("Mirror card \(m.lastPathComponent): set as the recorder files for Conform")
-            } else {
-                append("Mirror card found: \(m.lastPathComponent) (choose it under Conform ▸ Recorder files)")
-            }
-            for other in mirrors.dropFirst() {
-                append("Also a mirror card: \(other.lastPathComponent) (choose it under Conform ▸ Recorder files)")
+            // Its files are listed like recorder takes: select them to conform them (Recorder Files
+            // stays on Selected Recorder Takes rather than switching to the whole card).
+            if let f = conformRecorderFolder, mirrors.contains(f) { conformRecorderFolder = nil }
+            for m in mirrors {
+                append("Mirror card \(m.lastPathComponent): its files are listed under \(m.lastPathComponent); select them to conform")
             }
             // List the mirror cards' files too, each card a row of its own in the sidebar.
             importAudio(mirrors)
@@ -1543,4 +1636,9 @@ extension TakeRow {
         }
         return "Track \(n)"
     }
+}
+
+extension Notification.Name {
+    /// Posted with the volume's path just before Card Pull ejects it: let go of its files.
+    static let cardPullWillEject = Notification.Name("CardPullWillEject")
 }
