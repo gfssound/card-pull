@@ -773,27 +773,65 @@ struct ContentView: View {
         }
     }
 
-    private enum Col { static let check: CGFloat = 28, source: CGFloat = 64, tc: CGFloat = 104, take: CGFloat = 64, tracks: CGFloat = 82, tx: CGFloat = 130, len: CGFloat = 72 }
+    /// The list's column widths. Drag a header's right edge to resize a column (double-click it
+    /// to put it back); Scene takes what's left, at least its width. Saved between launches.
+    struct ColWidths: Codable, Equatable {
+        static let check: CGFloat = 28
+        var source: CGFloat = 60, start: CGFloat = 96, end: CGFloat = 96, ub: CGFloat = 92, scene: CGFloat = 60
+        var take: CGFloat = 52, tracks: CGFloat = 72, tx: CGFloat = 116, len: CGFloat = 64
+        var total: CGFloat { Self.check + source + start + end + ub + scene + take + tracks + tx + len }
+    }
+    @AppStorage("columnWidths") private var columnWidthsData = ""
+    @State private var dragStartWidth: CGFloat? = nil
+    private var col: ColWidths {
+        (columnWidthsData.data(using: .utf8)).flatMap { try? JSONDecoder().decode(ColWidths.self, from: $0) } ?? ColWidths()
+    }
+    private func setCol(_ c: ColWidths) {
+        if let d = try? JSONEncoder().encode(c), let s = String(data: d, encoding: .utf8) { columnWidthsData = s }
+    }
+
+    /// A header cell with a resize handle on its right edge.
+    private func header(_ title: String, _ kp: WritableKeyPath<ColWidths, CGFloat>, align: Alignment = .leading, flexible: Bool = false) -> some View {
+        Text(title)
+            .frame(minWidth: col[keyPath: kp], maxWidth: flexible ? .infinity : col[keyPath: kp], alignment: align)
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(Color.clear).frame(width: 9, height: 30).contentShape(Rectangle())
+                    .offset(x: 4)
+                    .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { v in
+                            if dragStartWidth == nil { dragStartWidth = col[keyPath: kp] }
+                            var c = col; c[keyPath: kp] = max(36, (dragStartWidth ?? 60) + v.translation.width); setCol(c)
+                        }
+                        .onEnded { _ in dragStartWidth = nil })
+                    .onTapGesture(count: 2) { var c = col; c[keyPath: kp] = ColWidths()[keyPath: kp]; setCol(c) }
+                    .help("Drag to resize · double-click to reset")
+            }
+    }
 
     private func takeList(_ t: Theme) -> some View {
         let rows = visibleTakes
-        return VStack(spacing: 0) {
+        let c = col
+        return GeometryReader { geo in
+        ScrollView(.horizontal) {
+        VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Text("").frame(width: Col.check)
-                Text("Source").frame(width: Col.source, alignment: .leading)
-                Text("Start").frame(width: Col.tc, alignment: .leading)
-                Text("End").frame(width: Col.tc, alignment: .leading)
-                Text("Scene").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Take").frame(width: Col.take, alignment: .leading)
-                Text("Tracks").frame(width: Col.tracks, alignment: .leading)
-                Text("Transmitter").frame(width: Col.tx, alignment: .leading)
-                Text("Length").frame(width: Col.len, alignment: .trailing)
+                Text("").frame(width: ColWidths.check)
+                header("Source", \.source)
+                header("Start", \.start)
+                header("End", \.end)
+                header("UBits", \.ub)
+                header("Scene", \.scene, flexible: true)
+                header("Take", \.take)
+                header("Tracks", \.tracks)
+                header("Transmitter", \.tx)
+                header("Length", \.len, align: .trailing)
             }
             .font(.system(size: 12, weight: .medium)).foregroundColor(t.sub)
             .padding(.horizontal, 20).frame(height: 30)
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(rows) { r in row(t, r, rows: rows) }
+                    ForEach(rows) { r in row(t, r, rows: rows, c: c) }
                 }
                 .padding(.horizontal, 12)
             }
@@ -811,15 +849,19 @@ struct ContentView: View {
                 }
             }
         }
+        .frame(width: max(geo.size.width, c.total + 40), height: geo.size.height)
+        }
+        .scrollIndicators(c.total + 40 > geo.size.width ? .visible : .hidden)
+        }
     }
 
-    private func row(_ t: Theme, _ r: TakeRow, rows: [TakeRow]) -> some View {
+    private func row(_ t: Theme, _ r: TakeRow, rows: [TakeRow], c: ColWidths) -> some View {
         let on = model.selection.contains(r.id)
         return HStack(spacing: 0) {
             Toggle("", isOn: Binding(get: { model.selection.contains(r.id) },
                                      set: { v in if v { model.selection.insert(r.id) } else { model.selection.remove(r.id) }; anchorID = r.id }))
                 .toggleStyle(.checkbox).labelsHidden()
-                .frame(width: Col.check, alignment: .leading)
+                .frame(width: ColWidths.check, alignment: .leading)
             HStack(spacing: 4) {
                 Badge(isTX: r.isTX, imported: r.isImported)
                 if r.isImported, let d = model.drops[r.filePath], !d.isEmpty {
@@ -827,23 +869,25 @@ struct ContentView: View {
                         .help("RF dropouts on " + d.map { r.trackLabel($0.track) }.joined(separator: ", "))
                 }
             }
-            .frame(width: Col.source, alignment: .leading)
-            Text(r.timecode).font(.system(size: 12, design: .monospaced)).frame(width: Col.tc, alignment: .leading)
-            Text(r.endTimecode).font(.system(size: 12, design: .monospaced)).foregroundColor(t.sub)
-                .frame(width: Col.tc, alignment: .leading)
+            .frame(width: c.source, alignment: .leading)
+            Text(r.timecode).font(.system(size: 12, design: .monospaced)).lineLimit(1).frame(width: c.start, alignment: .leading)
+            Text(r.endTimecode).font(.system(size: 12, design: .monospaced)).foregroundColor(t.sub).lineLimit(1)
+                .frame(width: c.end, alignment: .leading)
+            Text(r.userBits).font(.system(size: 12, design: .monospaced)).foregroundColor(t.sub).lineLimit(1)
+                .frame(width: c.ub, alignment: .leading)
             Text(r.sceneColumn).fontWeight(.semibold).foregroundColor(t.text).lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: c.scene, maxWidth: .infinity, alignment: .leading)
             Text(r.takeColumn).fontWeight(.semibold).foregroundColor(t.text).lineLimit(1)
-                .frame(width: Col.take, alignment: .leading)
-            Text("\(r.tracks) track\(r.tracks == 1 ? "" : "s")").foregroundColor(t.sub).frame(width: Col.tracks, alignment: .leading)
+                .frame(width: c.take, alignment: .leading)
+            Text("\(r.tracks) track\(r.tracks == 1 ? "" : "s")").foregroundColor(t.sub).lineLimit(1).frame(width: c.tracks, alignment: .leading)
             HStack(spacing: 4) {
                 if r.isTX { Text("") }
                 else if r.coverage.isEmpty { Text("no transmitter").foregroundColor(t.sub) }
                 else { Text(r.coverage).foregroundColor(t.text) }
                 if r.isImported && model.dropChecking.contains(r.filePath) { Text("· checking…").foregroundColor(t.sub) }
             }
-            .font(.system(size: 12)).lineLimit(1).frame(width: Col.tx, alignment: .leading)
-            Text(r.duration).monospacedDigit().frame(width: Col.len, alignment: .trailing)
+            .font(.system(size: 12)).lineLimit(1).frame(width: c.tx, alignment: .leading)
+            Text(r.duration).monospacedDigit().lineLimit(1).frame(width: c.len, alignment: .trailing)
         }
         .font(.system(size: 13))
         .padding(.horizontal, 8)

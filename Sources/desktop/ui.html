@@ -62,10 +62,17 @@ main.files { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column
 select.field, input.field { height: 32px; border-radius: 7px; padding: 0 8px; border: 1px solid var(--line); background: var(--field); font-size: 13px; width: 100%; }
 select.field.inline { width: auto; height: 30px; }
 input.field.bad { border-color: var(--accent); }
-.cols, .row { display: grid; grid-template-columns: 28px 64px 104px 104px minmax(70px, 1fr) 64px 82px 130px 72px; align-items: center; }
-.cols { padding: 0 20px; height: 30px; font-size: 12px; font-weight: 500; color: var(--sub); }
+.cols, .row { display: grid; grid-template-columns: var(--cols, 28px 60px 96px 96px 92px minmax(60px, 1fr) 52px 72px 116px 64px); align-items: center; }
+.cols { min-width: calc(var(--colsMin, 0px) + 40px); }
+.row { min-width: calc(var(--colsMin, 0px) + 16px); }
+.cols { padding: 0 20px; height: 30px; font-size: 12px; font-weight: 500; color: var(--sub); overflow: hidden; }
+.cols span { position: relative; overflow: visible; }
+.cols .rz { position: absolute; top: -6px; bottom: -6px; right: -4px; width: 9px; cursor: col-resize; z-index: 2; touch-action: none; }
+.cols .rz::after { content: ''; position: absolute; top: 8px; bottom: 8px; left: 4px; width: 1px; background: var(--line); opacity: 0; }
+.cols span:hover .rz::after, .cols .rz.drag::after { opacity: 1; }
+.colwrap { overflow: hidden; flex: none; }
 .cols span:last-child, .row span:last-child { text-align: right; }
-.list { flex: 1; overflow-y: auto; padding: 0 12px 12px; }
+.list { flex: 1; overflow: auto; padding: 0 12px 12px; }
 .row { padding: 0 8px; height: 33px; border-top: 1px solid var(--rowLine); cursor: default; user-select: none; }
 .row.on { background: var(--sel); }
 .row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -187,7 +194,7 @@ input[type=range] { accent-color: var(--accent); }
     <main class="files">
       <div class="title"><h1 id="title"></h1><span id="subtitle"></span></div>
       <div class="tools" id="tools"></div>
-      <div class="cols"><span></span><span>Source</span><span>Start</span><span>End</span><span>Scene</span><span>Take</span><span>Tracks</span><span>Transmitter</span><span>Length</span></div>
+      <div class="colwrap" id="colwrap"><div class="cols" id="cols"></div></div>
       <div class="list" id="list"></div>
     </main>
     <aside class="insp" aria-label="Panel">
@@ -273,7 +280,7 @@ const DEFAULTS = {
   groupBy: 'date', tab: 'convert', view: 'files', measuredOpen: false,
   /* the post report written after each Conform */
   postOn: true, postCsv: true, postPdf: true, postWfIn: true, postWfFile: true, postKeepCr: true, postKeepSr: true,
-  postOrder: null, postSel: null, postProduction: '', postMixer: '', postPhone: '', postEmail: '', postNotes: '',
+  postOrder: null, postSel: null, colWidths: null, postProduction: '', postMixer: '', postPhone: '', postEmail: '', postNotes: '',
 };
 const S = {
   set: Object.assign({}, DEFAULTS), platform: '', aac: false, defaultOutput: '',
@@ -481,6 +488,30 @@ function groupTitle() {
   else if (S.sel) { const t = S.takes.find((x) => x.folderKey === S.sel); title = t ? t.folderName : title; }
   return title;
 }
+/* ---------------------------------------------------- list columns */
+/* The list's columns: widths in px (Scene takes what's left, at least its width). Drag a header's
+   right edge to resize a column, double-click it to put it back. Widths are saved. */
+const LIST_COLS = [['', 28], ['Source', 60], ['Start', 96], ['End', 96], ['UBits', 92], ['Scene', 60, true], ['Take', 52], ['Tracks', 72], ['Transmitter', 116], ['Length', 64]];
+function colWidths() {
+  const saved = Array.isArray(S.set.colWidths) && S.set.colWidths.length === LIST_COLS.length ? S.set.colWidths : null;
+  return LIST_COLS.map(([, w], i) => (saved && saved[i] > 0 ? saved[i] : w));
+}
+function applyColWidths() {
+  const w = colWidths();
+  const tmpl = LIST_COLS.map(([, , flex], i) => (flex ? `minmax(${w[i]}px, 1fr)` : w[i] + 'px')).join(' ');
+  const total = w.reduce((a, b) => a + b, 0);
+  const m = document.querySelector('main.files');
+  m.style.setProperty('--cols', tmpl);
+  m.style.setProperty('--colsMin', total + 'px');
+}
+function renderCols() {
+  $('cols').innerHTML = LIST_COLS.map(([label], i) =>
+    `<span>${esc(label)}${i ? `<i class="rz" data-col="${i}" title="Drag to resize · double-click to reset" aria-hidden="true"></i>` : ''}</span>`).join('');
+  applyColWidths();
+}
+/* User bits as pairs, like timecode: 11:12:26:00 */
+function ubText(ub) { return ub && ub.length === 8 ? ub.match(/../g).join(':') : (ub || ''); }
+
 function renderMain() {
   const rows = visibleTakes();
   const title = groupTitle();
@@ -496,6 +527,7 @@ function renderMain() {
     $('list').innerHTML = `<div class="empty"><div style="font-size:34px">▭</div><b>Insert a recorder or transmitter card</b><span>Cards are read, never written.</span><div style="display:flex;gap:8px"><button class="btn" style="background:var(--accent);color:#fff;border:0" data-act="find">Find Cards</button><button class="btn" data-act="addcard">Add Cards</button></div></div>`;
     return;
   }
+  if (!$('cols').childElementCount) renderCols(); else applyColWidths();
   $('list').innerHTML = rows.map((t) => {
     const on = S.picked.has(t.id);
     const cov = t.coverage ? `<span style="font-size:12px">${esc(t.coverage)}</span>` : '<span style="font-size:12px;color:var(--sub)">no transmitter</span>';
@@ -508,6 +540,7 @@ function renderMain() {
       `<span><input type="checkbox" tabindex="-1"${on ? ' checked' : ''} aria-label="Select"></span>` +
       `<span style="display:flex;align-items:center;gap:5px"><span class="badge ${t.imported ? 'wav' : t.tx ? 'tx' : 'rec'}">${t.imported ? 'WAV' : t.tx ? 'TX' : 'REC'}</span>${dropNames ? `<span class="drop" title="RF dropouts on ${esc(dropNames)}">⚠</span>` : ''}</span>` +
       `<span class="mono" style="font-size:12px">${esc(t.tc)}</span><span class="mono" style="font-size:12px;color:var(--sub)">${esc(t.tcEnd)}</span>` +
+      `<span class="mono" style="font-size:12px;color:var(--sub)">${esc(ubText(t.ub))}</span>` +
       `<span style="font-weight:600">${esc(scene)}</span><span style="font-weight:600">${esc(take)}</span>` +
       `<span style="color:var(--sub)">${t.tracks} track${t.tracks === 1 ? '' : 's'}</span>${tx ? tx : '<span></span>'}<span style="font-variant-numeric:tabular-nums">${dur(t.seconds)}</span></div>`;
   }).join('') || '<div class="empty">No takes match.</div>';
@@ -759,6 +792,22 @@ document.addEventListener('click', async (e) => {
     }
   } catch (err) { log(err.message); }
 });
+/* resizing list columns */
+document.addEventListener('pointerdown', (e) => {
+  const h = e.target.closest('.rz'); if (!h) return;
+  e.preventDefault();
+  const i = +h.dataset.col, w0 = colWidths(), x0 = e.clientX;
+  h.classList.add('drag'); h.setPointerCapture(e.pointerId);
+  const move = (ev) => { const w = w0.slice(); w[i] = Math.max(36, Math.round(w0[i] + ev.clientX - x0)); S.set.colWidths = w; applyColWidths(); };
+  const up = () => { h.classList.remove('drag'); h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); setS('colWidths', S.set.colWidths); };
+  h.addEventListener('pointermove', move); h.addEventListener('pointerup', up);
+});
+document.addEventListener('dblclick', (e) => {
+  const h = e.target.closest('.rz'); if (!h) return;
+  const i = +h.dataset.col, w = colWidths(); w[i] = LIST_COLS[i][1]; setS('colWidths', w); applyColWidths();
+});
+document.addEventListener('scroll', (e) => { if (e.target.id === 'list') $('colwrap').scrollLeft = e.target.scrollLeft; }, true);
+
 document.addEventListener('change', async (e) => {
   const el = e.target.closest('[data-chg]');
   if (!el) return;

@@ -93,10 +93,13 @@ The **Date** view puts every card's takes for a shooting day in one list, sorted
 | --- | --- |
 | Source | **REC** recorder take, **TX** transmitter take, **WAV** imported file |
 | Start / End | Timecode at the first and last frame (hours are shown for takes over an hour) |
+| UBits | The take's user bits, in pairs like timecode (e.g. 11:12:26:00). A recorder usually puts the date there (month, day, year unless it's set otherwise), and Card Pull goes by it for the Date list |
 | Scene / Take | Recorder: scene and take, R1/R2 for re-records. Transmitter: unit name and the take number on the card |
 | Tracks | Number of tracks; hover a row for their names |
 | Transmitter | For recorder takes: which transmitter units recorded at the same time, or “no transmitter” |
 | Length | Duration as m:ss, or h:mm:ss |
+
+To widen or narrow a column, drag the right edge of its heading; double-click the edge to put it back. Card Pull remembers the widths. Scene takes whatever room is left, and if the columns add up to more than the window, the list scrolls sideways.
 
 ![The take list](images/04-list.png)
 
