@@ -67,6 +67,13 @@ struct TakeRow: Identifiable, Hashable {
     var filePath = ""
     /// The folder (or mirror card) an imported file was imported from: its row in the sidebar.
     var importRoot = ""
+    /// The take's user bits as pairs, like timecode ("11:12:26:00"); "" if it has none.
+    var userBits = ""
+
+    static func userBitsText(_ ub: UInt32) -> String {
+        let h = String(format: "%08X", ub)
+        return stride(from: 0, to: 8, by: 2).map { i in String(h[h.index(h.startIndex, offsetBy: i)..<h.index(h.startIndex, offsetBy: i + 2)]) }.joined(separator: ":")
+    }
 
     var source: String { isImported ? "WAV" : (isTX ? "TX" : "REC") }
     var takeLabel: String {
@@ -706,7 +713,8 @@ final class CardModel: ObservableObject {
             sizeBytes: size, isTX: false, unit: "",
             dayKey: dayInfo?.0 ?? -1, dayCode: dayInfo?.1 ?? "",
             startSec: info.rate > 0 ? Double(info.tref) / Double(info.rate) : 0,
-            isImported: true, filePath: u.path)
+            isImported: true, filePath: u.path,
+            userBits: info.has_ub != 0 ? TakeRow.userBitsText(info.userbits) : "")
     }
 
     func chooseOutput() {
@@ -1006,7 +1014,8 @@ final class CardModel: ObservableObject {
                     unit: isTX ? card.label : "",
                     dayKey: day?.0 ?? -1,
                     dayCode: day?.1 ?? "",
-                    startSec: p.sample_rate > 0 ? Double(p.tc_samples) / Double(p.sample_rate) * pull : 0))
+                    startSec: p.sample_rate > 0 ? Double(p.tc_samples) / Double(p.sample_rate) * pull : 0,
+                    userBits: TakeRow.userBitsText(p.userbits)))
             }
         }
         if !hiddenTakes.isEmpty { rows.removeAll { hiddenTakes.contains($0.id) } }
