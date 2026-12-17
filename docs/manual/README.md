@@ -177,6 +177,18 @@ Conform takes the audio a transmitter recorded onto its own card and lines it up
 - **Mirror Card or BWF Folder…**: every WAV in the folder, used as it is. Nothing is written to that folder.
 - **Sound Report…**: an existing `SoundReport_….csv` (from a Zaxcom recorder, a Nova, ZaxConvert or Card Pull), with its WAV files in the same folder. If Card Pull can't read the report (another recorder's layout, say) or finds none of the files it lists, it conforms every WAV in the report's folder instead, and says so in the Log.
 
+**Other Recorder** (every mode except Merge) adds a second recorder's poly WAVs, for example a Cantar or a second Nova rolling alongside the main recorder, jammed to the same timecode. Click **Add Folder…** and choose its card or a folder of its files (add more with **Add Another…**; **Remove** drops one). For each recorder file, every WAV of the other recorder that overlaps it, on the same date (user bits) and timecode, is added track by track, after the recorder's own tracks and any transmitter tracks:
+
+- Its tracks keep their names. A name the recorder already uses gets the other recorder's folder or card name added (*Boom* becomes *Boom CANTAR*).
+- They're placed by timecode alone, to the sample, and nothing is measured, so they're as close as the two recorders' timecode was. If the other recorder runs at another sample rate, it's converted to the recorder file's.
+- If the other recorder rolled twice during one recorder file, both files go on the same tracks.
+- Transmitter cards are optional: with only an other recorder, Conform adds just its tracks. **Transmitters Only** makes a `…_TX.WAV` with the transmitter and other-recorder tracks; **Replace a Track** adds the other recorder's tracks after the recorder's.
+- The Conform Report lists each one with **Method** *timecode* (and no latency), the post report has a paragraph and an **Other recorders** list, and the Sync view leaves them out.
+
+![Other Recorder in the Conform panel](images/20-other-recorder.png)
+
+*Other Recorder with a second recorder's folder added. Its WAVs are matched to the recorder files by date and timecode.*
+
 **Replace a Track** adds **Track to Replace** (a list of the recorder's track names, or **Matching Track (Automatic)**, which replaces the track that best matches the transmitter). It also adds **Match the Replaced Track's Level**.
 
 ![Replace a Track settings](images/08-replace.png)
@@ -185,7 +197,7 @@ Conform takes the audio a transmitter recorded onto its own card and lines it up
 
 **Measure Latency and Drift** (on by default) places each transmitter take by timecode, then measures the exact delay against the recorder tracks and removes it. It measures two ways, plain cross-correlation and GCC-PHAT (which treats every frequency equally), and uses whichever gives the more consistent result across the take; the report says which. Under **More Options**, an offset in milliseconds is used when a file can't be measured (or always, with measuring off). **Merge Transmitters** places takes by timecode only. With a day selected in the sidebar it merges just that day; otherwise every day.
 
-Results go in `‹output›/‹recorder folder›_Conformed` (always in your output folder, never next to a sound report or on a card), or `Merged_‹date›` for Merge. If Conform can't start (nothing to conform, no transmitter card), a window says why. Each run writes a `ConformReport.csv`; Transmitters Only and Merge also write a sound report. It also writes one **post report** for the whole run (see [Post report](#post-report)). After a run, **Measured** in the panel lists each file's matched track and latency.
+Results go in `‹output›/‹recorder folder›_Conformed` (always in your output folder, never next to a sound report or on a card), or `Merged_‹date›` for Merge. If Conform can't start (nothing to conform, no transmitter card or other recorder), a window says why. Each run writes a `ConformReport.csv`; Transmitters Only and Merge also write a sound report. It also writes one **post report** for the whole run (see [Post report](#post-report)). After a run, **Measured** in the panel lists each file's matched track and latency.
 
 ## Checking sync
 

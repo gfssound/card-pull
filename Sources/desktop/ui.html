@@ -276,7 +276,7 @@ async function apiGet(path, q) {
 const DEFAULTS = {
   appearance: 'dark', output: '', format: 'wav', bitrate: 256, layout: 'poly', bits: 24, rate: 0, maxBytes: '0', tcmode: 'normal',
   tcOffset: 0, force48k: false, skip: false, report: true, sceneNames: false, tracks: 0xFFFFFF, from: '', to: '',
-  conformMode: 'add', align: true, offset: 0, replace: '', matchLevel: true, recSource: 'selected', recFolder: '', conformReport: '',
+  conformMode: 'add', align: true, offset: 0, replace: '', matchLevel: true, recSource: 'selected', recFolder: '', conformReport: '', otherDirs: [],
   groupBy: 'date', tab: 'convert', view: 'files', measuredOpen: false,
   /* the post report written after each Conform */
   postOn: true, postCsv: true, postPdf: true, postWfIn: true, postWfFile: true, postKeepCr: true, postKeepSr: true,
@@ -583,6 +583,12 @@ function renderPanel() {
       h += `<div class="fld">Recorder Files${sel('recSource', [['selected', 'Selected Recorder Takes'], ['folder', 'Mirror Card or BWF Folder…'], ['report', 'Sound Report…']], src)}` +
         `<span class="small">${src === 'folder' ? esc(s.recFolder || 'No folder chosen') + ' — every WAV in it is conformed as it is; nothing is written to it.' : src === 'report' ? esc((s.conformReport || '').split('/').pop() || 'No report chosen') + ' — its WAV files must be in the same folder.' : 'The selected recorder takes are converted to poly WAV first.'}</span></div>`;
     }
+    if (s.conformMode !== 'merge') {
+      const od = s.otherDirs || [];
+      h += `<div class="fld">Other Recorder${od.map((p, i) => { const parts = p.replace(/[\/\\]+$/, '').split(/[\/\\]/); const nm = parts.pop() || p; return `<div class="saveto"><span class="p" title="${esc(p)}">${esc(nm)}<span style="color:var(--sub)"> · ${esc(outShort(parts.join('/')))}</span></span><button class="btn small" data-act="rmother" data-v="${i}" title="Don't use this folder">Remove</button></div>`; }).join('')}` +
+        `<div style="display:flex"><button class="btn small" data-act="addother">${od.length ? 'Add Another…' : 'Add Folder…'}</button></div>` +
+        `<span class="small">${od.length ? 'Every track of its WAVs that overlap a recorder file is added, placed by date and timecode (not measured).' : "A second recorder's poly WAVs, jammed to the same timecode: add its card or folder to put its tracks in the conformed files."}</span></div>`;
+    }
     if (s.conformMode === 'replace') {
       const names = recorderTrackNames();
       h += `<div class="fld">Track to Replace${names.length ? sel('replace', [['', 'Matching Track (Automatic)']].concat(names.map((n) => [n, n])), s.replace)
@@ -629,7 +635,8 @@ function renderFoot() {
   }
   const hasTx = S.cards.some((c) => c.tx);
   if (busy) label = 'Show Progress';           // the progress window can be hidden; this brings it back
-  const dis = !busy && s.output && (conform ? !hasTx : !picked.length);
+  const others = conform && s.conformMode !== 'merge' && (s.otherDirs || []).length > 0;
+  const dis = !busy && s.output && (conform ? !(hasTx || others) : !picked.length);
   const suffix = conform ? (s.conformMode === 'merge' ? 'Merged_<date>' : '<folder>_Conformed') : '';
   const note = conform && s.conformMode !== 'merge' ? coverageNote() : '';
   $('foot').innerHTML = `<div class="hr"></div><div class="fld">Save To<div class="saveto"><span class="p" title="${esc(s.output)}">${esc(outShort(s.output))}</span><button class="btn small" data-act="output">${s.output ? 'Change…' : 'Choose…'}</button></div>${suffix && s.output ? `<span class="small">Results go in ${esc(suffix)}</span>` : ''}</div>` +
@@ -786,6 +793,13 @@ document.addEventListener('click', async (e) => {
     case 'log': $('logpop').hidden = !$('logpop').hidden; renderStatus(); $('logpop').scrollTop = 1e9; break;
     case 'look': setS('appearance', document.body.className === 'dark' ? 'light' : 'dark'); renderChrome(); if (S.set.view === 'sync') renderSync(); break;
     case 'postcfg': postReportBox(); break;
+    case 'addother': {
+      const od = (S.set.otherDirs || []).slice();
+      const p = await pickPath({ title: "Choose the other recorder's card, or a folder of its poly WAVs", mode: 'dir', start: od[od.length - 1] || S.set.recFolder });
+      if (p && !od.includes(p)) { od.push(p); setS('otherDirs', od.slice(0, 16)); }
+      renderPanel(); renderFoot(); break;
+    }
+    case 'rmother': { const od = (S.set.otherDirs || []).slice(); od.splice(+b.dataset.v, 1); setS('otherDirs', od); renderPanel(); renderFoot(); break; }
     case 'openreport': { const p = await pickPath({ title: 'Choose a ConformReport.csv', mode: 'file', ext: '.csv' }); if (p) await addSyncReport(p); break; }
     case 'syncrow': if (S.sync.selected !== v) { S.sync.selected = v; S.sync.center = -1; S.sync.nudge = 0; stopAudio(); } renderSync(); loadSync(); break;
     case 'sy': syncAction(b.dataset.k, v); break;
@@ -899,13 +913,14 @@ async function primary() {
     const p = Object.assign({ take: recs, mode: s.conformMode, align: s.align, offset: s.offset, matchLevel: s.matchLevel, replace: s.conformMode === 'replace' ? s.replace : '',
       outRate: s.rate || 48000, day: s.conformMode === 'merge' ? selectedDayCode() : '' }, common);
     if (s.conformMode !== 'merge' && s.recSource === 'folder' && s.recFolder) p.recdir = s.recFolder;
+    if (s.conformMode !== 'merge' && (s.otherDirs || []).length) p.other = s.otherDirs;
     if (s.conformMode !== 'merge' && s.recSource === 'report' && s.conformReport) p.soundReport = s.conformReport;
     /* Selected WAVs (from a mirror card or an imported folder) are recorder files too, conformed as they are. */
     if (s.conformMode !== 'merge' && !p.recdir && !p.soundReport) p.wav = [...S.picked].map((id) => S.byId.get(id)).filter((t) => t && t.imported).map((t) => t.file);
     Object.assign(p, postParams(p));
     try { await api('conform', p); }
     catch (e) { log(e.message); msgBox('Conform couldn’t start', `<p>${esc(e.message)}</p>`, [{ label: 'OK', v: '' }]); return; }
-    const tx = S.cards.filter((c) => c.tx).map((c) => c.label || c.path).join(', ');
+    const tx = S.cards.filter((c) => c.tx).map((c) => c.label || c.path).concat(p.other ? p.other.map((d) => d.replace(/[\/\\]+$/, '').split(/[\/\\]/).pop()) : []).join(', ');
     title = `${s.conformMode === 'merge' ? 'Merging' : 'Conforming'} with ${tx}`;
     twoStep = recs.length > 0 && !p.recdir && !p.soundReport && s.conformMode !== 'merge';
   }

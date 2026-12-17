@@ -175,6 +175,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await shot('08-replace.png', { x: panel3.x, y: panel3.y, width: panel3.width, height: 560 });
   await ev(() => { setS('conformMode', 'add'); renderPanel(); });
 
+  // 20: Other Recorder, with a second recorder's folder added
+  await page.setViewportSize({ width: W, height: 1140 });
+  await ev((d) => { setS('otherDirs', [d]); renderPanel(); renderFoot(); }, path.join(process.env.HOME_FOR_SHOTS, 'Desktop', 'CANTAR'));
+  await sleep(300);
+  {
+    const rf = await page.locator('#panel .fld', { hasText: 'Recorder Files' }).first().boundingBox();
+    const of = await page.locator('#panel .fld', { hasText: 'Other Recorder' }).first().boundingBox();
+    const pb = await box('aside.insp');
+    if (rf && of) await shot('20-other-recorder.png', { x: pb.x, y: rf.y - 12, width: pb.width, height: of.y + of.height - rf.y + 24 });
+  }
+  await ev(() => { setS('otherDirs', []); renderPanel(); renderFoot(); });
+  await page.setViewportSize({ width: W, height: H });
+
   // 09 / 10 / 11: the Sync view on 101D / 3
   await ev(() => { setS('view', 'sync'); renderAll(); });
   await sleep(500);

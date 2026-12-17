@@ -118,7 +118,7 @@ typedef struct {
 
 typedef struct {                /* per transmitter, for the workflow */
     char unit[64];
-    int files;
+    int files, other;           /* other: another recorder, lined up by timecode */
     double lat_min, lat_max, drift_min, drift_max;
     int nlat, ndrift;
 } txsum;
@@ -196,7 +196,8 @@ static int load_dir(pdata *d, const char *dir) {
         join(r->notes, sizeof r->notes, notes);
         if (tx[0] && out[0]) {
             txsum *t = tx_for(d, tx);
-            if (t) {
+            if (t && !strcmp(meth, "timecode")) { t->other = 1; t->files++; }
+            else if (t) {
                 t->files++;
                 if (l0[0] && strcmp(l0, "0.000")) {
                     double a = atof(l0), b = l1[0] ? atof(l1) : a;
@@ -323,10 +324,15 @@ static void workflow(const pdata *d, const cp_post_report_options *o, const int 
     int mode = o->mode;
     const char *mname = mode == CP_CONFORM_ADD_TRACKS ? "Add as New Tracks" : mode == CP_CONFORM_REPLACE_TRACK ? "Replace a Track"
                       : mode == CP_CONFORM_TX_ONLY ? "Transmitters Only" : "Merge Transmitters";
+    int nother = 0, ntx = 0; const char *oname = "";
+    for (int i = 0; i < d->nt; i++) { if (d->t[i].other) { if (!nother++) oname = d->t[i].unit; } else ntx++; }
     w_add(w, 'H', "What was done");
-    w_add(w, 'P', "Besides sending to the recorder, the wireless transmitters recorded their own audio on their own cards (Zaxcom ZFR/TRX). "
+    if (!ntx && nother)
+        w_add(w, 'P', "Card Pull added another recorder's tracks to the production audio (%s mode).", mname);
+    else w_add(w, 'P', "Besides sending to the recorder, the wireless transmitters recorded their own audio on their own cards (Zaxcom ZFR/TRX). "
                   "Those recordings have no RF dropouts, so they were conformed to the production audio with Card Pull (%s mode).", mname);
-    if (mode == CP_CONFORM_ADD_TRACKS)
+    if (!ntx && nother) { /* the other-recorder paragraph below says it */ }
+    else if (mode == CP_CONFORM_ADD_TRACKS)
         w_add(w, 'P', "Each recorder file was copied with one track added for each transmitter that was recording at the same date and timecode. "
                       "The recorder's own tracks come first and are unchanged; the transmitter tracks follow, named \"TX\" plus the transmitter's name (e.g. TX LAV02).");
     else if (mode == CP_CONFORM_REPLACE_TRACK)
@@ -341,7 +347,7 @@ static void workflow(const pdata *d, const cp_post_report_options *o, const int 
     else
         w_add(w, 'P', "No recorder files were used. Transmitter recordings that overlap in timecode were combined into one polyphonic WAV "
                       "per stretch of shared timecode, one track per transmitter.");
-    if (mode != CP_CONFORM_MERGE_TX) {
+    if (mode != CP_CONFORM_MERGE_TX && (ntx || !nother)) {
         if (o->auto_align)
             w_add(w, 'P', "Transmitters were matched to recorder files by date (user bits) and timecode. Each transmitter's wireless latency "
                           "(the delay of the radio link) was measured against the recorder track carrying the same mic, at the start and the end of the file, "
@@ -352,15 +358,21 @@ static void workflow(const pdata *d, const cp_post_report_options *o, const int 
                           "transmitter audio was delayed by a fixed %.1f ms.", o->offset_ms);
     }
     if (o->recorder_source && *o->recorder_source) w_add(w, 'P', "Recorder files: %s.", o->recorder_source);
+    if (nother && mode != CP_CONFORM_MERGE_TX)
+        w_add(w, 'P', "Another recorder's polyphonic WAVs were conformed too. They were matched to the recorder files by date (user bits) and timecode "
+                      "and placed by timecode alone: nothing was measured, so they're as close as the two recorders' timecode (jam sync) was. "
+                      "Every track of the other recorder's file was added, after the recorder's tracks%s; a track whose name was already used "
+                      "has the other recorder's name added (e.g. \"Boom %s\").", ntx ? " and the transmitter tracks" : "", oname);
 
     if (o->ntx > 0) {
         w_add(w, 'H', "Transmitter cards");
         for (int i = 0; i < o->ntx; i++) w_add(w, 'B', "%s", o->tx_cards[i]);
     }
-    if (d->nt > 0) {
+    if (ntx > 0) {
         w_add(w, 'H', "Results by transmitter");
         for (int i = 0; i < d->nt; i++) {
             const txsum *t = &d->t[i]; char lat[96] = "", dr[96] = "";
+            if (t->other) continue;
             if (t->nlat) {
                 if (fabs(t->lat_max - t->lat_min) < 0.05) snprintf(lat, sizeof lat, "; latency %.1f ms", t->lat_min);
                 else snprintf(lat, sizeof lat, "; latency %.1f–%.1f ms", t->lat_min, t->lat_max);
@@ -372,6 +384,11 @@ static void workflow(const pdata *d, const cp_post_report_options *o, const int 
             w_add(w, 'B', "%s: in %d file%s%s%s", t->unit, t->files, t->files == 1 ? "" : "s", lat, dr);
         }
     }
+    if (nother > 0) {
+        w_add(w, 'H', "Other recorders");
+        for (int i = 0; i < d->nt; i++) if (d->t[i].other)
+            w_add(w, 'B', "%s: in %d file%s, placed by timecode", d->t[i].unit, d->t[i].files, d->t[i].files == 1 ? "" : "s");
+    }
     w_add(w, 'H', "Notes for post");
     if (mode != CP_CONFORM_MERGE_TX) w_add(w, 'B', "The recorder files were not changed. The conformed files are new files.");
     {
@@ -380,8 +397,9 @@ static void workflow(const pdata *d, const cp_post_report_options *o, const int 
         w_add(w, 'B', "%d file%s conformed, in %s.", d->written, d->written == 1 ? "" : "s", f[0] ? f : "the output folder");
     }
     if (mode != CP_CONFORM_MERGE_TX) w_add(w, 'B', "Timecode, user bits, scene, take and note are the recorder file's.");
-    if (d->unmatched) w_add(w, 'B', "%d recorder file%s had no transmitter recording at that date and timecode (or couldn't be read): "
-                                    "%s listed with a note and no conformed file.", d->unmatched, d->unmatched == 1 ? "" : "s", d->unmatched == 1 ? "it's" : "they're");
+    if (d->unmatched) w_add(w, 'B', "%d recorder file%s had no %s at that date and timecode (or couldn't be read): "
+                                    "%s listed with a note and no conformed file.", d->unmatched, d->unmatched == 1 ? "" : "s",
+                                    !nother ? "transmitter recording" : ntx ? "transmitter or other-recorder audio" : "other-recorder audio", d->unmatched == 1 ? "it's" : "they're");
     int has_lat = 0; for (int i = 0; i < nid; i++) has_lat |= !strcmp(COLS[ids[i]].id, "latency");
     if (mode != CP_CONFORM_MERGE_TX && o->auto_align)
         w_add(w, 'B', "The latency and drift measured for each file are %s.", has_lat ? "in the report (LatencyMs, DriftPpm)" : "in the conform report");

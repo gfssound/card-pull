@@ -1014,7 +1014,8 @@ struct InspectorView: View {
                     else if model.outputFolder == nil { model.chooseOutput() } else { model.conform(dayCode: selectedDayCode) }
                 }
                     .buttonStyle(ThemedButtonStyle(prominent: true, height: 40, fullWidth: true))
-                    .disabled(!model.isConverting && model.transmitterCards.isEmpty)
+                    .disabled(!model.isConverting && model.transmitterCards.isEmpty
+                              && (model.conformMode == .merge || model.conformOtherFolders.isEmpty))
                 if !coverageNote.isEmpty && model.conformMode != .merge {
                     Text(coverageNote).font(.system(size: 11)).foregroundColor(t.sub).frame(maxWidth: .infinity)
                 }
@@ -1168,7 +1169,7 @@ struct ConformPanel: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach([ConformMode.add, .txOnly, .replace, .merge]) { m in modeCard(m) }
             }
-            if model.conformMode != .merge { recorderSource(t) }
+            if model.conformMode != .merge { recorderSource(t); otherRecorder(t) }
             if model.conformMode == .replace { replaceTrackPicker(t) }
             CheckRow(title: "Measure Latency and Drift", isOn: $model.conformAlign)
             DisclosureGroup(isExpanded: $more) {
@@ -1322,6 +1323,42 @@ struct ConformPanel: View {
                 }
             }
             .font(.system(size: 11)).foregroundColor(t.sub).lineLimit(2).truncationMode(.middle)
+        }
+    }
+
+    /// Another recorder's poly WAVs (a second recorder jammed to the same timecode): their tracks
+    /// are added to the recorder files they overlap, placed by timecode.
+    private func otherRecorder(_ t: Theme) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Other Recorder").font(.system(size: 12)).foregroundColor(t.sub)
+            ForEach(model.conformOtherFolders, id: \.self) { f in
+                HStack(spacing: 8) {
+                    (Text(f.lastPathComponent).foregroundColor(t.text)
+                     + Text(" · " + f.deletingLastPathComponent().path).foregroundColor(t.sub))
+                        .font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading).help(f.path)
+                    Button("Remove") { model.conformOtherFolders.removeAll { $0 == f } }
+                        .buttonStyle(ThemedButtonStyle(height: 28, small: true))
+                        .help("Don't use this folder")
+                }
+            }
+            Button(model.conformOtherFolders.isEmpty ? "Add Folder…" : "Add Another…") { chooseOtherFolder() }
+                .buttonStyle(ThemedButtonStyle(height: 28, small: true))
+            Text(model.conformOtherFolders.isEmpty
+                 ? "A second recorder's poly WAVs, jammed to the same timecode: add its card or folder to put its tracks in the conformed files."
+                 : "Every track of its WAVs that overlap a recorder file is added, placed by date and timecode (not measured).")
+                .font(.system(size: 11)).foregroundColor(t.sub).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func chooseOtherFolder() {
+        let p = NSOpenPanel()
+        p.canChooseFiles = false
+        p.canChooseDirectories = true
+        p.allowsMultipleSelection = true
+        p.message = "Choose the other recorder's card, or a folder of its poly WAVs"
+        if p.runModal() == .OK {
+            for u in p.urls where !model.conformOtherFolders.contains(u) && model.conformOtherFolders.count < 16 { model.conformOtherFolders.append(u) }
         }
     }
 

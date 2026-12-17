@@ -310,6 +310,9 @@ final class CardModel: ObservableObject {
     @Published var conformReport: URL? = nil
     /// Folder of recorder BWF files (e.g. the recorder's mirror card) to conform as they are.
     @Published var conformRecorderFolder: URL? = nil
+    /// Other recorders' poly WAV folders (or their cards), jammed to the same timecode: every
+    /// track of a file that overlaps a recorder file is added to it, placed by timecode.
+    @Published var conformOtherFolders: [URL] = []
     /// Conformed files listed in the Sync tab, from this session's conform runs or opened reports.
     @Published var syncRows: [SyncRow] = []
     @Published var conformResults: [String] = []
@@ -841,6 +844,7 @@ final class CardModel: ObservableObject {
             selection.subtract(files)
             if let f = conformRecorderFolder, on(f.path) { conformRecorderFolder = nil }
             if let r = conformReport, on(r.path) { conformReport = nil }
+            conformOtherFolders.removeAll { on($0.path) }
         }
         rebuildTakes()
         ejecting = true
@@ -1171,8 +1175,12 @@ final class CardModel: ObservableObject {
         guard !isPreparingPlayback else { refuseJob("Conform", "Wait a moment: a take is being prepared for Playback."); return }
         guard let out = outputFolder else { refuseJob("Conform", "Choose an output folder first."); return }
         let tx = transmitterCards
-        guard !tx.isEmpty else { refuseJob("Conform", "Load a transmitter card to conform."); return }
         let mode = conformMode
+        let others = mode == .merge ? [] : conformOtherFolders.map(\.path)
+        guard !tx.isEmpty || !others.isEmpty else {
+            refuseJob("Conform", mode == .merge ? "Load a transmitter card to merge."
+                                                : "Load a transmitter card, or add another recorder's files under Other Recorder, to conform."); return
+        }
         var reportPaths: [String] = []
         var recRows: [TakeRow] = []
         var importedJobs: [(csv: String, rec: String, out: String)] = []
@@ -1201,7 +1209,7 @@ final class CardModel: ObservableObject {
         let settings = ConformSnapshot(mode: mode, align: conformAlign, offsetMs: conformOffsetMs,
                                        replaceTrack: conformReplaceTrack.trimmingCharacters(in: .whitespaces),
                                        matchLevel: conformMatchLevel, outRate: outputRate == .keep ? 48000 : UInt32(outputRate.rawValue),
-                                       bits: bitDepth.rawValue, dayCode: mode == .merge ? (dayCode ?? "") : "")
+                                       bits: bitDepth.rawValue, dayCode: mode == .merge ? (dayCode ?? "") : "", others: others)
         let flag = CancelFlag(); cancelFlag = flag
         let givenReports = reportPaths, recTakes = recRows, wavJobs = importedJobs
         let post = postReport, postApp = "Card Pull \(Updater.version)"
@@ -1229,8 +1237,9 @@ final class CardModel: ObservableObject {
         let conformPhase = mode == .merge ? "Merging" : "Conforming"
         if recRows.isEmpty { beginPhase(conformPhase, base: 0, share: 1) } else { beginPhase("Converting", base: 0, share: 0.5) }
         conformResults = []; conformMeasured = []
-        append("Conforming with \(tx.map(\.label).joined(separator: ", "))")
-        openJobPanel(title: "\(conformPhase) with \(tx.map(\.label).joined(separator: ", "))", output: out.path)
+        let sources = (tx.map(\.label) + others.map { ($0 as NSString).lastPathComponent }).joined(separator: ", ")
+        append("Conforming with \(sources)")
+        openJobPanel(title: "\(conformPhase) with \(sources)", output: out.path)
         Task.detached(priority: .userInitiated) {
             var reports = givenReports
             if !recTakes.isEmpty {
@@ -1532,10 +1541,15 @@ struct ConformSnapshot: Sendable {
     let outRate: UInt32
     let bits: Int
     let dayCode: String
+    var others: [String] = []
 
     func withCOptions<R>(report: String, recorderDir: String, outDir: String, log: LogBox, _ body: (UnsafePointer<cp_conform_options>) -> R) -> R {
         var o = cp_conform_options()
         cp_conform_options_default(&o)
+        // Other recorders' folders, as C strings for the length of the call.
+        let cOthers = others.map { strdup($0) }
+        defer { cOthers.forEach { free($0) } }
+        let otherPtrs: [UnsafePointer<CChar>?] = cOthers.map { UnsafePointer($0) }
         switch mode {
         case .add: o.mode = CP_CONFORM_ADD_TRACKS
         case .txOnly: o.mode = CP_CONFORM_TX_ONLY
@@ -1559,7 +1573,12 @@ struct ConformSnapshot: Sendable {
                             o.out_dir = od
                             o.replace_track = replaceTrack.isEmpty ? nil : rt
                             o.only_date = dayCode.isEmpty ? nil : dc
-                            return withUnsafePointer(to: &o) { body($0) }
+                            return otherPtrs.withUnsafeBufferPointer { ob in
+                                o.other_dirs = ob.isEmpty ? nil : ob.baseAddress
+                                o.other_labels = nil
+                                o.nother = Int32(ob.count)
+                                return withUnsafePointer(to: &o) { body($0) }
+                            }
                         }
                     }
                 }
