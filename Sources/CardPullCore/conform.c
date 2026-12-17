@@ -834,6 +834,151 @@ static int find_pieces(txcard *tc, int day, double start_s, uint32_t rate, uint6
     return n;
 }
 
+/* ------------------------------------------------ other recorders' poly WAVs */
+
+static int recorder_day(const wavin *w, const char *rel);
+
+typedef struct {               /* one WAV of another recorder, as scanned */
+    char     path[1800];
+    int      src;              /* index into o->other_dirs */
+    uint32_t rate, ubdate;     /* ubdate: user bits >> 8 (MMDDYY), 0 if none */
+    uint64_t frames, tref;
+    int      day, ch;
+} ofile;
+
+typedef struct { ofile *f; int n, cap; } olist;
+
+typedef struct {               /* one of them placed on a recorder file's timeline */
+    const ofile *of;
+    int64_t k0, k1;            /* output frames it covers */
+    double  a, b;              /* its frame = a + b * k */
+    int     dest[MAX_CH];      /* output channel per track (-1 none) */
+    wavin   w;
+    float  *buf; size_t cap;
+    uint8_t *scr; size_t scap;
+} opiece;
+
+static void opiece_close(opiece *p) { if (p->w.f) wav_close(&p->w); free(p->buf); free(p->scr); p->buf = NULL; p->scr = NULL; }
+
+static void other_label(const cp_conform_options *o, int src, char *out, size_t n) {
+    if (o->other_labels && o->other_labels[src] && o->other_labels[src][0]) { snprintf(out, n, "%s", o->other_labels[src]); return; }
+    char d[1400]; snprintf(d, sizeof d, "%s", o->other_dirs[src]);
+    size_t l = strlen(d); while (l > 1 && (d[l - 1] == '/' || d[l - 1] == '\\')) d[--l] = 0;
+    const char *b = strrchr(d, '/'), *b2 = strrchr(d, '\\'); if (b2 > b) b = b2;
+    snprintf(out, n, "%s", b ? b + 1 : d);
+    l = strlen(out); if (l > 4 && !strcasecmp(out + l - 4, ".wav")) out[l - 4] = 0;
+}
+
+static void scan_others(const cp_conform_options *o, olist *L) {
+    uint32_t want = (o->only_date && o->only_date[0]) ? (uint32_t)strtoul(o->only_date, NULL, 16) : 0;
+    for (int s = 0; s < o->nother; s++) {
+        const char *dir = o->other_dirs[s]; if (!dir || !dir[0]) continue;
+        csvrow *rows = NULL; int n = 0, cap = 0;
+        cp_stat_t st;
+        int single = !cp_stat(dir, &st) && S_ISREG(st.st_mode);
+        if (single) { if (add_row(&rows, &n, &cap, "")) n = 0; }
+        else scan_dir(dir, "", 0, o->out_dir, &rows, &n, &cap);
+        int used = 0;
+        for (int i = 0; i < n; i++) {
+            char path[1800];
+            if (single) snprintf(path, sizeof path, "%s", dir); else snprintf(path, sizeof path, "%s/%s", dir, rows[i].file);
+            wavin w; char e2[512];
+            if (wav_open(&w, path, e2, sizeof e2)) { logf_(o, "Other recorder: skipped %s (%s)", path, e2); continue; }
+            uint32_t ubd = w.has_ub ? (w.ub >> 8) : 0;
+            if (want && ubd && ubd != want) { wav_close(&w); continue; }
+            if (L->n == L->cap) { int c = L->cap ? L->cap * 2 : 64; ofile *q = realloc(L->f, (size_t)c * sizeof *q); if (!q) { wav_close(&w); break; } L->f = q; L->cap = c; }
+            ofile *f = &L->f[L->n++]; memset(f, 0, sizeof *f);
+            snprintf(f->path, sizeof f->path, "%s", path);
+            f->src = s; f->rate = w.rate; f->ubdate = ubd; f->frames = w.frames; f->tref = w.tref; f->ch = w.ch;
+            f->day = recorder_day(&w, single ? "" : rows[i].file);
+            used++;
+            wav_close(&w);
+        }
+        char lab[200]; other_label(o, s, lab, sizeof lab);
+        logf_(o, "Other recorder %s: %d WAV file(s)", lab, used);
+        free(rows);
+    }
+}
+
+/* The other recorders' files that overlap [start_s, +frames) of a recorder file. */
+static int find_others(const olist *L, const char *rec_path, int day, uint64_t tref, uint32_t rate, uint64_t frames, opiece *out, int max) {
+    int n = 0;
+    for (int i = 0; i < L->n && n < max; i++) {
+        const ofile *f = &L->f[i];
+        if (cp__same_file(f->path, rec_path)) continue;
+        double b = (double)f->rate / rate, a;
+        double dd = 0;
+        if (day >= 0 && f->day >= 0) dd = 86400.0 * (day - f->day);
+        if (f->rate == rate) {                    /* same rate: whole frames, from the time references */
+            int64_t d = (int64_t)tref - (int64_t)f->tref + (int64_t)llround(dd * rate);
+            if (day < 0 || f->day < 0) { int64_t half = (int64_t)rate * 43200; if (d < -half) d += 2 * half; else if (d > half) d -= 2 * half; }
+            a = (double)d;
+        } else {
+            double d = (double)tref / rate - (double)f->tref / f->rate + dd;
+            if (day < 0 || f->day < 0) { if (d < -43200) d += 86400; else if (d > 43200) d -= 86400; }
+            a = d * f->rate;
+        }
+        double k0 = ceil(-a / b), k1 = floor(((double)f->frames - a) / b);
+        if (k0 < 0) k0 = 0;
+        if (k1 > (double)frames) k1 = (double)frames;
+        if (k1 - k0 < rate * 0.05) continue;
+        opiece *p = &out[n++]; memset(p, 0, sizeof *p);
+        p->of = f; p->k0 = (int64_t)k0; p->k1 = (int64_t)k1; p->a = a; p->b = b;
+        for (int c = 0; c < MAX_CH; c++) p->dest[c] = -1;
+    }
+    return n;
+}
+
+/* Frames [start, start+n) of all channels, zeros outside the file. */
+static int wav_read_any(wavin *w, int64_t start, size_t n, float *out, uint8_t *scr) {
+    size_t lead = 0;
+    if (start < 0) {
+        lead = (size_t)(-start) < n ? (size_t)(-start) : n;
+        memset(out, 0, lead * (size_t)w->ch * sizeof(float));
+        start = 0;
+    }
+    if (lead == n) return 0;
+    return wav_read(w, (uint64_t)start, n - lead, out + lead * (size_t)w->ch, scr) < 0 ? -1 : 0;
+}
+
+/* Mix output frames [k, k+n) of an other-recorder piece into ob. */
+static int opiece_render(opiece *p, uint64_t k, int n, float *ob, int nch) {
+    int64_t lo = (int64_t)k > p->k0 ? (int64_t)k : p->k0, hi = (int64_t)k + n < p->k1 ? (int64_t)k + n : p->k1;
+    if (hi <= lo) return 0;
+    if (!p->w.f) { char e2[512]; if (wav_open(&p->w, p->of->path, e2, sizeof e2)) return -1; }
+    const int ch = p->w.ch;
+    int exact = p->b == 1.0 && p->a == floor(p->a);
+    int64_t r0, len;
+    if (exact) { r0 = (int64_t)p->a + lo; len = hi - lo; }
+    else {
+        double q0 = p->a + p->b * (double)lo, q1 = p->a + p->b * (double)(hi - 1);
+        r0 = (int64_t)floor(q0) - KZ + 1; len = (int64_t)floor(q1) + KZ + 1 - r0;
+    }
+    size_t need = (size_t)len * (size_t)ch;
+    if (need > p->cap) { float *nb = realloc(p->buf, need * sizeof(float)); if (!nb) return -1; p->buf = nb; p->cap = need; }
+    if (need * 4 > p->scap) { uint8_t *ns = realloc(p->scr, need * 4); if (!ns) return -1; p->scr = ns; p->scap = need * 4; }
+    if (wav_read_any(&p->w, r0, (size_t)len, p->buf, p->scr)) return -1;
+    for (int c = 0; c < ch; c++) {
+        int d = p->dest[c]; if (d < 0) continue;
+        float *o = ob + (size_t)(lo - (int64_t)k) * nch + d;
+        if (exact) {
+            const float *x = p->buf + c;
+            for (int64_t i = lo; i < hi; i++, o += nch, x += ch) *o = *x;
+        } else {
+            for (int64_t i = lo; i < hi; i++, o += nch) {
+                double q = p->a + p->b * (double)i, fl = floor(q);
+                double fr = (q - fl) * KP; int ph = (int)fr; float al = (float)(fr - ph);
+                const float *k0 = g_kern + ph * 2 * KZ, *k1 = k0 + 2 * KZ;
+                const float *x = p->buf + ((int64_t)fl - KZ + 1 - r0) * ch + c;
+                float acc = 0;
+                for (int j = 0; j < 2 * KZ; j++) acc += x[(size_t)j * ch] * (k0[j] + al * (k1[j] - k0[j]));
+                *o = acc;
+            }
+        }
+    }
+    return 0;
+}
+
 static void fps_speed_xml(char *x, size_t n, int fps) {
     static const char *R[7] = { "24000/1001", "24/1", "25/1", "30000/1001", "30000/1001", "30/1", "30/1" };
     if (fps < 0 || fps > 6) { x[0] = 0; return; }
@@ -844,7 +989,7 @@ static void fps_speed_xml(char *x, size_t n, int fps) {
 
 /* Render one output file. rec may be NULL (merge). */
 static int render(FILE *f, const outfmt *of, wavin *rec, int rec_ch_map[], piece *pcs, int npcs, int nrec_out,
-                  int replace_ch[], cp_progress_fn progress, void *ctx, uint64_t *done, uint64_t total) {
+                  int replace_ch[], opiece *ops, int nops, cp_progress_fn progress, void *ctx, uint64_t *done, uint64_t total) {
     int nch = of->nch;
     float *rb = rec ? malloc(sizeof(float) * BLK * (size_t)rec->ch) : NULL;
     uint8_t *scr = rec ? malloc((size_t)BLK * (size_t)rec->ch * 4) : NULL;
@@ -870,6 +1015,7 @@ static int render(FILE *f, const outfmt *of, wavin *rec, int rec_ch_map[], piece
             int ch = replace_ch[pi];
             for (int64_t i = a; i < b; i++) ob[(size_t)(i - (int64_t)k) * nch + ch] = (float)(tb[i - a] * p->gain);
         }
+        for (int q = 0; q < nops; q++) if (opiece_render(&ops[q], k, n, ob, nch)) { rc = -1; goto out; }
         pack(pk, ob, (size_t)n * (size_t)nch, of->bits, of->fmt_tag);
         if (wr(f, pk, (size_t)n * (size_t)nch * (size_t)(of->bits / 8))) { rc = -1; goto out; }
         *done += (uint64_t)n;
@@ -1022,7 +1168,20 @@ out:
     return NULL;
 }
 
-static int conform_recorder(txcard *cards, int ncards, const cp_conform_options *o, FILE *rep, outlist *ol,
+/* Output track name not used yet: name, else "name 2", "name 3"... */
+static void unique_name(outfmt *of, int ch, const char *name, const char *label) {
+    char t[80]; snprintf(t, sizeof t, "%s", name);
+    for (int k = 1; k < 100; k++) {
+        int clash = 0;
+        for (int c = 0; c < of->nch && !clash; c++) if (c != ch && !strcasecmp(of->names[c], t)) clash = 1;
+        if (!clash) break;
+        if (k == 1) snprintf(t, sizeof t, "%.38s %.38s", name, label);       /* "Boom Cantar" */
+        else snprintf(t, sizeof t, "%.38s %.30s %d", name, label, k);
+    }
+    snprintf(of->names[ch], sizeof of->names[ch], "%s", t);
+}
+
+static int conform_recorder(txcard *cards, int ncards, const olist *others, const cp_conform_options *o, FILE *rep, outlist *ol,
                             cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
     csvrow *rows = NULL;
     char rdir[1200];
@@ -1055,7 +1214,9 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
     takemodel *models = NULL; int nmod = 0, capmod = 0;
     int files = 0, rcall = 0;
     uint64_t total = 0, done = 0;
-    if (!res || !nres) { seterr(err, errlen, "out of memory%s", NULL); rcall = -1; goto end; }
+    const int passes = ncards > 0 ? 2 : 1;          /* nothing to measure without transmitters */
+    opiece *ops = calloc(64, sizeof *ops);
+    if (!res || !nres || !ops) { seterr(err, errlen, "out of memory%s", NULL); rcall = -1; goto end; }
 
     /* Pass 1: measure every recorder file against the transmitter takes it overlaps, several
        files at once. */
@@ -1064,10 +1225,10 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
         char path[1800]; snprintf(path, sizeof path, "%s/%s", rdir, rows[i].file);
         wavin w; char e2[512];
         if (wav_open(&w, path, e2, sizeof e2)) continue;
-        total += w.frames * 2;
+        total += w.frames * (uint64_t)passes;
         wav_close(&w);
     }
-    {
+    if (ncards > 0) {
         m1job J; memset(&J, 0, sizeof J);
         J.cards = cards; J.ncards = ncards; J.o = o; J.rows = rows; J.nr = nr; J.rdir = rdir;
         J.res = res; J.nres = nres; J.total = total; J.progress = progress; J.ctx = ctx;
@@ -1108,9 +1269,11 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
         }
         piece pcs[MAX_TX * 4]; int np = 0;
         for (int c = 0; c < ncards; c++) np += find_pieces(&cards[c], recorder_day(&w, rows[i].file), (double)w.tref / w.rate, w.rate, w.frames, pcs + np, MAX_TX * 4 - np);
-        if (np == 0) {
-            logf_(o, "%s: no transmitter audio at this date and timecode", rows[i].file);
-            fprintf(rep, "\"%s\",,,,,,,,,,\"no transmitter audio at this date and timecode\",\"%s\"\n", rows[i].file, path);
+        int nop = others ? find_others(others, path, recorder_day(&w, rows[i].file), w.tref, w.rate, w.frames, ops, 64) : 0;
+        if (np == 0 && nop == 0) {
+            const char *what = ncards && others && others->n ? "transmitter or other recorder" : ncards ? "transmitter" : "other recorder";
+            logf_(o, "%s: no %s audio at this date and timecode", rows[i].file, what);
+            fprintf(rep, "\"%s\",,,,,,,,,,\"no %s audio at this date and timecode\",\"%s\"\n", rows[i].file, what, path);
             done += w.frames; wav_close(&w); continue;
         }
         for (int pi = 0; pi < np; pi++) {
@@ -1162,6 +1325,23 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
                 else dest[pi] = -1;
             }
         }
+        int okeep = 0;
+        for (int q = 0; q < nop; q++) {          /* other recorders: every track, after the transmitters */
+            opiece *p = &ops[q]; char e2[512];
+            if (wav_open(&p->w, p->of->path, e2, sizeof e2)) { logf_(o, "%s: skipped %s (%s)", rows[i].file, p->of->path, e2); continue; }
+            char lab[200]; other_label(o, p->of->src, lab, sizeof lab);
+            for (int c = 0; c < p->w.ch; c++) {
+                for (int r = 0; r < q && p->dest[c] < 0; r++)
+                    if (ops[r].of->src == p->of->src && c < ops[r].w.ch) p->dest[c] = ops[r].dest[c];
+                if (p->dest[c] < 0 && of.nch < MAX_CH) {
+                    char nm[80];
+                    if (p->w.names[c][0]) snprintf(nm, sizeof nm, "%s", p->w.names[c]); else snprintf(nm, sizeof nm, "%.60s %d", lab, c + 1);
+                    p->dest[c] = of.nch++; unique_name(&of, p->dest[c], nm, lab);
+                }
+                if (p->dest[c] >= 0) okeep = 1;
+            }
+            if (p->w.rate != w.rate) logf_(o, "%s: %s is %u Hz; converted to %u Hz", rows[i].file, p->of->path, p->w.rate, w.rate);
+        }
         char base[512], name[600], out[1800];
         {   /* file name only; prefix the folder path when two files share a name */
             const char *fn = strrchr(rows[i].file, '/'); fn = fn ? fn + 1 : rows[i].file;
@@ -1176,7 +1356,7 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
         }
         snprintf(name, sizeof name, o->mode == CP_CONFORM_TX_ONLY ? "%s_TX.WAV" : "%s.WAV", base);
         snprintf(out, sizeof out, "%s/%s", o->out_dir, name);
-        int keep = 0;
+        int keep = okeep;
         for (int pi = 0; pi < np; pi++) if (dest[pi] >= 0) keep++;
         int rc = 0;
         if (keep > 0 && of.nch > 0) {
@@ -1189,7 +1369,7 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
                 piece use[MAX_TX * 4]; int du[MAX_TX * 4], nu = 0;
                 for (int pi = 0; pi < np; pi++) if (dest[pi] >= 0) { use[nu] = pcs[pi]; du[nu] = dest[pi]; nu++; }
                 rc = write_header(f, &of, &w, NULL, NULL, NULL, w.tref);
-                if (!rc) rc = render(f, &of, (o->mode == CP_CONFORM_TX_ONLY) ? NULL : &w, map, use, nu, nrec, du, progress, ctx, &done, total);
+                if (!rc) rc = render(f, &of, (o->mode == CP_CONFORM_TX_ONLY) ? NULL : &w, map, use, nu, nrec, du, ops, nop, progress, ctx, &done, total);
                 for (int q = 0; q < nu; q++) txsrc_close(&use[q].src);
                 if (fclose(f)) rc = -1;
                 if (rc) remove(out); else { files++; outlist_add(ol, name, trailing_number(base)); }
@@ -1212,6 +1392,23 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
                     !p->fit.ok ? "" : p->fit.manual ? "set by hand" : p->fit.phat ? "GCC-PHAT" : "cross-correlation");
             txsrc_close(&p->src);
         }
+        for (int q = 0; q < nop; q++) {
+            opiece *p = &ops[q];
+            char lab[200]; other_label(o, p->of->src, lab, sizeof lab);
+            const char *fn = strrchr(p->of->path, '/'); fn = fn ? fn + 1 : p->of->path;
+            char tracks[600] = ""; size_t tl = 0;
+            for (int c = 0; c < p->w.ch && p->w.f; c++) if (p->dest[c] >= 0) {
+                int k = snprintf(tracks + tl, sizeof tracks - tl, "%s%s", tl ? ", " : "", of.names[p->dest[c]]);
+                if (k < 0 || (size_t)k >= sizeof tracks - tl) break;
+                tl += (size_t)k;
+            }
+            int used = p->w.f && tracks[0] && rc == 0;
+            if (used) logf_(o, "%s ← %s %s by timecode (%s)", name, lab, fn, tracks);
+            char note[2100];
+            snprintf(note, sizeof note, used ? "%s by timecode: %s" : "%s: not added", fn, tracks);
+            fprintf(rep, "\"%s\",\"%s\",\"%s\",,,,,,,,\"%s\",\"%s\",\"timecode\"\n", rows[i].file, used ? name : "", lab, note, path);
+            opiece_close(p);
+        }
         wav_close(&w);
         if (rc == -2) { seterr(err, errlen, "cancelled%s", NULL); rcall = -1; goto end; }
         if (rc) { if (!err[0]) seterr(err, errlen, "write failed (disk full?)%s", NULL); rcall = -1; goto end; }
@@ -1219,7 +1416,7 @@ static int conform_recorder(txcard *cards, int ncards, const cp_conform_options 
 end:
     if (rcall == -2) { seterr(err, errlen, "cancelled%s", NULL); rcall = -1; }
     for (int m = 0; m < nmod; m++) { free(models[m].x); free(models[m].y); }
-    free(models); free(res); free(nres); free(rows);
+    free(models); free(res); free(nres); free(rows); free(ops);
     return rcall < 0 ? rcall : files;
 }
 
@@ -1283,7 +1480,7 @@ static int conform_merge(txcard *cards, int ncards, const cp_conform_options *o,
         if (!f) { free(sp); seterr(err, errlen, "can't create %s", out); return -1; }
         int map[1] = {0};
         int rc = write_header(f, &of, NULL, cards[0].unit, speed, desc, tref);
-        if (!rc) rc = render(f, &of, NULL, map, pcs, np, 0, dest, progress, ctx, &done, total);
+        if (!rc) rc = render(f, &of, NULL, map, pcs, np, 0, dest, NULL, 0, progress, ctx, &done, total);
         if (fclose(f)) rc = -1;
         for (int q = 0; q < np; q++) {
             fprintf(rep, "\"%s\",\"%s\",\"%s\",%d,,,%.3f,%.3f,,,\"merged by timecode\",\n", tc, name, pcs[q].tc->unit, pcs[q].t->slot,
@@ -1406,7 +1603,10 @@ static void write_tx_sound_report(const cp_conform_options *o, const outlist *ol
 int cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *o,
                cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
     if (err && errlen) err[0] = 0;
-    if (ncards <= 0 || ncards > MAX_TX) { seterr(err, errlen, "choose 1 to 16 transmitter cards%s", NULL); return -1; }
+    int with_others = o->nother > 0 && o->other_dirs && o->mode != CP_CONFORM_MERGE_TX;
+    if (ncards < 0 || ncards > MAX_TX || (ncards == 0 && !with_others)) {
+        seterr(err, errlen, "choose 1 to 16 transmitter cards%s", with_others || o->mode == CP_CONFORM_MERGE_TX ? "" : " or another recorder's files"); return -1;
+    }
     if (!o->out_dir || !o->out_dir[0]) { seterr(err, errlen, "no output folder%s", NULL); return -1; }
     if (o->mode != CP_CONFORM_MERGE_TX && (!o->report_csv || !o->report_csv[0]) && (!o->recorder_dir || !o->recorder_dir[0])) {
         seterr(err, errlen, "no sound report CSV or recorder folder%s", NULL); return -1;
@@ -1436,11 +1636,14 @@ int cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *o
     else {
         fprintf(rep, "RecorderFile,OutputFile,Transmitter,TransmitterTake,MatchedTrack,Correlation,LatencyStartMs,LatencyEndMs,DriftPpm,GainDb,Notes,RecorderPath,Method\n");
         outlist ol; memset(&ol, 0, sizeof ol);
+        olist others; memset(&others, 0, sizeof others);
+        if (with_others) scan_others(o, &others);
         int want = o->mode == CP_CONFORM_MERGE_TX || o->mode == CP_CONFORM_TX_ONLY;
         r = o->mode == CP_CONFORM_MERGE_TX ? conform_merge(cards, ncards, o, rep, want ? &ol : NULL, progress, ctx, err, errlen)
-                                           : conform_recorder(cards, ncards, o, rep, want ? &ol : NULL, progress, ctx, err, errlen);
+                                           : conform_recorder(cards, ncards, with_others ? &others : NULL, o, rep, want ? &ol : NULL, progress, ctx, err, errlen);
         fclose(rep);
         if (r > 0 && ol.n > 0) write_tx_sound_report(o, &ol);
+        free(others.f);
         free(ol.name); free(ol.id);
     }
     for (int c = 0; c < ncards; c++) free(cards[c].takes);

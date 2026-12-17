@@ -170,6 +170,12 @@ typedef struct {
     void       *log_ctx;
     const char *set_unit;         /* optional: this transmitter's latency is set by hand ... */
     double      set_latency_ms;   /* ... to this (measured drift is kept) */
+    /* Modes 0-2: other recorders' poly WAVs (folders or files, jammed to the same timecode).
+       Every track of a file that overlaps a recorder file is added to it, placed by date
+       (user bits) and timecode; nothing is measured. tx cards may then be none. */
+    const char *const *other_dirs;
+    const char *const *other_labels;   /* optional, one per folder (default: the folder's name) */
+    int         nother;
 } cp_conform_options;
 
 void cp_conform_options_default(cp_conform_options *o);

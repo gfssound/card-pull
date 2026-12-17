@@ -794,6 +794,8 @@ typedef struct {
     double latency_ms;
     /* conform: selected imported WAVs (a mirror card's, say), conformed as they are */
     char (*wavs)[1024]; int nwav;
+    /* conform: other recorders' poly WAV folders, placed by timecode */
+    char others[16][1024], olabels[16][256]; const char *optr[16], *olab[16]; int nother;
     /* conform: the post report (see cp_write_post_report) */
     int  post_on, post_csv, post_pdf, post_wfin, post_wffile, post_keepcr, post_keepsr;
     char post_cols[1024], post_prod[256], post_mixer[256], post_phone[128], post_email[256], post_notes[2048], post_source[600];
@@ -1375,6 +1377,17 @@ static void handler(request *r, response *s) {
             /* "soundReport", not "report": that's the Convert setting (write a sound report), sent too */
             snprintf(j->report, sizeof j->report, "%s", (v = req_param(r, "soundReport")) ? v : ""); path_normalize(j->report);
             snprintf(j->recdir, sizeof j->recdir, "%s", (v = req_param(r, "recdir")) ? v : ""); path_normalize(j->recdir);
+            {
+                const char *ov[16]; int no = req_params(r, "other", ov, 16);
+                for (int i = 0; i < no && j->cf.mode != CP_CONFORM_MERGE_TX; i++) {
+                    if (!ov[i][0]) continue;
+                    snprintf(j->others[j->nother], sizeof j->others[0], "%s", ov[i]); path_normalize(j->others[j->nother]);
+                    volume_name(j->others[j->nother], j->olabels[j->nother], sizeof j->olabels[0]);
+                    j->optr[j->nother] = j->others[j->nother]; j->olab[j->nother] = j->olabels[j->nother];
+                    j->nother++;
+                }
+                j->cf.other_dirs = j->optr; j->cf.other_labels = j->olab; j->cf.nother = j->nother;
+            }
             j->post_on = req_int(r, "postOn", 0);
             j->post_csv = req_int(r, "postCsv", 1); j->post_pdf = req_int(r, "postPdf", 1);
             j->post_wfin = req_int(r, "postWfIn", 1); j->post_wffile = req_int(r, "postWfFile", 1);
@@ -1387,11 +1400,12 @@ static void handler(request *r, response *s) {
             snprintf(j->post_notes, sizeof j->post_notes, "%s", (v = req_param(r, "postNotes")) ? v : "");
             snprintf(j->post_source, sizeof j->post_source, "%s", (v = req_param(r, "postSource")) ? v : "");
             int ntx = 0; for (int i = 0; i < g_ncards; i++) ntx += g_cards[i].tx;
-            const char *err = !ntx ? "Load a transmitter card to conform."
+            const char *err = (!ntx && !j->nother) ? (j->cf.mode == CP_CONFORM_MERGE_TX ? "Load a transmitter card to merge." : "Load a transmitter card, or add another recorder's files under Other Recorder, to conform.")
                             : (j->cf.mode != CP_CONFORM_MERGE_TX && !j->recdir[0] && !j->report[0] && !j->nrefs && !j->nwav) ? "Select the recorder files to conform (recorder takes or imported WAVs), or choose a sound report or mirror card under Recorder Files."
                             : NULL;
             if (err) { job_free(j); resp_error(s, 400, err); return; }
-            app_log("Conforming with %d transmitter card(s)", ntx);
+            if (j->nother) app_log("Conforming with %d transmitter card(s) and %d other recorder folder(s)", ntx, j->nother);
+            else app_log("Conforming with %d transmitter card(s)", ntx);
             int first_convert = j->cf.mode != CP_CONFORM_MERGE_TX && !j->recdir[0] && !j->report[0] && j->nrefs > 0;
             if (start_job(j, first_convert ? "Converting" : (j->cf.mode == CP_CONFORM_MERGE_TX ? "Merging" : "Conforming"))) {
                 job_free(j); resp_error(s, 409, "Card Pull is already working."); return;

@@ -31,6 +31,7 @@ OUT="$SCRATCH/shots"; mkdir -p "$OUT"
 SHOTS_HOME=${CP_SHOTS_HOME:-/tmp/card-pull}
 rm -rf "$SHOTS_HOME"; mkdir -p "$SHOTS_HOME/Desktop" "$SHOTS_HOME/Documents" "$SHOTS_HOME/Music"
 ln -s "$CP_MIRROR_WAVS" "$SHOTS_HOME/Desktop/mirror"          # shown as ~/Desktop/mirror
+mkdir -p "$SHOTS_HOME/Desktop/CANTAR"                        # the Other Recorder picture's folder
 cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null; rm -rf "$SCRATCH"; [ -n "$KEEP" ] || rm -rf "$SHOTS_HOME"; }
 trap cleanup EXIT
 

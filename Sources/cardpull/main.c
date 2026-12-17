@@ -40,7 +40,7 @@ static void usage(void) {
         "  --no-report         don't write SoundReport_<folder>.csv\n"
         "  --threads N         convert N takes at once (default: one per CPU core, at most 8)\n"
         "  --compat-zaxconvert reproduce ZaxConvert's metadata exactly (testing)\n"
-        "\n  cardpull conform <tx card> [<tx card>...] -o <outdir> --mode add|tx-only|replace|merge [options]\n"
+        "\n  cardpull conform [<tx card>...] -o <outdir> --mode add|tx-only|replace|merge [options]\n"
         "  --report CSV        recorder sound report (not needed for merge); WAVs are read from its folder\n"
         "                      without --report, every WAV under --recorder-dir is used (e.g. a mirror card)\n"
         "  --recorder-dir DIR  where the recorder WAVs are, if not next to the CSV\n"
@@ -52,6 +52,9 @@ static void usage(void) {
         "  --rate HZ --bits N  merge mode output format (default 48000, 24)\n"
         "  --file NAME         only this recorder file\n"
         "  --date MMDDYY       only transmitter takes from this date (user bits)\n"
+        "  --other DIR[=NAME]  another recorder's poly WAVs (folder or file), jammed to the same timecode:\n"
+        "                      their tracks are added to the recorder files they overlap (repeatable;\n"
+        "                      with --other, transmitter cards are optional)\n"
         "\n"
         "  cardpull resync <tx card>... --report ConformReport.csv --file <recorder WAV path> --unit <transmitter> --latency MS\n"
         "                      conform one recorder file again with that transmitter's latency set by hand\n"
@@ -155,6 +158,7 @@ static int resync_main(int argc, char **argv) {
 static int conform_main(int argc, char **argv) {
     cp_conform_options co; cp_conform_options_default(&co);
     const char *cards[16]; int ncards = 0;
+    const char *odirs[16], *olabels[16]; int nother = 0; char obuf[16][1200];
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i];
         #define NEXT() (i + 1 < argc ? argv[++i] : "")
@@ -178,11 +182,22 @@ static int conform_main(int argc, char **argv) {
         else if (!strcmp(a, "--bits")) co.bits = atoi(NEXT());
         else if (!strcmp(a, "--file")) co.only_file = NEXT();
         else if (!strcmp(a, "--date")) co.only_date = NEXT();
+        else if (!strcmp(a, "--other")) {
+            const char *v = NEXT();
+            if (nother < 16) {
+                snprintf(obuf[nother], sizeof obuf[0], "%s", v);
+                char *eq = strrchr(obuf[nother], '=');
+                olabels[nother] = NULL;
+                if (eq) { *eq = 0; olabels[nother] = eq + 1; }
+                odirs[nother] = obuf[nother]; nother++;
+            }
+        }
         else if (a[0] == '-') { fprintf(stderr, "unknown option %s\n", a); return 2; }
         else if (ncards < 16) cards[ncards++] = a;
         #undef NEXT
     }
-    if (!ncards || !co.out_dir) { usage(); return 2; }
+    if ((!ncards && !nother) || !co.out_dir) { usage(); return 2; }
+    co.other_dirs = odirs; co.other_labels = olabels; co.nother = nother;
     cp_card *tx[16]; char err[512] = "";
     for (int c = 0; c < ncards; c++) {
         tx[c] = cp_card_open(cards[c], err, sizeof err);
