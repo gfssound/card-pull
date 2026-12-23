@@ -152,6 +152,89 @@ static int wav_open(wavin *w, const char *path, char *err, size_t errlen) {
     return 0;
 }
 
+/* ------------------------------------------------ edits for WAV files */
+
+/* Replace (or drop, when val is "") the bext description line "key=..."; add it if missing. */
+static void bext_desc_set(wavin *w, const char *key, const char *val) {
+    if (!w->bext || w->bext_len < 256) return;
+    char d[257]; memcpy(d, w->bext, 256); d[256] = 0;
+    char out[520] = ""; size_t ol = 0, kl = strlen(key);
+    for (char *line = d; *line; ) {
+        char *nl = strchr(line, '\n'); size_t ll = nl ? (size_t)(nl - line + 1) : strlen(line);
+        if (!(strncmp(line, key, kl) == 0 && line[kl] == '=')) { memcpy(out + ol, line, ll); ol += ll; out[ol] = 0; }
+        line += ll;
+    }
+    if (val[0]) ol += (size_t)snprintf(out + ol, sizeof out - ol, "%s=%s\r\n", key, val);
+    if (ol > 256) ol = 256;
+    memset(w->bext, 0, 256); memcpy(w->bext, out, ol);
+}
+
+/* Replace (or drop, when val is "") the iXML element <tag>...</tag> (top level of BWFXML);
+   add it after the iXML version (or <BWFXML>) if missing. */
+static void ixml_set(wavin *w, const char *tag, const char *val) {
+    if (!w->ixml) return;
+    char open_[48], close_[48]; snprintf(open_, sizeof open_, "<%s>", tag); snprintf(close_, sizeof close_, "</%s>", tag);
+    char esc[200] = ""; size_t el = 0;
+    for (const char *p = val; *p && el < sizeof esc - 8; p++) {
+        const char *r = *p == '&' ? "&amp;" : *p == '<' ? "&lt;" : *p == '>' ? "&gt;" : NULL;
+        if (r) { memcpy(esc + el, r, strlen(r)); el += strlen(r); } else esc[el++] = *p;
+    }
+    esc[el] = 0;
+    char ins[260] = ""; if (val[0]) snprintf(ins, sizeof ins, "%s%s%s", open_, esc, close_);
+    char *a = strstr(w->ixml, open_), *b = a ? strstr(a, close_) : NULL;
+    size_t pre, cut;
+    if (a && b) { pre = (size_t)(a - w->ixml); cut = (size_t)(b + strlen(close_) - a); }
+    else {
+        if (!val[0]) return;
+        char *v = strstr(w->ixml, "</IXML_VERSION>");
+        char *h = v ? v + 15 : strstr(w->ixml, "<BWFXML>");
+        if (!h) return;
+        if (!v) h += 8;
+        pre = (size_t)(h - w->ixml); cut = 0;
+    }
+    size_t len = strlen(w->ixml), nl = len - cut + strlen(ins);
+    char *x = malloc(nl + 1); if (!x) return;
+    memcpy(x, w->ixml, pre); memcpy(x + pre, ins, strlen(ins));
+    memcpy(x + pre + strlen(ins), w->ixml + pre + cut, len - pre - cut); x[nl] = 0;
+    free(w->ixml); w->ixml = x; w->ixml_len = nl;
+}
+
+/* The edit for this file, if any (by file name, size and time reference). */
+static const cp_take_edit *wav_edit_for(const wavin *w, const cp_conform_options *o) {
+    if (!o || !o->nwav_edits || !o->wav_edits) return NULL;
+    const char *b = strrchr(w->path, '/'), *b2 = strrchr(w->path, '\\'); if (b2 > b) b = b2;
+    b = b ? b + 1 : w->path;
+    cp_stat_t st; if (cp_stat(w->path, &st)) return NULL;
+    for (int i = 0; i < o->nwav_edits; i++) {
+        const cp_wav_edit *e = &o->wav_edits[i];
+        if (e->name && !strcmp(e->name, b) && e->size == (uint64_t)st.st_size && e->tref == w->tref) return &e->e;
+    }
+    return NULL;
+}
+
+static void wav_apply_edit(wavin *w, const cp_take_edit *e) {
+    if (e->set & CP_EDIT_SCENE) { bext_desc_set(w, "dSCENE", e->scene); ixml_set(w, "SCENE", e->scene); }
+    if (e->set & CP_EDIT_TAKE) { bext_desc_set(w, "dTAKE", e->take); ixml_set(w, "TAKE", e->take); }
+    if (e->set & CP_EDIT_NOTE) { bext_desc_set(w, "dNOTE", e->note); ixml_set(w, "NOTE", e->note); }
+    if (e->set & CP_EDIT_CIRCLED) ixml_set(w, "CIRCLED", e->circled ? "TRUE" : "");
+    if (e->set & CP_EDIT_UB) {
+        char u[16]; snprintf(u, sizeof u, "$%08X", e->userbits);
+        bext_desc_set(w, "dUBITS", u);
+        snprintf(u, sizeof u, "%08X", e->userbits); ixml_set(w, "UBITS", w->ixml && strstr(w->ixml, "<UBITS>") ? u : "");
+        w->ub = e->userbits; w->has_ub = 1;
+    }
+    for (int k = 0; k < w->ch && k < CP_MAX_TRACKS; k++)
+        if ((e->names_set >> k) & 1) snprintf(w->names[k], sizeof w->names[k], "%s", e->track_names[k]);
+}
+
+/* wav_open, then the file's edit (if the options have one for it). */
+static int wav_open_e(wavin *w, const char *path, const cp_conform_options *o, char *err, size_t errlen) {
+    if (wav_open(w, path, err, errlen)) return -1;
+    const cp_take_edit *e = wav_edit_for(w, o);
+    if (e) wav_apply_edit(w, e);
+    return 0;
+}
+
 /* Read frames [start, start+n) as float (full scale ±2^31). */
 static int wav_read(wavin *w, uint64_t start, size_t n, float *out, uint8_t *scratch) {
     int bps = w->bits / 8; size_t fb = (size_t)w->ch * (size_t)bps;
@@ -883,7 +966,7 @@ static void scan_others(const cp_conform_options *o, olist *L) {
             char path[1800];
             if (single) snprintf(path, sizeof path, "%s", dir); else snprintf(path, sizeof path, "%s/%s", dir, rows[i].file);
             wavin w; char e2[512];
-            if (wav_open(&w, path, e2, sizeof e2)) { logf_(o, "Other recorder: skipped %s (%s)", path, e2); continue; }
+            if (wav_open_e(&w, path, o, e2, sizeof e2)) { logf_(o, "Other recorder: skipped %s (%s)", path, e2); continue; }
             uint32_t ubd = w.has_ub ? (w.ub >> 8) : 0;
             if (want && ubd && ubd != want) { wav_close(&w); continue; }
             if (L->n == L->cap) { int c = L->cap ? L->cap * 2 : 64; ofile *q = realloc(L->f, (size_t)c * sizeof *q); if (!q) { wav_close(&w); break; } L->f = q; L->cap = c; }
@@ -945,7 +1028,7 @@ static int wav_read_any(wavin *w, int64_t start, size_t n, float *out, uint8_t *
 static int opiece_render(opiece *p, uint64_t k, int n, float *ob, int nch) {
     int64_t lo = (int64_t)k > p->k0 ? (int64_t)k : p->k0, hi = (int64_t)k + n < p->k1 ? (int64_t)k + n : p->k1;
     if (hi <= lo) return 0;
-    if (!p->w.f) { char e2[512]; if (wav_open(&p->w, p->of->path, e2, sizeof e2)) return -1; }
+    if (!p->w.f) { char e2[512]; if (wav_open_e(&p->w, p->of->path, NULL, e2, sizeof e2)) return -1; }
     const int ch = p->w.ch;
     int exact = p->b == 1.0 && p->a == floor(p->a);
     int64_t r0, len;
@@ -1137,7 +1220,7 @@ static void *measure_worker(void *arg) {
         if (o->only_file && o->only_file[0] && strcmp(o->only_file, J->rows[i].file)) continue;
         char path[1800]; snprintf(path, sizeof path, "%s/%s", J->rdir, J->rows[i].file);
         wavin w; char e2[512];
-        if (wav_open(&w, path, e2, sizeof e2)) continue;
+        if (wav_open_e(&w, path, o, e2, sizeof e2)) continue;
         piece pcs[MAX_TX * 4]; int np = 0;
         for (int c = 0; c < J->ncards; c++) np += find_pieces(&wc[c], recorder_day(&w, J->rows[i].file), (double)w.tref / w.rate, w.rate, w.frames, pcs + np, MAX_TX * 4 - np);
         pwin *pw = calloc((size_t)(np > 0 ? np : 1), sizeof *pw);
@@ -1262,7 +1345,7 @@ static int conform_recorder(txcard *cards, int ncards, const olist *others, cons
         if (o->only_file && o->only_file[0] && strcmp(o->only_file, rows[i].file)) continue;
         char path[1800]; snprintf(path, sizeof path, "%s/%s", rdir, rows[i].file);
         wavin w; char e2[512];
-        if (wav_open(&w, path, e2, sizeof e2)) {
+        if (wav_open_e(&w, path, o, e2, sizeof e2)) {
             logf_(o, "%s: skipped (%s)", rows[i].file, e2);
             fprintf(rep, "\"%s\",,,,,,,,,,\"recorder file not found\",\"%s\"\n", rows[i].file, path);
             continue;
@@ -1328,7 +1411,7 @@ static int conform_recorder(txcard *cards, int ncards, const olist *others, cons
         int okeep = 0;
         for (int q = 0; q < nop; q++) {          /* other recorders: every track, after the transmitters */
             opiece *p = &ops[q]; char e2[512];
-            if (wav_open(&p->w, p->of->path, e2, sizeof e2)) { logf_(o, "%s: skipped %s (%s)", rows[i].file, p->of->path, e2); continue; }
+            if (wav_open_e(&p->w, p->of->path, o, e2, sizeof e2)) { logf_(o, "%s: skipped %s (%s)", rows[i].file, p->of->path, e2); continue; }
             char lab[200]; other_label(o, p->of->src, lab, sizeof lab);
             for (int c = 0; c < p->w.ch; c++) {
                 for (int r = 0; r < q && p->dest[c] < 0; r++)

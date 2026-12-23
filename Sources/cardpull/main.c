@@ -158,64 +158,6 @@ static int resync_main(int argc, char **argv) {
     return 0;
 }
 
-static int conform_main(int argc, char **argv) {
-    cp_conform_options co; cp_conform_options_default(&co);
-    const char *cards[16]; int ncards = 0;
-    const char *odirs[16], *olabels[16]; int nother = 0; char obuf[16][1200];
-    for (int i = 2; i < argc; i++) {
-        const char *a = argv[i];
-        #define NEXT() (i + 1 < argc ? argv[++i] : "")
-        if (!strcmp(a, "-o")) co.out_dir = NEXT();
-        else if (!strcmp(a, "--report")) co.report_csv = NEXT();
-        else if (!strcmp(a, "--recorder-dir")) co.recorder_dir = NEXT();
-        else if (!strcmp(a, "--mode")) {
-            const char *m = NEXT();
-            if (!strcmp(m, "tx-only")) co.mode = CP_CONFORM_TX_ONLY;
-            else if (!strcmp(m, "add")) co.mode = CP_CONFORM_ADD_TRACKS;
-            else if (!strcmp(m, "replace")) co.mode = CP_CONFORM_REPLACE_TRACK;
-            else if (!strcmp(m, "merge")) co.mode = CP_CONFORM_MERGE_TX;
-            else { fprintf(stderr, "unknown mode %s\n", m); return 2; }
-        }
-        else if (!strcmp(a, "--replace-track")) co.replace_track = NEXT();
-        else if (!strcmp(a, "--offset")) { co.offset_ms = atof(NEXT()); }
-        else if (!strcmp(a, "--no-align")) co.auto_align = 0;
-        else if (!strcmp(a, "--max-latency")) co.max_latency_ms = atof(NEXT());
-        else if (!strcmp(a, "--no-level")) co.match_level = 0;
-        else if (!strcmp(a, "--rate")) co.out_rate = (uint32_t)atoi(NEXT());
-        else if (!strcmp(a, "--bits")) co.bits = atoi(NEXT());
-        else if (!strcmp(a, "--file")) co.only_file = NEXT();
-        else if (!strcmp(a, "--date")) co.only_date = NEXT();
-        else if (!strcmp(a, "--other")) {
-            const char *v = NEXT();
-            if (nother < 16) {
-                snprintf(obuf[nother], sizeof obuf[0], "%s", v);
-                char *eq = strrchr(obuf[nother], '=');
-                olabels[nother] = NULL;
-                if (eq) { *eq = 0; olabels[nother] = eq + 1; }
-                odirs[nother] = obuf[nother]; nother++;
-            }
-        }
-        else if (a[0] == '-') { fprintf(stderr, "unknown option %s\n", a); return 2; }
-        else if (ncards < 16) cards[ncards++] = a;
-        #undef NEXT
-    }
-    if ((!ncards && !nother) || !co.out_dir) { usage(); return 2; }
-    co.other_dirs = odirs; co.other_labels = olabels; co.nother = nother;
-    cp_card *tx[16]; char err[512] = "";
-    for (int c = 0; c < ncards; c++) {
-        tx[c] = cp_card_open(cards[c], err, sizeof err);
-        if (!tx[c]) { fprintf(stderr, "error: %s\n", err); return 1; }
-        if (!cp_card_is_transmitter(tx[c])) { fprintf(stderr, "error: %s is not a transmitter card\n", cards[c]); return 1; }
-    }
-    co.log = print_line;
-    int last = -1;
-    int n = cp_conform(tx, ncards, &co, isatty(2) ? show_progress : NULL, &last, err, sizeof err);
-    for (int c = 0; c < ncards; c++) cp_card_close(tx[c]);
-    if (n < 0) { fprintf(stderr, "\nerror: %s\n", err); return 1; }
-    fprintf(stderr, "%d file(s) written to %s (see ConformReport.csv)\n", n, co.out_dir);
-    return 0;
-}
-
 /* ---------------------------------------------------------- edits file (--edits)
    Tab-separated lines (the apps keep the same edits as JSON):
      take <label> <folder> <slot> <tc samples> <samples> field=value...
@@ -273,6 +215,78 @@ static void apply_card_edits(cp_card *c, const cli_edit *ed, int ne) {
             cp_card_edit_take(c, i, &x->e);
         }
     }
+}
+
+static int conform_main(int argc, char **argv) {
+    cp_conform_options co; cp_conform_options_default(&co);
+    const char *cards[16]; int ncards = 0;
+    const char *odirs[16], *olabels[16]; int nother = 0; char obuf[16][1200];
+    const char *edits_path = NULL;
+    for (int i = 2; i < argc; i++) {
+        const char *a = argv[i];
+        #define NEXT() (i + 1 < argc ? argv[++i] : "")
+        if (!strcmp(a, "-o")) co.out_dir = NEXT();
+        else if (!strcmp(a, "--report")) co.report_csv = NEXT();
+        else if (!strcmp(a, "--recorder-dir")) co.recorder_dir = NEXT();
+        else if (!strcmp(a, "--mode")) {
+            const char *m = NEXT();
+            if (!strcmp(m, "tx-only")) co.mode = CP_CONFORM_TX_ONLY;
+            else if (!strcmp(m, "add")) co.mode = CP_CONFORM_ADD_TRACKS;
+            else if (!strcmp(m, "replace")) co.mode = CP_CONFORM_REPLACE_TRACK;
+            else if (!strcmp(m, "merge")) co.mode = CP_CONFORM_MERGE_TX;
+            else { fprintf(stderr, "unknown mode %s\n", m); return 2; }
+        }
+        else if (!strcmp(a, "--replace-track")) co.replace_track = NEXT();
+        else if (!strcmp(a, "--offset")) { co.offset_ms = atof(NEXT()); }
+        else if (!strcmp(a, "--no-align")) co.auto_align = 0;
+        else if (!strcmp(a, "--max-latency")) co.max_latency_ms = atof(NEXT());
+        else if (!strcmp(a, "--no-level")) co.match_level = 0;
+        else if (!strcmp(a, "--rate")) co.out_rate = (uint32_t)atoi(NEXT());
+        else if (!strcmp(a, "--bits")) co.bits = atoi(NEXT());
+        else if (!strcmp(a, "--file")) co.only_file = NEXT();
+        else if (!strcmp(a, "--date")) co.only_date = NEXT();
+        else if (!strcmp(a, "--edits") && i + 1 < argc) edits_path = argv[++i];
+        else if (!strcmp(a, "--other")) {
+            const char *v = NEXT();
+            if (nother < 16) {
+                snprintf(obuf[nother], sizeof obuf[0], "%s", v);
+                char *eq = strrchr(obuf[nother], '=');
+                olabels[nother] = NULL;
+                if (eq) { *eq = 0; olabels[nother] = eq + 1; }
+                odirs[nother] = obuf[nother]; nother++;
+            }
+        }
+        else if (a[0] == '-') { fprintf(stderr, "unknown option %s\n", a); return 2; }
+        else if (ncards < 16) cards[ncards++] = a;
+        #undef NEXT
+    }
+    if ((!ncards && !nother) || !co.out_dir) { usage(); return 2; }
+    co.other_dirs = odirs; co.other_labels = olabels; co.nother = nother;
+    cli_edit *ed = NULL; int ne = 0;
+    cp_wav_edit *wed = NULL; int nwed = 0;
+    if (edits_path) {
+        if ((ne = load_edits(edits_path, &ed)) < 0) return 2;
+        wed = calloc((size_t)ne + 1, sizeof *wed);
+        for (int k = 0; k < ne && wed; k++) if (ed[k].wav) {
+            wed[nwed].name = ed[k].name; wed[nwed].size = ed[k].size; wed[nwed].tref = ed[k].tref; wed[nwed].e = ed[k].e; nwed++;
+        }
+        co.wav_edits = wed; co.nwav_edits = nwed;
+    }
+    cp_card *tx[16]; char err[512] = "";
+    for (int c = 0; c < ncards; c++) {
+        tx[c] = cp_card_open(cards[c], err, sizeof err);
+        if (!tx[c]) { fprintf(stderr, "error: %s\n", err); return 1; }
+        if (!cp_card_is_transmitter(tx[c])) { fprintf(stderr, "error: %s is not a transmitter card\n", cards[c]); return 1; }
+        apply_card_edits(tx[c], ed, ne);
+    }
+    co.log = print_line;
+    int last = -1;
+    int n = cp_conform(tx, ncards, &co, isatty(2) ? show_progress : NULL, &last, err, sizeof err);
+    for (int c = 0; c < ncards; c++) cp_card_close(tx[c]);
+    free(ed); free(wed);
+    if (n < 0) { fprintf(stderr, "\nerror: %s\n", err); return 1; }
+    fprintf(stderr, "%d file(s) written to %s (see ConformReport.csv)\n", n, co.out_dir);
+    return 0;
 }
 
 int main(int argc, char **argv) {

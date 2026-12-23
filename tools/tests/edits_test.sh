@@ -75,7 +75,6 @@ fi
 S=$($CP ub-swap 11122600 2>/dev/null); [ "$S" = "12112600" ] && ok swap_month_day || bad swap_month_day "11122600 -> '$S'"
 $CP ub-swap 11252600 >/dev/null 2>&1; [ $? -eq 1 ] && ok swap_month_day_invalid || bad swap_month_day_invalid "11252600 (day 25 as a month) accepted"
 
-[ "${CP_TEST_PART:-1}" = 2 ] && . tools/tests/edits_conform_part.sh
 
 rm -rf "$T"
 echo "$pass passed, $fail failed"

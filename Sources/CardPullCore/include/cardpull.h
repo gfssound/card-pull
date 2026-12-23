@@ -175,6 +175,9 @@ typedef enum {
     CP_CONFORM_MERGE_TX = 3       /* no recorder: one polywav per stretch of shared transmitter timecode */
 } cp_conform_mode;
 
+/* An edit for one WAV file (see cp_take_edit), matched by file name, size and time reference. */
+typedef struct cp_wav_edit { const char *name; uint64_t size, tref; cp_take_edit e; } cp_wav_edit;
+
 typedef struct {
     cp_conform_mode mode;
     const char *report_csv;       /* modes 0-2 */
@@ -199,6 +202,10 @@ typedef struct {
     const char *const *other_dirs;
     const char *const *other_labels;   /* optional, one per folder (default: the folder's name) */
     int         nother;
+    /* Edits for WAV files (recorder files, other recorders' files), wherever they are.
+       Track names: trk N = the file's Nth track. */
+    const cp_wav_edit *wav_edits;
+    int         nwav_edits;
 } cp_conform_options;
 
 void cp_conform_options_default(cp_conform_options *o);
