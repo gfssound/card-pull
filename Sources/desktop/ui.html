@@ -637,7 +637,7 @@ function renderFoot() {
   if (busy) label = 'Show Progress';           // the progress window can be hidden; this brings it back
   const others = conform && s.conformMode !== 'merge' && (s.otherDirs || []).length > 0;
   const dis = !busy && s.output && (conform ? !(hasTx || others) : !picked.length);
-  const suffix = conform ? (s.conformMode === 'merge' ? 'Merged_<date>' : '<folder>_Conformed') : '';
+  const suffix = conform ? (s.conformMode === 'merge' ? 'Conformed/Merged_<date>' : 'Conformed/<folder>') : 'Converted/<folder>';
   const note = conform && s.conformMode !== 'merge' ? coverageNote() : '';
   $('foot').innerHTML = `<div class="hr"></div><div class="fld">Save To<div class="saveto"><span class="p" title="${esc(s.output)}">${esc(outShort(s.output))}</span><button class="btn small" data-act="output">${s.output ? 'Change…' : 'Choose…'}</button></div>${suffix && s.output ? `<span class="small">Results go in ${esc(suffix)}</span>` : ''}</div>` +
     `<button class="btn prim" data-act="primary"${dis ? ' disabled' : ''}>${esc(label)}</button>${note ? `<div class="small" style="text-align:center">${esc(note)}</div>` : ''}`;
@@ -1051,7 +1051,9 @@ async function addSyncReport(path, quiet) {
   if (!lines.length) return;
   const h = csvFields(lines[0]), col = (n) => h.indexOf(n);
   const dir = path.slice(0, path.lastIndexOf('/'));
-  const fallback = dir.endsWith('_Conformed') ? dir.slice(0, -10) : dir;
+  /* old reports have no RecorderPath: their recorder files were next to the conform folder */
+  const mc = dir.match(/^(.*)\/Conformed\/([^/]+)$/);
+  const fallback = dir.endsWith('_Conformed') ? dir.slice(0, -10) : mc ? mc[1] + '/Converted/' + mc[2] : dir;
   const rows = [];
   lines.slice(1).forEach((l, i) => {
     const f = csvFields(l), v = (c) => (c >= 0 && c < f.length ? f[c] : '');

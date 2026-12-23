@@ -939,11 +939,25 @@ final class CardModel: ObservableObject {
         if found == 0 { append("No Zaxcom cards found in /Volumes") }
     }
 
+    /// Card Pull's master output folder (Save To) holds Converted/ and Conformed/ and a marker
+    /// file that tells Find Cards it isn't a card.
+    nonisolated static let masterMark = ".cardpull-output"
+    nonisolated static func isMasterFolder(_ u: URL) -> Bool {
+        FileManager.default.fileExists(atPath: u.appendingPathComponent(masterMark).path)
+    }
+    nonisolated static func prepareMaster(_ out: URL) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: out, withIntermediateDirectories: true)
+        let m = out.appendingPathComponent(masterMark)
+        if !fm.fileExists(atPath: m.path) { try? Data("Card Pull output folder (Converted, Conformed)\n".utf8).write(to: m) }
+    }
+
     /// True if the folder holds Broadcast WAV files written by a Zaxcom recorder (its mirror
     /// card), a couple of folders deep. Looks at no more than 20 WAV headers.
     nonisolated static func isMirrorCard(_ root: URL) -> Bool {
         let fm = FileManager.default
         var checked = 0
+        if isMasterFolder(root) { return false }
         func looksZaxcom(_ u: URL) -> Bool {
             guard let h = try? FileHandle(forReadingFrom: u) else { return false }
             defer { try? h.close() }
@@ -958,7 +972,7 @@ final class CardModel: ObservableObject {
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: u.path, isDirectory: &isDir) else { continue }
                 if isDir.boolValue {
-                    if depth < 2 && !n.hasSuffix("_Conformed") && scan(u, depth: depth + 1) { return true }
+                    if depth < 2 && !n.hasSuffix("_Conformed") && !isMasterFolder(u) && scan(u, depth: depth + 1) { return true }
                 } else if n.lowercased().hasSuffix(".wav") {
                     checked += 1
                     if looksZaxcom(u) { return true }
@@ -1095,7 +1109,8 @@ final class CardModel: ObservableObject {
             .sorted { ($0.card, $0.folder, $0.slot) < ($1.card, $1.folder, $1.slot) }
         guard !rows.isEmpty else { refuseJob("Convert", "Select at least one take to convert."); return }
         guard validRanges("Convert") else { return }
-        let opts = currentOptions(outDir: out.path)
+        Self.prepareMaster(out)
+        let opts = currentOptions(outDir: out.appendingPathComponent("Converted").path)
         let cardsByID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
         let flag = CancelFlag(); cancelFlag = flag
         isConverting = true; progress = 0; beginPhase("Converting", base: 0, share: 1)
@@ -1203,7 +1218,8 @@ final class CardModel: ObservableObject {
                 }
             }
         }
-        let convOpts = currentOptions(outDir: out.path, forcePolyReport: true)
+        Self.prepareMaster(out)
+        let convOpts = currentOptions(outDir: out.appendingPathComponent("Converted").path, forcePolyReport: true)
         let cardsByID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
         let txHandles: [OpaquePointer?] = tx.map { $0.handle }
         let settings = ConformSnapshot(mode: mode, align: conformAlign, offsetMs: conformOffsetMs,
@@ -1251,18 +1267,19 @@ final class CardModel: ObservableObject {
             }
             var written = 0, failedRuns = 0
             var doneDirs: [String] = []
-            let mergeDir = out.appendingPathComponent(settings.dayCode.isEmpty ? "Merged" : "Merged_" + settings.dayCode).path
+            let conformed = out.appendingPathComponent("Conformed")
+            let mergeDir = conformed.appendingPathComponent(settings.dayCode.isEmpty ? "Merged" : "Merged_" + settings.dayCode).path
             let jobs: [(csv: String, rec: String, out: String)]
             if mode == .merge {
                 jobs = [(csv: "", rec: "", out: mergeDir)]
             } else if let f = recFolder {
                 // Written to the output folder, never onto the mirror card.
-                jobs = [(csv: "", rec: f.path, out: out.appendingPathComponent(f.lastPathComponent + "_Conformed").path)]
+                jobs = [(csv: "", rec: f.path, out: conformed.appendingPathComponent(f.lastPathComponent).path)]
             } else {
                 // Into the output folder (as Save To says), never next to a report on a card.
                 jobs = reports.map { r in
                     let folder = URL(fileURLWithPath: r).deletingLastPathComponent().lastPathComponent
-                    return (csv: r, rec: "", out: out.appendingPathComponent(folder + "_Conformed").path)
+                    return (csv: r, rec: "", out: conformed.appendingPathComponent(folder).path)
                 } + wavJobs
             }
             if !recTakes.isEmpty && !jobs.isEmpty {
@@ -1304,7 +1321,7 @@ final class CardModel: ObservableObject {
             let cancelled = flag.cancelled
             var postNote = ""
             if post.enabled && !cancelled && !doneDirs.isEmpty && (post.csv || post.pdf || post.workflowFile) {
-                switch Self.writePostReport(post, out: out.path, dirs: doneDirs, mode: mode, align: settings.align, offsetMs: settings.offsetMs,
+                switch Self.writePostReport(post, out: out.appendingPathComponent("Conformed").path, dirs: doneDirs, mode: mode, align: settings.align, offsetMs: settings.offsetMs,
                                             replaceTrack: settings.replaceTrack, matchLevel: settings.matchLevel,
                                             recorderSource: postSource, txCards: postCards, app: postApp) {
                 case .success(let files):
@@ -1332,7 +1349,7 @@ final class CardModel: ObservableObject {
 
     /// Selected imported WAVs as conform jobs, one per folder they were imported from: a list of
     /// the files (in sound report form, so only those are conformed), read from that folder,
-    /// written to <output>/<folder>_Conformed.
+    /// written to <output>/Conformed/<folder>.
     static func importedConformJobs(_ rows: [TakeRow], out: URL) -> [(csv: String, rec: String, out: String)] {
         var jobs: [(csv: String, rec: String, out: String)] = []
         var roots: [String] = []
@@ -1349,7 +1366,7 @@ final class CardModel: ObservableObject {
             let list = dir.appendingPathComponent(UUID().uuidString + ".csv")
             guard (try? csv.write(to: list, atomically: true, encoding: .utf8)) != nil else { continue }
             let name = (root as NSString).lastPathComponent
-            jobs.append((csv: list.path, rec: root, out: out.appendingPathComponent((name.isEmpty ? "Recorder" : name) + "_Conformed").path))
+            jobs.append((csv: list.path, rec: root, out: out.appendingPathComponent("Conformed").appendingPathComponent(name.isEmpty ? "Recorder" : name).path))
         }
         return jobs
     }

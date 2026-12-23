@@ -1008,7 +1008,7 @@ struct InspectorView: View {
             }
             if tab == "conform" {
                 Rectangle().fill(t.line).frame(height: 1)
-                saveTo(suffix: model.conformMode == .merge ? "Merged_<date>" : "<folder>_Conformed")
+                saveTo(suffix: model.conformMode == .merge ? "Conformed/Merged_<date>" : "Conformed/<folder>")
                 Button(model.isConverting ? "Show Progress" : conformButtonTitle) {
                     if model.isConverting { model.jobPanelShown = true; model.jobHidden = false }      // the progress window can be hidden
                     else if model.outputFolder == nil { model.chooseOutput() } else { model.conform(dayCode: selectedDayCode) }
@@ -1021,7 +1021,7 @@ struct InspectorView: View {
                 }
             } else {
                 Rectangle().fill(t.line).frame(height: 1)
-                saveTo(suffix: nil)
+                saveTo(suffix: "Converted/<folder>")
                 Button(model.isConverting ? "Show Progress" : convertButtonTitle) {
                     if model.isConverting { model.jobPanelShown = true; model.jobHidden = false } else { model.convertSelected() }
                 }

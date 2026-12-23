@@ -134,7 +134,17 @@ static int looks_zaxcom(const char *path) {
         if ((b[i] == 'd' && !memcmp(b + i, "dUBITS=", 7)) || (b[i] == 'Z' && i + 6 <= n && !memcmp(b + i, "Zaxcom", 6))) return 1;
     return 0;
 }
+/* Card Pull's master output folder: Save To, holding Converted/ and Conformed/. A marker file
+   in it tells Find Cards it's not a card. */
+#define MASTER_MARK ".cardpull-output"
+static void master_prepare(const char *master) {
+    if (!master[0]) return;
+    mkdirs(master);
+    char p[1200]; snprintf(p, sizeof p, "%s/" MASTER_MARK, master);
+    if (!file_exists(p)) { FILE *f = fopen(p, "w"); if (f) { fputs("Card Pull output folder (Converted, Conformed)\n", f); fclose(f); } }
+}
 static int mirror_scan(const char *dir, int depth, int *checked) {
+    { char mk[1200]; snprintf(mk, sizeof mk, "%s/" MASTER_MARK, dir); if (file_exists(mk)) return 0; }
     DIR *d = opendir(dir); if (!d) return 0;
     struct dirent *e; int found = 0;
     while (!found && (e = readdir(d)) && *checked < 20) {
@@ -674,6 +684,7 @@ typedef struct { int card, index; } take_ref;
 typedef struct {
     cp_options o;
     char out[1024], from[32], to[32];
+    char conv[1100];          /* <out>/Converted: where Convert writes */
     int report;
 } conv_opts;
 
@@ -695,7 +706,8 @@ static void read_conv_opts(request *r, conv_opts *c, int for_conform) {
     const char *s;
     snprintf(c->out, sizeof c->out, "%s", (s = req_param(r, "out")) ? s : "");
     path_normalize(c->out);
-    c->o.out_dir = c->out;
+    snprintf(c->conv, sizeof c->conv, "%s/Converted", c->out);
+    c->o.out_dir = c->conv;
     s = req_param(r, "layout");
     c->o.layout = s && !strcmp(s, "mono") && !for_conform ? CP_MONO : CP_POLY;
     c->o.rf64 = s && !strcmp(s, "rf64") ? 1 : 0;
@@ -774,7 +786,7 @@ static int convert_refs(take_ref *refs, int n, conv_opts *co, double base, doubl
             for (int j = i; j < n && m < 4096; j++)
                 if (ok[j] && refs[j].card == refs[i].card && cp_card_take(k->c, refs[j].index)->folder == folder) idx[m++] = refs[j].index;
             if (cp_write_sound_report(k->c, folder, idx, m, &co->o, "Card Pull V" CARD_PULL_VERSION) == 0 && reports && nreports && *nreports < 256)
-                snprintf(reports[(*nreports)++], 1024, "%s/%s/SoundReport_%s.csv", co->out, t->folder_name, t->folder_name);
+                snprintf(reports[(*nreports)++], 1024, "%s/%s/SoundReport_%s.csv", co->o.out_dir, t->folder_name, t->folder_name);
         }
     }
     free(ok);
@@ -807,6 +819,7 @@ static void conform_log(void *ctx, const char *line) { (void)ctx; app_log("%s", 
 
 static void *job_main(void *arg) {
     job_t *j = arg;
+    if (j->kind != 2) master_prepare(j->co.out);
     if (j->kind == 2) {
         cp_card *tx[16]; int ntx = 0;
         for (int i = 0; i < g_ncards && ntx < 16; i++) if (g_cards[i].tx) tx[ntx++] = g_cards[i].c;
@@ -838,14 +851,14 @@ static void *job_main(void *arg) {
         typedef struct { char csv[1024], rec[1024], out[1100]; } cjob;
         cjob *jobs = calloc(256, sizeof *jobs); int nj = 0;
         if (merge) {
-            snprintf(jobs[0].out, sizeof jobs[0].out, "%s/%s%s", j->co.out, j->day[0] ? "Merged_" : "Merged", j->day);
+            snprintf(jobs[0].out, sizeof jobs[0].out, "%s/Conformed/%s%s", j->co.out, j->day[0] ? "Merged_" : "Merged", j->day);
             nj = 1;
         } else if (j->recdir[0]) {
             const char *base = strrchr(j->recdir, '/'); base = base && base[1] ? base + 1 : j->recdir;
             char clean[256]; snprintf(clean, sizeof clean, "%s", base);
             for (char *c = clean; *c; c++) if (*c == ':') *c = '_';          /* "E:" on Windows */
             snprintf(jobs[0].rec, sizeof jobs[0].rec, "%s", j->recdir);
-            snprintf(jobs[0].out, sizeof jobs[0].out, "%s/%s_Conformed", j->co.out, clean);
+            snprintf(jobs[0].out, sizeof jobs[0].out, "%s/Conformed/%s", j->co.out, clean);
             nj = 1;
         } else {
             if (j->report[0]) { snprintf(reports[0], 1024, "%s", j->report); nrep = 1; }
@@ -855,7 +868,7 @@ static void *job_main(void *arg) {
                 char d[1024]; snprintf(d, sizeof d, "%s", reports[i]);
                 char *sl = strrchr(d, '/'); if (sl) *sl = 0;
                 const char *folder = strrchr(d, '/'); folder = folder ? folder + 1 : d;
-                snprintf(jobs[nj].out, sizeof jobs[nj].out, "%s/%s_Conformed", j->co.out, folder);
+                snprintf(jobs[nj].out, sizeof jobs[nj].out, "%s/Conformed/%s", j->co.out, folder);
                 nj++;
             }
             /* Selected imported WAVs: one job per folder they were imported from, with a list of
@@ -874,7 +887,7 @@ static void *job_main(void *arg) {
                     snprintf(jobs[nj].csv, sizeof jobs[nj].csv, "%s/conform-list-%d.csv", g_cfg, nj);
                     char nm[256]; volume_name(root, nm, sizeof nm);
                     for (char *c = nm; *c; c++) if (*c == ':') *c = '_';
-                    snprintf(jobs[nj].out, sizeof jobs[nj].out, "%s/%s_Conformed", j->co.out, nm);
+                    snprintf(jobs[nj].out, sizeof jobs[nj].out, "%s/Conformed/%s", j->co.out, nm);
                     FILE *f = fopen(jobs[nj].csv, "w");
                     if (!f) { app_log("Couldn't write the list of files to conform (%s)", jobs[nj].csv); continue; }
                     fputs("FileID,File\n", f); fclose(f);
@@ -933,7 +946,8 @@ static void *job_main(void *arg) {
             mutex_unlock(g_lock);
             po.tx_cards = cards; po.ntx = nc;
             char wrote[4096] = "", perr[256] = "";
-            int pn = cp_write_post_report(j->co.out, (const char *const *)done_dirs, ndone, &po, wrote, sizeof wrote, perr, sizeof perr);
+            char postdir[1100]; snprintf(postdir, sizeof postdir, "%s/Conformed", j->co.out);
+            int pn = cp_write_post_report(postdir, (const char *const *)done_dirs, ndone, &po, wrote, sizeof wrote, perr, sizeof perr);
             if (pn < 0) { app_log("Post report not written: %s", perr); snprintf(post_note, sizeof post_note, " The post report wasn't written: %s.", perr); }
             else {
                 size_t l = 0; char *line = wrote;
