@@ -202,7 +202,56 @@ void cp_card_close(cp_card *c) {
     if (c->af) fclose(c->af);
     free(c->ra);
     free(c->takes);
+    free(c->orig);
     free(c);
+}
+
+/* ---------------------------------------------------------- take edits */
+static int bcd2(uint32_t v) { return (int)(v >> 4) * 10 + (int)(v & 15); }      /* BCD byte as a number */
+static uint32_t tobcd(int v) { return (uint32_t)(((v / 10) << 4) | (v % 10)); }
+
+uint32_t cp_ub_with_date(uint32_t ub, int month, int day, int year2) {
+    return (tobcd(month) << 24) | (tobcd(day) << 16) | (tobcd(year2 % 100) << 8) | (ub & 0xff);
+}
+
+int cp_ub_swap_month_day(uint32_t ub, uint32_t *out) {
+    for (int k = 16; k < 32; k += 4) if (((ub >> k) & 15) > 9) return -1;
+    int a = bcd2((ub >> 24) & 0xff), b = bcd2((ub >> 16) & 0xff);   /* a: month now, b: day now */
+    if (b < 1 || b > 12 || a < 1 || a > 31) return -1;              /* after: month b, day a */
+    *out = (ub & 0x0000ffffu) | ((ub >> 8) & 0x00ff0000u) | ((ub << 8) & 0xff000000u);
+    return 0;
+}
+
+void cp_take_apply_edit(cp_take *t, const cp_take_edit *e) {
+    if (e->set & CP_EDIT_SCENE) snprintf(t->scene, sizeof t->scene, "%s", e->scene);
+    if (e->set & CP_EDIT_TAKE) snprintf(t->take, sizeof t->take, "%s", e->take);
+    if (e->set & CP_EDIT_NOTE) snprintf(t->note, sizeof t->note, "%s", e->note);
+    if (e->set & CP_EDIT_CIRCLED) t->circled = e->circled ? 1 : 0;
+    if (e->set & CP_EDIT_UB) t->userbits = e->userbits;
+    for (int i = 0; i < CP_MAX_TRACKS; i++)
+        if ((e->names_set >> i) & 1) snprintf(t->track_names[i], sizeof t->track_names[i], "%s", e->track_names[i]);
+}
+
+int cp_card_edit_take(cp_card *c, int i, const cp_take_edit *e) {
+    if (!c || !e || i < 0 || i >= c->ntakes) return -1;
+    if (!c->orig) {
+        c->orig = malloc(sizeof(cp_take) * (size_t)c->ntakes);
+        if (!c->orig) return -1;
+        memcpy(c->orig, c->takes, sizeof(cp_take) * (size_t)c->ntakes);
+    }
+    cp_take_apply_edit(&c->takes[i], e);
+    return 0;
+}
+
+int cp_card_revert_take(cp_card *c, int i) {
+    if (!c || i < 0 || i >= c->ntakes) return -1;
+    if (c->orig) c->takes[i] = c->orig[i];
+    return 0;
+}
+
+const cp_take *cp_card_take_original(const cp_card *c, int i) {
+    if (!c || i < 0 || i >= c->ntakes) return NULL;
+    return c->orig ? &c->orig[i] : &c->takes[i];
 }
 
 int cp_card_take_count(const cp_card *c) { return c ? c->ntakes : 0; }
@@ -298,8 +347,13 @@ void cp_make_filename(char *dst, size_t n, const cp_take *t, const cp_options *o
 }
 
 void cp_make_filename_part(char *dst, size_t n, const cp_take *t, const cp_options *o, int track, int part) {
-    if (o->scene_take_names && t->scene[0] && t->take[0])
-        snprintf(dst, n, "%s_T%s_%s%03d", t->scene, t->take, t->folder_name, t->slot);
+    if (o->scene_take_names && t->scene[0] && t->take[0]) {
+        char sc[17], tk[9];                       /* characters file systems refuse become '-' */
+        snprintf(sc, sizeof sc, "%s", t->scene); snprintf(tk, sizeof tk, "%s", t->take);
+        for (char *p = sc; *p; p++) if (strchr("/\\:*?\"<>|", *p)) *p = '-';
+        for (char *p = tk; *p; p++) if (strchr("/\\:*?\"<>|", *p)) *p = '-';
+        snprintf(dst, n, "%s_T%s_%s%03d", sc, tk, t->folder_name, t->slot);
+    }
     else
         snprintf(dst, n, "%s%03d", t->folder_name, t->slot);
     if (track >= 0 && o->layout == CP_MONO) {
@@ -413,6 +467,7 @@ static void make_header(uint8_t *buf, const cp_take *t, const cp_options *o, int
     if (t->scene[0]) { d += sprintf(d, "dSCENE=%s\r\n", t->scene); x += ixml_field(x, "SCENE", t->scene); }
     if (t->take[0])  { d += sprintf(d, "dTAKE=%s\r\n", t->take);   x += ixml_field(x, "TAKE", t->take); }
     if (t->note[0])  { d += sprintf(d, "dNOTE=%s\r\n", t->note);   x += ixml_field(x, "NOTE", t->note); }
+    if (t->circled)  x += sprintf(x, "<CIRCLED>TRUE</CIRCLED>\r");
     d += sprintf(d, "dTAPE=%s\r\n", t->folder_name);
     x += ixml_field(x, "TAPE", t->folder_name);
     x += sprintf(x, "<SPEED>\r");
@@ -972,6 +1027,7 @@ int cp_write_sound_report(const cp_card *c, int folder, const int *idx, int n,
     fputs("FileID    ,FileName  ,Tracks    ,FrameRate ,TimeCode  ,UserBits  ,Duration  ,SampleRate,"
           "Scene     ,Take      ,Note      ,", f);
     for (int i = 1; i <= CP_MAX_TRACKS; i++) fprintf(f, "Track%d,", i);
+    if (!o->compat_zaxconvert) fputs("Circled,", f);
     fputc('\n', f);
     for (int k = 0; k < n; k++) {
         const cp_take *t = cp_card_take(c, idx[k]);
@@ -989,6 +1045,7 @@ int cp_write_sound_report(const cp_card *c, int folder, const int *idx, int n,
             if ((t->track_mask >> i) & 1) fprintf(f, "%s,", t->track_names[i]);
             else fputc(',', f);
         }
+        if (!o->compat_zaxconvert) fputs(t->circled ? "Y," : ",", f);
         fputc('\n', f);
     }
     fclose(f);
@@ -1041,10 +1098,13 @@ cp_card *cp_card_dup(const cp_card *c) {
     if (!d->takes) { free(d); return NULL; }
     if (c->ntakes > 0) memcpy(d->takes, c->takes, sizeof(cp_take) * (size_t)c->ntakes);
     d->cap = c->ntakes;
+    d->orig = NULL;
+    if (c->orig && c->ntakes > 0 && (d->orig = malloc(sizeof(cp_take) * (size_t)c->ntakes)))
+        memcpy(d->orig, c->orig, sizeof(cp_take) * (size_t)c->ntakes);
     char p[1100];
     snprintf(p, sizeof p, "%s/ZDIR.ZZZ", c->zdir);
     d->dirf = fopen(p, "rb");
-    if (!d->dirf) { free(d->takes); free(d); return NULL; }
+    if (!d->dirf) { free(d->takes); free(d->orig); free(d); return NULL; }
     return d;
 }
 

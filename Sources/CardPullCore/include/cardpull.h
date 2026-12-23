@@ -51,6 +51,7 @@ typedef struct {
     uint16_t trx_blk_sector;      /* codec blocks per audio sector                */
     uint16_t trx_blk_group;       /* codec blocks per 512-sector group            */
     uint32_t trx_seq;             /* recording sequence number                    */
+    uint8_t  circled;             /* circled take (from an edit; cards don't store it) */
 } cp_take;
 
 enum { CP_SOURCE_RECORDER = 0, CP_SOURCE_TRANSMITTER = 1 };
@@ -119,6 +120,28 @@ int cp_convert_batch(const cp_batch_item *items, int n, const cp_options *o, int
                      cp_progress_fn progress, cp_item_done_fn item_done, void *ctx);
 /* Another handle on the same card (its own open files), for another thread. Close with cp_card_close. */
 cp_card *cp_card_dup(const cp_card *c);
+
+/* Editing take info. Edits change the open card's takes in memory (never the card), so
+   everything that reads the card afterwards (convert, sound reports, conform) uses them.
+   `set` says which fields to change; track names change where names_set has the slot's bit
+   (slot = track number - 1). Text is cut to the field's size. */
+enum { CP_EDIT_SCENE = 1, CP_EDIT_TAKE = 2, CP_EDIT_NOTE = 4, CP_EDIT_CIRCLED = 8, CP_EDIT_UB = 16 };
+typedef struct {
+    unsigned set;
+    char     scene[17], take[9], note[33];
+    int      circled;
+    uint32_t userbits;
+    char     track_names[CP_MAX_TRACKS][33];
+    uint32_t names_set;
+} cp_take_edit;
+int  cp_card_edit_take(cp_card *c, int index, const cp_take_edit *e);   /* 0, or -1 for a bad index */
+int  cp_card_revert_take(cp_card *c, int index);                       /* back to the card's values */
+const cp_take *cp_card_take_original(const cp_card *c, int index);      /* the take as read from the card */
+void cp_take_apply_edit(cp_take *t, const cp_take_edit *e);             /* the edit applied to a copy */
+/* User bits whose date (MMDDYY in the top three bytes) is month/day/year2; the low byte is kept. */
+uint32_t cp_ub_with_date(uint32_t ub, int month, int day, int year2);
+/* Month and day swapped (for user bits set day-first). -1 if the result isn't a date. */
+int cp_ub_swap_month_day(uint32_t ub, uint32_t *out);
 
 /* Build the output file name (no directory) for a take; track = -1 for poly.
    part = 1 for the first (or only) file, 2.. for continuation files ("_p2"). */
