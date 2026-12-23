@@ -206,6 +206,9 @@ typedef struct {
        Track names: trk N = the file's Nth track. */
     const cp_wav_edit *wav_edits;
     int         nwav_edits;
+    /* CP_POLY (one file per output) or CP_MONO (one file per track: NAME_1.WAV, NAME_2.WAV...).
+       Mono: the report's OutputFile is the file holding the row's track, OutputFiles all of them. */
+    int         layout;
 } cp_conform_options;
 
 void cp_conform_options_default(cp_conform_options *o);

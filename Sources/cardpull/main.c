@@ -55,6 +55,7 @@ static void usage(void) {
         "  --file NAME         only this recorder file\n"
         "  --date MMDDYY       only transmitter takes from this date (user bits)\n"
         "  --edits FILE        take info edits (see cardpull keys); also for convert\n"
+        "  --mono              one file per track (NAME_1.WAV, NAME_2.WAV...)\n"
         "  --other DIR[=NAME]  another recorder's poly WAVs (folder or file), jammed to the same timecode:\n"
         "                      their tracks are added to the recorder files they overlap (repeatable;\n"
         "                      with --other, transmitter cards are optional)\n"
@@ -246,6 +247,7 @@ static int conform_main(int argc, char **argv) {
         else if (!strcmp(a, "--file")) co.only_file = NEXT();
         else if (!strcmp(a, "--date")) co.only_date = NEXT();
         else if (!strcmp(a, "--edits") && i + 1 < argc) edits_path = argv[++i];
+        else if (!strcmp(a, "--mono")) co.layout = CP_MONO;
         else if (!strcmp(a, "--other")) {
             const char *v = NEXT();
             if (nother < 16) {

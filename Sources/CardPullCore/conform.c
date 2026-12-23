@@ -724,6 +724,9 @@ typedef struct {
     int      bits, fmt_tag;
     uint32_t rate;
     uint64_t frames;
+    /* one file of a mono set (set_total > 0): its track number and the set's id */
+    int      set_total, set_index;
+    char     family[200];
 } outfmt;
 
 static int wr(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n ? 0 : -1; }
@@ -744,7 +747,8 @@ static char *make_track_list(const outfmt *of) {
     size_t o = (size_t)snprintf(x, cap, "<TRACK_LIST>\r<TRACK_COUNT>%d</TRACK_COUNT>\r", of->nch);
     for (int i = 0; i < of->nch; i++) {
         char nm[256]; xml_escape(nm, sizeof nm, of->names[i]);
-        o += (size_t)snprintf(x + o, cap - o, "<TRACK><CHANNEL_INDEX>%d</CHANNEL_INDEX><INTERLEAVE_INDEX>%d</INTERLEAVE_INDEX><NAME>%s</NAME></TRACK>\r", i + 1, i + 1, nm);
+        o += (size_t)snprintf(x + o, cap - o, "<TRACK><CHANNEL_INDEX>%d</CHANNEL_INDEX><INTERLEAVE_INDEX>%d</INTERLEAVE_INDEX><NAME>%s</NAME></TRACK>\r",
+                              of->set_total ? of->set_index : i + 1, i + 1, nm);
     }
     snprintf(x + o, cap - o, "</TRACK_LIST>\r");
     return x;
@@ -772,6 +776,20 @@ static char *make_ixml(const char *src, const outfmt *of, const char *tape, cons
                  "</BEXT>\r</BWFXML>\r", tp, speed_xml ? speed_xml : "", tl, (uint32_t)tref, (uint32_t)(tref >> 32));
     }
     free(tl);
+    if (of->set_total) {      /* a file of a mono set: its own FILE_SET */
+        char fam[256], fs[700]; xml_escape(fam, sizeof fam, of->family);
+        snprintf(fs, sizeof fs, "<FILE_SET><TOTAL_FILES>%d</TOTAL_FILES><FAMILY_UID>%s</FAMILY_UID><FAMILY_NAME>%s</FAMILY_NAME><FILE_SET_INDEX>%d</FILE_SET_INDEX></FILE_SET>",
+                 of->set_total, fam, fam, of->set_index);
+        char *a = strstr(x, "<FILE_SET>"), *b = a ? strstr(a, "</FILE_SET>") : NULL;
+        size_t pre, cut;
+        if (a && b) { pre = (size_t)(a - x); cut = (size_t)(b + 11 - a); }
+        else { char *e = strstr(x, "</BWFXML>"); pre = e ? (size_t)(e - x) : strlen(x); cut = 0; }
+        size_t len = strlen(x), nl = len - cut + strlen(fs);
+        char *y = malloc(nl + 1);
+        if (!y) { free(x); return NULL; }
+        memcpy(y, x, pre); memcpy(y + pre, fs, strlen(fs)); memcpy(y + pre + strlen(fs), x + pre + cut, len - pre - cut); y[nl] = 0;
+        free(x); x = y;
+    }
     return x;
 }
 
@@ -1071,7 +1089,55 @@ static void fps_speed_xml(char *x, size_t n, int fps) {
 #define BLK 16384
 
 /* Render one output file. rec may be NULL (merge). */
-static int render(FILE *f, const outfmt *of, wavin *rec, int rec_ch_map[], piece *pcs, int npcs, int nrec_out,
+/* The file(s) one output goes to: one poly file, or one mono file per track. */
+typedef struct { int n, mono; FILE *f[MAX_CH]; char name[MAX_CH][620], path[MAX_CH][1800]; } outset;
+
+/* Output file name of track k (0-based) of the output called `name` ("X.WAV" -> "X_3.WAV"). */
+static void mono_name(char *dst, size_t n, const char *name, int k) {
+    char b[600]; snprintf(b, sizeof b, "%s", name);
+    char *d = strrchr(b, '.'); const char *ext = ".WAV";
+    if (d) { ext = name + (d - b); *d = 0; }
+    snprintf(dst, n, "%s_%d%s", b, k + 1, ext);
+}
+
+static void outset_close(outset *os, int ok) {
+    for (int i = 0; i < os->n; i++) if (os->f[i]) { if (fclose(os->f[i])) ok = 0; os->f[i] = NULL; }
+    if (!ok) for (int i = 0; i < os->n; i++) remove(os->path[i]);
+}
+
+/* Create the file(s) of an output and write their headers. Returns 0, or -1 (err filled,
+   nothing left on disk). */
+static int outset_open(outset *os, const char *dir, const char *name, int mono, const outfmt *of, const wavin *src,
+                       const char *tape, const char *speed, const char *desc, uint64_t tref, char *err, size_t errlen) {
+    memset(os, 0, sizeof *os);
+    os->mono = mono && of->nch > 0;
+    os->n = os->mono ? of->nch : 1;
+    char fam[200]; snprintf(fam, sizeof fam, "%s", name);
+    { char *d = strrchr(fam, '.'); if (d) *d = 0; }
+    size_t fl = strlen(fam); snprintf(fam + fl, sizeof fam - fl, "_%llX_%d", (unsigned long long)tref, of->nch);
+    for (int i = 0; i < os->n; i++) {
+        if (os->mono) mono_name(os->name[i], sizeof os->name[i], name, i); else snprintf(os->name[i], sizeof os->name[i], "%s", name);
+        snprintf(os->path[i], sizeof os->path[i], "%s/%s", dir, os->name[i]);
+        os->f[i] = fopen(os->path[i], "wb");
+        if (!os->f[i]) { seterr(err, errlen, "can't create %s", os->path[i]); outset_close(os, 0); return -1; }
+        int rc;
+        if (os->mono) {
+            outfmt one = *of; one.nch = 1; snprintf(one.names[0], sizeof one.names[0], "%s", of->names[i]);
+            one.set_total = of->nch; one.set_index = i + 1; snprintf(one.family, sizeof one.family, "%s", fam);
+            rc = write_header(os->f[i], &one, src, tape, speed, desc, tref);
+        } else rc = write_header(os->f[i], of, src, tape, speed, desc, tref);
+        if (rc) { seterr(err, errlen, "write failed (disk full?)%s", NULL); outset_close(os, 0); return -1; }
+    }
+    return 0;
+}
+
+/* "a.WAV;b.WAV;..." */
+static void outset_list(const outset *os, char *dst, size_t n) {
+    size_t l = 0; dst[0] = 0;
+    for (int i = 0; i < os->n && l < n; i++) l += (size_t)snprintf(dst + l, n - l, "%s%s", i ? ";" : "", os->name[i]);
+}
+
+static int render(outset *os, const outfmt *of, wavin *rec, int rec_ch_map[], piece *pcs, int npcs, int nrec_out,
                   int replace_ch[], opiece *ops, int nops, cp_progress_fn progress, void *ctx, uint64_t *done, uint64_t total) {
     int nch = of->nch;
     float *rb = rec ? malloc(sizeof(float) * BLK * (size_t)rec->ch) : NULL;
@@ -1099,12 +1165,21 @@ static int render(FILE *f, const outfmt *of, wavin *rec, int rec_ch_map[], piece
             for (int64_t i = a; i < b; i++) ob[(size_t)(i - (int64_t)k) * nch + ch] = (float)(tb[i - a] * p->gain);
         }
         for (int q = 0; q < nops; q++) if (opiece_render(&ops[q], k, n, ob, nch)) { rc = -1; goto out; }
-        pack(pk, ob, (size_t)n * (size_t)nch, of->bits, of->fmt_tag);
-        if (wr(f, pk, (size_t)n * (size_t)nch * (size_t)(of->bits / 8))) { rc = -1; goto out; }
+        if (os->mono) {
+            for (int c = 0; c < nch; c++) {
+                for (int i = 0; i < n; i++) tb[i] = ob[(size_t)i * nch + c];
+                pack(pk, tb, (size_t)n, of->bits, of->fmt_tag);
+                if (wr(os->f[c], pk, (size_t)n * (size_t)(of->bits / 8))) { rc = -1; goto out; }
+            }
+        } else {
+            pack(pk, ob, (size_t)n * (size_t)nch, of->bits, of->fmt_tag);
+            if (wr(os->f[0], pk, (size_t)n * (size_t)nch * (size_t)(of->bits / 8))) { rc = -1; goto out; }
+        }
         *done += (uint64_t)n;
         if (progress && progress(ctx, *done, total, "conform")) { rc = -2; goto out; }
     }
-    if ((of->frames * (uint64_t)nch * (uint64_t)(of->bits / 8)) & 1) rc = wr(f, "", 1);
+    for (int i = 0; i < os->n; i++)
+        if ((of->frames * (uint64_t)(os->mono ? 1 : nch) * (uint64_t)(of->bits / 8)) & 1) rc |= wr(os->f[i], "", 1);
 out:
     free(rb); free(scr); free(ob); free(tb); free(pk);
     return rc;
@@ -1299,7 +1374,8 @@ static int conform_recorder(txcard *cards, int ncards, const olist *others, cons
     uint64_t total = 0, done = 0;
     const int passes = ncards > 0 ? 2 : 1;          /* nothing to measure without transmitters */
     opiece *ops = calloc(64, sizeof *ops);
-    if (!res || !nres || !ops) { seterr(err, errlen, "out of memory%s", NULL); rcall = -1; goto end; }
+    outset *os = calloc(1, sizeof *os);
+    if (!res || !nres || !ops || !os) { seterr(err, errlen, "out of memory%s", NULL); rcall = -1; goto end; }
 
     /* Pass 1: measure every recorder file against the transmitter takes it overlaps, several
        files at once. */
@@ -1441,24 +1517,25 @@ static int conform_recorder(txcard *cards, int ncards, const olist *others, cons
         snprintf(out, sizeof out, "%s/%s", o->out_dir, name);
         int keep = okeep;
         for (int pi = 0; pi < np; pi++) if (dest[pi] >= 0) keep++;
-        int rc = 0;
+        int rc = 0, wrote = 0;
+        os->n = 0;
         if (keep > 0 && of.nch > 0) {
             if (cp__same_file(out, path)) {
                 seterr(err, errlen, "the output folder is the recorder folder; choose another%s", NULL); rc = -1;
             }
-            FILE *f = rc ? NULL : fopen(out, "wb");
-            if (!rc && !f) { seterr(err, errlen, "can't create %s", out); rc = -1; }
-            if (f) {
+            if (!rc) rc = outset_open(os, o->out_dir, name, o->layout == CP_MONO, &of, &w, NULL, NULL, NULL, w.tref, err, errlen);
+            if (!rc) {
                 piece use[MAX_TX * 4]; int du[MAX_TX * 4], nu = 0;
                 for (int pi = 0; pi < np; pi++) if (dest[pi] >= 0) { use[nu] = pcs[pi]; du[nu] = dest[pi]; nu++; }
-                rc = write_header(f, &of, &w, NULL, NULL, NULL, w.tref);
-                if (!rc) rc = render(f, &of, (o->mode == CP_CONFORM_TX_ONLY) ? NULL : &w, map, use, nu, nrec, du, ops, nop, progress, ctx, &done, total);
+                rc = render(os, &of, (o->mode == CP_CONFORM_TX_ONLY) ? NULL : &w, map, use, nu, nrec, du, ops, nop, progress, ctx, &done, total);
                 for (int q = 0; q < nu; q++) txsrc_close(&use[q].src);
-                if (fclose(f)) rc = -1;
-                if (rc) remove(out); else { files++; outlist_add(ol, name, trailing_number(base)); }
+                outset_close(os, rc == 0);
+                if (!rc) { files++; for (int q = 0; q < os->n; q++) outlist_add(ol, os->name[q], trailing_number(base)); wrote = 1; }
                 for (int pi = 0, q = 0; pi < np; pi++) if (dest[pi] >= 0) pcs[pi].src = use[q++].src;
             }
         } else done += w.frames;
+        char setlist[MAX_CH * 640] = "";
+        if (wrote) outset_list(os, setlist, sizeof setlist);
         for (int pi = 0; pi < np; pi++) {
             piece *p = &pcs[pi];
             const char *tn = (p->fit.track >= 0 && p->fit.track < w.ch) ? w.names[p->fit.track] : "";
@@ -1469,10 +1546,11 @@ static int conform_recorder(txcard *cards, int ncards, const olist *others, cons
             else snprintf(lat, sizeof lat, "latency not measured, used %.3f ms", o->offset_ms);
             if (tn[0]) logf_(o, "%s ← %s take %d: matches %s, %s", name, p->tc->unit, p->t->slot, tn, lat);
             else logf_(o, "%s ← %s take %d: %s", name, p->tc->unit, p->t->slot, lat);
-            fprintf(rep, "\"%s\",\"%s\",\"%s\",%d,\"%s\",%.3f,%.3f,%.3f,%.2f,%.2f,\"%s\",\"%s\",\"%s\"\n", rows[i].file, dest[pi] >= 0 ? name : "", p->tc->unit, p->t->slot,
+            fprintf(rep, "\"%s\",\"%s\",\"%s\",%d,\"%s\",%.3f,%.3f,%.3f,%.2f,%.2f,\"%s\",\"%s\",\"%s\",\"%s\"\n", rows[i].file,
+                    dest[pi] < 0 ? "" : (os->mono && wrote) ? os->name[dest[pi]] : name, p->tc->unit, p->t->slot,
                     tn, p->fit.corr, p->fit.lag_start * 1000.0 / w.rate, p->fit.lag_end * 1000.0 / w.rate, p->fit.ok ? ppm : 0,
                     p->gain > 0 ? 20 * log10(p->gain) : 0, !p->fit.ok ? "latency not measured" : (dest[pi] < 0 ? note : (p->fit.manual ? "latency set in the Sync view" : tn[0] ? "" : "latency from other files on this take")), path,
-                    !p->fit.ok ? "" : p->fit.manual ? "set by hand" : p->fit.phat ? "GCC-PHAT" : "cross-correlation");
+                    !p->fit.ok ? "" : p->fit.manual ? "set by hand" : p->fit.phat ? "GCC-PHAT" : "cross-correlation", dest[pi] >= 0 && wrote ? setlist : "");
             txsrc_close(&p->src);
         }
         for (int q = 0; q < nop; q++) {
@@ -1489,7 +1567,9 @@ static int conform_recorder(txcard *cards, int ncards, const olist *others, cons
             if (used) logf_(o, "%s ← %s %s by timecode (%s)", name, lab, fn, tracks);
             char note[2100];
             snprintf(note, sizeof note, used ? "%s by timecode: %s" : "%s: not added", fn, tracks);
-            fprintf(rep, "\"%s\",\"%s\",\"%s\",,,,,,,,\"%s\",\"%s\",\"timecode\"\n", rows[i].file, used ? name : "", lab, note, path);
+            int d0 = -1; for (int c = 0; c < p->w.ch && d0 < 0 && p->w.f; c++) d0 = p->dest[c];
+            fprintf(rep, "\"%s\",\"%s\",\"%s\",,,,,,,,\"%s\",\"%s\",\"timecode\",\"%s\"\n", rows[i].file,
+                    !used ? "" : (os->mono && d0 >= 0) ? os->name[d0] : name, lab, note, path, used ? setlist : "");
             opiece_close(p);
         }
         wav_close(&w);
@@ -1499,7 +1579,7 @@ static int conform_recorder(txcard *cards, int ncards, const olist *others, cons
 end:
     if (rcall == -2) { seterr(err, errlen, "cancelled%s", NULL); rcall = -1; }
     for (int m = 0; m < nmod; m++) { free(models[m].x); free(models[m].y); }
-    free(models); free(res); free(nres); free(rows); free(ops);
+    free(models); free(res); free(nres); free(rows); free(ops); free(os);
     return rcall < 0 ? rcall : files;
 }
 
@@ -1559,20 +1639,25 @@ static int conform_merge(txcard *cards, int ncards, const cp_conform_options *o,
         char speed[256]; fps_speed_xml(speed, sizeof speed, first->fps_index);
         char desc[160]; snprintf(desc, sizeof desc, "dTC=%s\r\ndUBITS=$%08X\r\n", tc, first->userbits);
         uint64_t tref = (uint64_t)(fmod(s, 86400.0) * rate + 0.5);
-        FILE *f = fopen(out, "wb");
-        if (!f) { free(sp); seterr(err, errlen, "can't create %s", out); return -1; }
+        (void)out;
+        outset *os = calloc(1, sizeof *os);
+        if (!os || outset_open(os, o->out_dir, name, o->layout == CP_MONO, &of, NULL, cards[0].unit, speed, desc, tref, err, errlen)) {
+            free(os); free(sp); if (!os) seterr(err, errlen, "out of memory%s", NULL);
+            return -1;
+        }
         int map[1] = {0};
-        int rc = write_header(f, &of, NULL, cards[0].unit, speed, desc, tref);
-        if (!rc) rc = render(f, &of, NULL, map, pcs, np, 0, dest, NULL, 0, progress, ctx, &done, total);
-        if (fclose(f)) rc = -1;
+        int rc = render(os, &of, NULL, map, pcs, np, 0, dest, NULL, 0, progress, ctx, &done, total);
+        outset_close(os, rc == 0);
+        char setlist[MAX_CH * 640] = ""; outset_list(os, setlist, sizeof setlist);
         for (int q = 0; q < np; q++) {
-            fprintf(rep, "\"%s\",\"%s\",\"%s\",%d,,,%.3f,%.3f,,,\"merged by timecode\",\n", tc, name, pcs[q].tc->unit, pcs[q].t->slot,
-                    o->offset_ms, o->offset_ms);
+            fprintf(rep, "\"%s\",\"%s\",\"%s\",%d,,,%.3f,%.3f,,,\"merged by timecode\",,,\"%s\"\n", tc, os->mono ? os->name[dest[q]] : name, pcs[q].tc->unit, pcs[q].t->slot,
+                    o->offset_ms, o->offset_ms, setlist);
             txsrc_close(&pcs[q].src);
         }
-        if (rc) { remove(out); free(sp); seterr(err, errlen, rc == -2 ? "cancelled%s" : "write failed (disk full?)%s", NULL); return -1; }
+        if (rc) { free(os); free(sp); seterr(err, errlen, rc == -2 ? "cancelled%s" : "write failed (disk full?)%s", NULL); return -1; }
         logf_(o, "%s: %s, %.1f min, %d transmitter take(s)", name, tc, (sp[i].e - s) / 60.0, np);
-        files++; outlist_add(ol, name, files);
+        files++; for (int q = 0; q < os->n; q++) outlist_add(ol, os->name[q], files);
+        free(os);
     }
     free(sp);
     return files;
@@ -1717,7 +1802,7 @@ int cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *o
     int r;
     if (!rep) { seterr(err, errlen, "can't create %s", rp); r = -1; }
     else {
-        fprintf(rep, "RecorderFile,OutputFile,Transmitter,TransmitterTake,MatchedTrack,Correlation,LatencyStartMs,LatencyEndMs,DriftPpm,GainDb,Notes,RecorderPath,Method\n");
+        fprintf(rep, "RecorderFile,OutputFile,Transmitter,TransmitterTake,MatchedTrack,Correlation,LatencyStartMs,LatencyEndMs,DriftPpm,GainDb,Notes,RecorderPath,Method,OutputFiles\n");
         outlist ol; memset(&ol, 0, sizeof ol);
         olist others; memset(&others, 0, sizeof others);
         if (with_others) scan_others(o, &others);
