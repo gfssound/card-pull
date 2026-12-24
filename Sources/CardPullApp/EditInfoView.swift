@@ -10,6 +10,7 @@ struct EditInfoView: View {
     @Environment(\.theme) private var t
 
     let ids: [TakeRow.ID]
+    init(ids: [TakeRow.ID]) { self.ids = ids }
     @State private var scene = ""
     @State private var take = ""
     @State private var note = ""
