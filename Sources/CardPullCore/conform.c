@@ -2030,6 +2030,7 @@ int cp_wav_info_read(const char *path, cp_wav_info *info, char *err, size_t errl
     if (!info->take[0]) xml_value(w.ixml, w.ixml_len, "TAKE", info->take, sizeof info->take);
     if (!info->note[0]) xml_value(w.ixml, w.ixml_len, "NOTE", info->note, sizeof info->note);
     if (!info->tape[0]) xml_value(w.ixml, w.ixml_len, "TAPE", info->tape, sizeof info->tape);
+    { char c[16] = ""; xml_value(w.ixml, w.ixml_len, "CIRCLED", c, sizeof c); info->circled = !strcasecmp(c, "TRUE"); }
     if (w.bext && w.bext_len >= 330) {                       /* OriginationDate at offset 320 */
         char d[11]; memcpy(d, w.bext + 320, 10); d[10] = 0;
         if (isdigit((unsigned char)d[0]) && isdigit((unsigned char)d[5]) && isdigit((unsigned char)d[8])) snprintf(info->date, sizeof info->date, "%s", d);

@@ -17,17 +17,18 @@ class Desk:
             try: self.get('status'); break
             except Exception: time.sleep(0.1)
 
-    def _req(self, path, data=None):
+    def _req(self, endpoint, data=None):
         body = urllib.parse.urlencode(data, doseq=True).encode() if data is not None else None
-        r = urllib.request.Request(f'{self.base}/api/{path}', data=body, headers={'X-Card-Pull-Token': self.token,
+        r = urllib.request.Request(f'{self.base}/api/{endpoint}', data=body, headers={'X-Card-Pull-Token': self.token,
                                    'Content-Type': 'application/x-www-form-urlencoded'})
         try:
             with urllib.request.urlopen(r, timeout=600) as f: return json.loads(f.read() or b'{}')
         except urllib.error.HTTPError as e:
-            return {'error': json.loads(e.read() or b'{}').get('error', str(e)), 'status': e.code}
+            j = json.loads(e.read() or b'{}'); j.setdefault('error', str(e)); j['status'] = e.code
+            return j
 
-    def get(self, path): return self._req(path)
-    def post(self, path, **data): return self._req(path, data)
+    def get(self, endpoint): return self._req(endpoint)
+    def post(self, endpoint, **data): return self._req(endpoint, data)
 
     def wait(self, timeout=900):
         t0 = time.time(); seen = False

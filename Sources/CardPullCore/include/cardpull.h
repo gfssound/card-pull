@@ -277,6 +277,7 @@ typedef struct {
     char     scene[64], take[32], note[128], tape[64];
     char     date[16];          /* bext origination date "YYYY-MM-DD", or "" */
     char     names[CP_MAX_TRACKS][48];
+    int      circled;           /* iXML <CIRCLED>TRUE</CIRCLED> */
 } cp_wav_info;
 
 /* 0 on success; fails for files that aren't PCM/float WAV, BWF or RF64. */
