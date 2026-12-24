@@ -76,6 +76,7 @@ input.field.bad { border-color: var(--accent); }
 .row { padding: 0 8px; height: 33px; border-top: 1px solid var(--rowLine); cursor: default; user-select: none; }
 .row.on { background: var(--sel); }
 .row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edot { color: var(--accent); margin-left: 4px; font-weight: 700; }
 .badge { justify-self: start; font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 4px; }
 .badge.rec { color: var(--recFg); background: var(--recBg); }
 .badge.tx { color: var(--txFg); background: var(--txBg); }
@@ -276,7 +277,7 @@ async function apiGet(path, q) {
 const DEFAULTS = {
   appearance: 'dark', output: '', format: 'wav', bitrate: 256, layout: 'poly', bits: 24, rate: 0, maxBytes: '0', tcmode: 'normal',
   tcOffset: 0, force48k: false, skip: false, report: true, sceneNames: false, tracks: 0xFFFFFF, from: '', to: '',
-  conformMode: 'add', align: true, offset: 0, replace: '', matchLevel: true, recSource: 'selected', recFolder: '', conformReport: '', otherDirs: [],
+  conformMode: 'add', align: true, offset: 0, replace: '', matchLevel: true, recSource: 'selected', recFolder: '', conformReport: '', otherDirs: [], conformLayout: 'poly',
   groupBy: 'date', tab: 'convert', view: 'files', measuredOpen: false,
   /* the post report written after each Conform */
   postOn: true, postCsv: true, postPdf: true, postWfIn: true, postWfFile: true, postKeepCr: true, postKeepSr: true,
@@ -510,6 +511,12 @@ function renderCols() {
   applyColWidths();
 }
 /* User bits as pairs, like timecode: 11:12:26:00 */
+/* A dot after a value the user changed in Edit Info (the tooltip says what the card has). */
+function edot(t, f) {
+  if (!t.edited || !t.edited.includes(f)) return '';
+  const o = t.orig || {}, was = f === 'ub' ? ubText(o.ub) : o[f];
+  return `<span class="edot" title="Edited in Card Pull${was !== undefined ? ' · the card says ' + esc(was || '(empty)') : ''}">•</span>`;
+}
 function ubText(ub) { return ub && ub.length === 8 ? ub.match(/../g).join(':') : (ub || ''); }
 
 function renderMain() {
@@ -521,7 +528,7 @@ function renderMain() {
   $('subtitle').textContent = [nRec - nWav ? (nRec - nWav) + ' recorder take' + (nRec - nWav === 1 ? '' : 's') : '', nTx ? nTx + ' transmitter take' + (nTx === 1 ? '' : 's') : '', nWav ? nWav + ' imported file' + (nWav === 1 ? '' : 's') : ''].filter(Boolean).join(' · ') + (S.set.groupBy === 'date' && rows.length ? ', sorted by timecode' : '');
   const filt = S.set.groupBy === 'date'
     ? `<label>File Filter<select class="field inline" data-chg="filter">${['All', 'Recorder', 'Transmitters'].map((f) => `<option${f === S.filter ? ' selected' : ''}>${f}</option>`).join('')}</select></label>` : '';
-  $('tools').innerHTML = `${filt}<div style="flex:1"></div>${dropFiles().length ? '<button class="btn small" data-act="seldrops" title="Select every file the dropout check found dropouts in">Select Dropouts</button>' : ''}<button class="btn small" data-act="selall"${rows.length ? '' : ' disabled'}>Select All</button><button class="btn small" data-act="clear"${S.picked.size ? '' : ' disabled'}>Clear</button><button class="btn small" data-act="removemenu" id="removeBtn" title="Take the selected files, or a whole card, out of Card Pull. Nothing on disk is deleted.">Remove ▾</button>`;
+  $('tools').innerHTML = `${filt}<div style="flex:1"></div>${dropFiles().length ? '<button class="btn small" data-act="seldrops" title="Select every file the dropout check found dropouts in">Select Dropouts</button>' : ''}<button class="btn small" data-act="editinfo"${S.picked.size ? '' : ' disabled'} title="Correct scene, take, note, circled, date and track names of the selected takes (Ctrl+I)">Edit Info…</button><button class="btn small" data-act="selall"${rows.length ? '' : ' disabled'}>Select All</button><button class="btn small" data-act="clear"${S.picked.size ? '' : ' disabled'}>Clear</button><button class="btn small" data-act="removemenu" id="removeBtn" title="Take the selected files, or a whole card, out of Card Pull. Nothing on disk is deleted.">Remove ▾</button>`;
   renderRemove();
   if (!S.cards.length) {
     $('list').innerHTML = `<div class="empty"><div style="font-size:34px">▭</div><b>Insert a recorder or transmitter card</b><span>Cards are read, never written.</span><div style="display:flex;gap:8px"><button class="btn" style="background:var(--accent);color:#fff;border:0" data-act="find">Find Cards</button><button class="btn" data-act="addcard">Add Cards</button></div></div>`;
@@ -540,8 +547,8 @@ function renderMain() {
       `<span><input type="checkbox" tabindex="-1"${on ? ' checked' : ''} aria-label="Select"></span>` +
       `<span style="display:flex;align-items:center;gap:5px"><span class="badge ${t.imported ? 'wav' : t.tx ? 'tx' : 'rec'}">${t.imported ? 'WAV' : t.tx ? 'TX' : 'REC'}</span>${dropNames ? `<span class="drop" title="RF dropouts on ${esc(dropNames)}">⚠</span>` : ''}</span>` +
       `<span class="mono" style="font-size:12px">${esc(t.tc)}</span><span class="mono" style="font-size:12px;color:var(--sub)">${esc(t.tcEnd)}</span>` +
-      `<span class="mono" style="font-size:12px;color:var(--sub)">${esc(ubText(t.ub))}</span>` +
-      `<span style="font-weight:600">${esc(scene)}</span><span style="font-weight:600">${esc(take)}</span>` +
+      `<span class="mono" style="font-size:12px;color:var(--sub)">${esc(ubText(t.ub))}${edot(t, 'ub')}</span>` +
+      `<span style="font-weight:600">${esc(scene)}${t.tx ? '' : edot(t, 'scene')}${t.circled ? ' <span title="Circled">◉</span>' : ''}</span><span style="font-weight:600">${esc(take)}${t.tx ? '' : edot(t, 'take')}</span>` +
       `<span style="color:var(--sub)">${t.tracks} track${t.tracks === 1 ? '' : 's'}</span>${tx ? tx : '<span></span>'}<span style="font-variant-numeric:tabular-nums">${dur(t.seconds)}</span></div>`;
   }).join('') || '<div class="empty">No takes match.</div>';
 }
@@ -594,6 +601,7 @@ function renderPanel() {
       h += `<div class="fld">Track to Replace${names.length ? sel('replace', [['', 'Matching Track (Automatic)']].concat(names.map((n) => [n, n])), s.replace)
         : `<input class="field" placeholder="Track name or number (blank = matching track)" data-chg="replace" value="${esc(s.replace)}">`}</div>${chk('matchLevel', "Match the Replaced Track's Level", s.matchLevel)}`;
     }
+    h += `<div class="fld">File Type${seg('conformLayout', [['poly', 'Poly'], ['mono', 'Mono']], s.conformLayout || 'poly')}<span class="small">${(s.conformLayout || 'poly') === 'mono' ? 'One WAV per track (NAME_1.WAV, NAME_2.WAV…), marked as one set.' : 'One WAV with every track.'}</span></div>`;
     h += chk('align', 'Measure Latency and Drift', s.align);
     h += `<details${S.moreConform ? ' open' : ''} data-det="moreConform"><summary>More Options</summary><div>` +
       (s.conformMode === 'merge' ? `<span class="small">${selectedDay() == null ? 'Merges every day on the transmitter cards. Pick a date in the sidebar to merge just that day.' : 'Merges the day selected in the sidebar.'}</span>` : '') +
@@ -759,6 +767,13 @@ document.addEventListener('click', async (e) => {
     case 'root': { if (S.openRoots.has(v)) S.openRoots.delete(v); else S.openRoots.add(v); S.sel = 'root|' + v; renderSide(); renderMain(); break; }
     case 'card': { const id = +v; if (S.openCards.has(id)) S.openCards.delete(id); else S.openCards.add(id); S.sel = 'card|' + id; renderSide(); renderMain(); break; }
     case 'seldrops': selectDropoutFiles(); break;
+    case 'editinfo': closeRemoveMenu(); editInfoBox([...S.picked]); break;
+    case 'revertinfo': {
+      closeRemoveMenu();
+      const ids = [...S.picked].filter((id) => (S.byId.get(id) || {}).edited && S.byId.get(id).edited.length);
+      if (ids.length) { await api('edits/revert', { id: ids }); log(`Back to the card's info for ${ids.length} take${ids.length === 1 ? '' : 's'}`); await loadTakes(); }
+      break;
+    }
     case 'selall': for (const t of visibleTakes()) S.picked.add(t.id); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
     case 'clear': S.picked.clear(); renderSide(); renderMain(); renderPanel(); renderFoot(); break;
     case 'setseg': { const k = b.dataset.k; setS(k, /^\d+$/.test(v) && k !== 'maxBytes' ? +v : v); renderPanel(); renderFoot(); break; }
@@ -863,7 +878,22 @@ function openRemoveMenu(btn) {
   m.style.left = Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)) + 'px';
 }
 function closeRemoveMenu() { $('rmenu').hidden = true; }
+/* Right-click on a take: Edit Info and Revert to Card for the selection (the row joins it). */
+document.addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('#list .row'); if (!row) return;
+  e.preventDefault();
+  if (!S.picked.has(row.dataset.id)) { S.picked = new Set([row.dataset.id]); renderMain(); renderPanel(); renderFoot(); }
+  const n = S.picked.size, edited = [...S.picked].some((id) => ((S.byId.get(id) || {}).edited || []).length);
+  const m = $('rmenu');
+  m.innerHTML = `<button data-act="editinfo">Edit Info…${n > 1 ? ` (${n} takes)` : ''}</button><button data-act="revertinfo"${edited ? '' : ' disabled'}>Revert to Card</button>`;
+  m.hidden = false;
+  m.style.top = Math.min(e.clientY, innerHeight - m.offsetHeight - 8) + 'px';
+  m.style.left = Math.min(e.clientX, innerWidth - m.offsetWidth - 8) + 'px';
+});
 document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'i' && !$('modal').innerHTML && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+    e.preventDefault(); if (S.picked.size) editInfoBox([...S.picked]); return;
+  }
   if (e.key === 'Escape') closeRemoveMenu();
   if (S.jp.shown && !$('modal').innerHTML && (e.key === 'Escape' || (e.key === 'Enter' && S.jp.result !== null))) { S.jp.shown = false; S.jp.hidden = S.jp.result === null; renderJobPanel(); renderStatus(); }
 });
@@ -914,6 +944,7 @@ async function primary() {
       outRate: s.rate || 48000, day: s.conformMode === 'merge' ? selectedDayCode() : '' }, common);
     if (s.conformMode !== 'merge' && s.recSource === 'folder' && s.recFolder) p.recdir = s.recFolder;
     if (s.conformMode !== 'merge' && (s.otherDirs || []).length) p.other = s.otherDirs;
+    p.conformLayout = s.conformLayout || 'poly';
     if (s.conformMode !== 'merge' && s.recSource === 'report' && s.conformReport) p.soundReport = s.conformReport;
     /* Selected WAVs (from a mirror card or an imported folder) are recorder files too, conformed as they are. */
     if (s.conformMode !== 'merge' && !p.recdir && !p.soundReport) p.wav = [...S.picked].map((id) => S.byId.get(id)).filter((t) => t && t.imported).map((t) => t.file);
@@ -1101,7 +1132,7 @@ function applyButton(r) {
 async function applyShift() {
   const r = curSync(), sy = S.sync; if (!r || S.job.running) return;
   const ms = Math.round(sy.nudge * 1000) / 1000;
-  try { await api('sync/apply', { report: r.report, rec: r.recorderPath, unit: r.unit, ms }); }
+  try { await api('sync/apply', { report: r.report, rec: r.recorderPath, unit: r.unit, ms, other: S.set.otherDirs || [] }); }
   catch (e) { log(e.message); return; }
   const name = syncLabel(r);
   S.jp = { shown: true, title: `Conforming ${name} again at ${signedMs(ms)}`, output: r.report.slice(0, r.report.lastIndexOf('/')), started: Date.now(), ended: 0, result: null, problem: false, stopping: false, twoStep: false };
@@ -1547,6 +1578,80 @@ function postParams(p) {
     postNotes: s.postNotes || '', postSource: postSourceText(p) };
 }
 /* The configurator. Changes save as they're made. */
+/* Edit Info: correct the selected takes' info. Only the fields changed are applied; a field
+   whose takes differ shows "Mixed". Edits stay in Card Pull (cards are never changed). */
+function ubSwap(ub) {      // month and day swapped, or null if that isn't a date
+  if (!/^[0-9]{6}/.test(ub || '')) return null;
+  const mm = +ub.slice(0, 2), dd = +ub.slice(2, 4);
+  if (dd < 1 || dd > 12 || mm < 1 || mm > 31) return null;
+  return ub.slice(2, 4) + ub.slice(0, 2) + ub.slice(4);
+}
+function ubDate(ub) { return /^[0-9]{6}/.test(ub || '') ? ub.slice(0, 2) + '/' + ub.slice(2, 4) + '/' + ub.slice(4, 6) : ''; }
+function editInfoBox(ids) {
+  const ts = ids.map((id) => S.byId.get(id)).filter(Boolean);
+  if (!ts.length) return;
+  const same = (f) => { const v = ts.map(f); return v.every((x) => x === v[0]) ? v[0] : null; };
+  const recs = ts.filter((t) => !t.tx);
+  const nums = [...new Set(ts.flatMap((t) => t.names.map((n) => +String(n).split(':')[0])))].sort((a, b) => a - b);
+  const nameOf = (t, k) => { const n = t.names.find((x) => +String(x).split(':')[0] === k); return n === undefined ? undefined : String(n).split(':').slice(1).join(':'); };
+  const init = {
+    scene: same((t) => t.scene || ''), take: same((t) => t.take || ''), note: same((t) => t.note || ''),
+    circled: same((t) => !!t.circled), date: same((t) => ubDate(t.ub)),
+  };
+  for (const k of nums) init['trk' + k] = same((t) => nameOf(t, k) === undefined ? null : nameOf(t, k)) ;
+  const bad = ts.find((t) => ubSwap(t.ub) === null);
+  let swap = false;
+  const dirty = new Set();
+  const close = () => { $('modal').innerHTML = ''; document.removeEventListener('keydown', key); };
+  const key = (e) => { if (e.key === 'Escape') close(); if (e.key === 'Enter' && document.activeElement.tagName === 'INPUT') ok(); };
+  const fld = (k, label, max, extra) => {
+    const v = init[k], mixed = v === null;
+    return `<label style="display:flex;align-items:center;gap:10px;font-size:12px"><span style="width:84px;color:var(--sub)">${esc(label)}</span>` +
+      `<input class="field" style="flex:1;height:28px" data-ei="${k}" maxlength="${max}" value="${mixed ? '' : esc(v)}" placeholder="${mixed ? 'Mixed' : ''}">${extra || ''}</label>`;
+  };
+  const ok = async () => {
+    const m = $('modal'), p = { id: ids };
+    for (const k of dirty) {
+      const el = m.querySelector(`[data-ei="${k}"]`); if (!el) continue;
+      if (k === 'circled') p.circled = el.checked ? 1 : 0;
+      else if (k === 'date') { if (el.value.trim()) p.date = el.value.trim(); }
+      else p[k] = el.value;
+    }
+    if (p.date && !/^\d{1,2}\/\d{1,2}\/\d{2}$/.test(p.date)) { m.querySelector('[data-ei=date]').classList.add('bad'); return; }
+    if (swap && !p.date) p.swap = 1;
+    if (Object.keys(p).length === 1) { close(); return; }
+    try { await api('edits/set', p); } catch (e) { log(e.message); msgBox('Edit Info', esc(e.message), [['OK', true]]); return; }
+    close();
+    log(`Edited the info of ${ts.length} take${ts.length === 1 ? '' : 's'} (the card${ts.length === 1 ? ' is' : 's are'} unchanged)`);
+    await loadTakes();
+  };
+  const edited = ts.some((t) => (t.edited || []).length);
+  const tracks = nums.map((k) => fld('trk' + k, 'Track ' + k, 32)).join('');
+  $('modal').innerHTML = `<div class="modal-bg"><div class="modal" id="editinfo" style="width:520px;max-height:88vh" role="dialog" aria-label="Edit Info">` +
+    `<header>Edit Info<div class="small" style="font-weight:400;margin-top:3px">${ts.length === 1 ? 'This take' : ts.length + ' takes'}: what you change here goes in every file Card Pull writes. The card${ts.length === 1 ? ' is' : 's are'} never changed.</div></header>` +
+    `<div style="padding:12px 16px;overflow:auto;display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line)">` +
+      (recs.length ? fld('scene', 'Scene', 16) + fld('take', 'Take', 8) + fld('note', 'Note', 32) : '') +
+      `<label class="check" style="margin-left:94px"><input type="checkbox" data-ei="circled"${init.circled ? ' checked' : ''}> Circled</label>` +
+      fld('date', 'Date', 8, `<button class="btn small" data-eia="swap"${bad ? ` disabled title="${esc((bad.scene || bad.unit || '') + ' ' + (bad.take || bad.slot || '') + ': user bits ' + ubText(bad.ub) + " can't be swapped")}"` : ' title="Swap month and day of each take (for user bits set day first)"'}>Swap Month and Day</button>`) +
+      `<span class="small" style="margin-left:94px">MM/DD/YY, from the user bits. Each take keeps the rest of its user bits.</span>` +
+      (tracks ? `<div class="small" style="font-weight:600;letter-spacing:.6px;text-transform:uppercase;margin-top:6px">Track Names</div>` + tracks : '') +
+    `</div><footer><button class="btn small" data-eia="revert" style="margin-right:auto"${edited ? '' : ' disabled'}>Revert to Card</button>` +
+    `<button class="btn small" data-eia="cancel">Cancel</button><button class="btn small" data-eia="ok" style="background:var(--accent);color:#fff;border:0">OK</button></footer></div></div>`;
+  const m = $('modal');
+  const circ = m.querySelector('[data-ei=circled]'); if (init.circled === null) circ.indeterminate = true;
+  m.querySelectorAll('[data-ei]').forEach((el) => { el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => { dirty.add(el.dataset.ei); el.classList.remove('bad'); }); });
+  m.querySelector('[data-eia=ok]').onclick = ok;
+  m.querySelector('[data-eia=cancel]').onclick = close;
+  m.querySelector('[data-eia=swap]').onclick = (e) => {
+    swap = !swap; e.target.classList.toggle('on', swap); e.target.textContent = swap ? 'Month and Day Swapped ✓' : 'Swap Month and Day';
+    const d = m.querySelector('[data-ei=date]'); const v = same((t) => ubDate(swap ? ubSwap(t.ub) : t.ub));
+    d.value = v === null ? '' : v; d.placeholder = v === null ? 'Mixed' : ''; dirty.delete('date');
+  };
+  m.querySelector('[data-eia=revert]').onclick = async () => { close(); await api('edits/revert', { id: ids }); log(`Back to the card's info for ${ts.length} take${ts.length === 1 ? '' : 's'}`); await loadTakes(); };
+  document.addEventListener('keydown', key);
+  (m.querySelector('[data-ei=scene]') || m.querySelector('[data-ei=date]')).focus();
+}
+
 function postReportBox() {
   const close = () => { $('modal').innerHTML = ''; document.removeEventListener('keydown', key); renderPanel(); };
   const key = (e) => { if (e.key === 'Escape' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) close(); };

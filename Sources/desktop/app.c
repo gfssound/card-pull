@@ -1051,6 +1051,36 @@ typedef struct {
     char post_cols[1024], post_prod[256], post_mixer[256], post_phone[128], post_email[256], post_notes[2048], post_source[600];
 } job_t;
 
+/* The user's edits of WAV files (by file name, size, time reference), for a conform job. */
+static void job_wav_edits(job_t *j) {
+    mutex_lock(g_lock);
+    j->wed = calloc((size_t)g_ned + 1, sizeof *j->wed); j->wedname = calloc((size_t)g_ned + 1, sizeof *j->wedname);
+    for (int i = 0; i < g_ned && j->wed && j->wedname; i++) {
+        if (strncmp(g_ed[i].key, "w:", 2)) continue;
+        unsigned long long sz, tr;
+        const char *a = g_ed[i].key + 2, *b1 = strrchr(a, '|'); if (!b1) continue;
+        const char *b0 = b1 - 1; while (b0 > a && *b0 != '|') b0--;
+        if (b0 <= a || sscanf(b0 + 1, "%llu|%llu", &sz, &tr) != 2) continue;
+        snprintf(j->wedname[j->nwed], sizeof j->wedname[0], "%.*s", (int)(b0 - a), a);
+        j->wed[j->nwed].name = j->wedname[j->nwed]; j->wed[j->nwed].size = sz; j->wed[j->nwed].tref = tr; j->wed[j->nwed].e = g_ed[i].e;
+        j->nwed++;
+    }
+    mutex_unlock(g_lock);
+    j->cf.wav_edits = j->wed; j->cf.nwav_edits = j->nwed;
+}
+/* Other recorders' folders, from the "other" params. */
+static void job_others(job_t *j, request *r) {
+    const char *ov[16]; int no = req_params(r, "other", ov, 16);
+    for (int i = 0; i < no && j->cf.mode != CP_CONFORM_MERGE_TX && j->nother < 16; i++) {
+        if (!ov[i][0]) continue;
+        snprintf(j->others[j->nother], sizeof j->others[0], "%s", ov[i]); path_normalize(j->others[j->nother]);
+        volume_name(j->others[j->nother], j->olabels[j->nother], sizeof j->olabels[0]);
+        j->optr[j->nother] = j->others[j->nother]; j->olab[j->nother] = j->olabels[j->nother];
+        j->nother++;
+    }
+    j->cf.other_dirs = j->optr; j->cf.other_labels = j->olab; j->cf.nother = j->nother;
+}
+
 static void job_free(job_t *j) { if (j) { free(j->refs); free(j->wavs); free(j->wed); free(j->wedname); free(j); } }
 
 static void conform_log(void *ctx, const char *line) { (void)ctx; app_log("%s", line); }
@@ -1064,7 +1094,7 @@ static void *job_main(void *arg) {
         const char *name = strrchr(j->rec, '/'); name = name ? name + 1 : j->rec;
         prog_ctx p; p.base = 0; p.span = 1; p.label[0] = 0;
         char err[512] = "";
-        int r = cp_conform_redo(tx, ntx, j->report, j->rec, j->unit, j->latency_ms, on_progress, &p, err, sizeof err);
+        int r = cp_conform_redo_ex(tx, ntx, j->report, j->rec, j->unit, j->latency_ms, &j->cf, on_progress, &p, err, sizeof err);
         mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
         if (cancel) app_log("Stopped. %s is unchanged.", name);
         else if (r < 0) app_log("Conform failed: %s", err);
@@ -1697,34 +1727,8 @@ static void handler(request *r, response *s) {
             /* "soundReport", not "report": that's the Convert setting (write a sound report), sent too */
             snprintf(j->report, sizeof j->report, "%s", (v = req_param(r, "soundReport")) ? v : ""); path_normalize(j->report);
             snprintf(j->recdir, sizeof j->recdir, "%s", (v = req_param(r, "recdir")) ? v : ""); path_normalize(j->recdir);
-            {
-                const char *ov[16]; int no = req_params(r, "other", ov, 16);
-                for (int i = 0; i < no && j->cf.mode != CP_CONFORM_MERGE_TX; i++) {
-                    if (!ov[i][0]) continue;
-                    snprintf(j->others[j->nother], sizeof j->others[0], "%s", ov[i]); path_normalize(j->others[j->nother]);
-                    volume_name(j->others[j->nother], j->olabels[j->nother], sizeof j->olabels[0]);
-                    j->optr[j->nother] = j->others[j->nother]; j->olab[j->nother] = j->olabels[j->nother];
-                    j->nother++;
-                }
-                j->cf.other_dirs = j->optr; j->cf.other_labels = j->olab; j->cf.nother = j->nother;
-            }
-            {   /* edits of WAV files, wherever they are */
-                mutex_lock(g_lock);
-                j->wed = calloc((size_t)g_ned + 1, sizeof *j->wed); j->wedname = calloc((size_t)g_ned + 1, sizeof *j->wedname);
-                for (int i = 0; i < g_ned && j->wed && j->wedname; i++) {
-                    if (strncmp(g_ed[i].key, "w:", 2)) continue;
-                    char nm[512]; unsigned long long sz, tr;
-                    const char *a = g_ed[i].key + 2, *b1 = strrchr(a, '|'); if (!b1) continue;
-                    const char *b0 = b1 - 1; while (b0 > a && *b0 != '|') b0--;
-                    if (b0 <= a || sscanf(b0 + 1, "%llu|%llu", &sz, &tr) != 2) continue;
-                    snprintf(nm, sizeof nm, "%.*s", (int)(b0 - a), a);
-                    snprintf(j->wedname[j->nwed], sizeof j->wedname[0], "%s", nm);
-                    j->wed[j->nwed].name = j->wedname[j->nwed]; j->wed[j->nwed].size = sz; j->wed[j->nwed].tref = tr; j->wed[j->nwed].e = g_ed[i].e;
-                    j->nwed++;
-                }
-                mutex_unlock(g_lock);
-                j->cf.wav_edits = j->wed; j->cf.nwav_edits = j->nwed;
-            }
+            job_others(j, r);
+            job_wav_edits(j);
             j->post_on = req_int(r, "postOn", 0);
             j->post_csv = req_int(r, "postCsv", 1); j->post_pdf = req_int(r, "postPdf", 1);
             j->post_wfin = req_int(r, "postWfIn", 1); j->post_wffile = req_int(r, "postWfFile", 1);
@@ -1761,8 +1765,10 @@ static void handler(request *r, response *s) {
         snprintf(j->report, sizeof j->report, "%s", rep); path_normalize(j->report);
         snprintf(j->rec, sizeof j->rec, "%s", rec);
         snprintf(j->unit, sizeof j->unit, "%s", unit);
+        cp_conform_options_default(&j->cf);
+        job_others(j, r); job_wav_edits(j);
         app_log("Conforming %s again with %s at %+.2f ms", strrchr(rec, '/') ? strrchr(rec, '/') + 1 : rec, unit, j->latency_ms);
-        if (start_job(j, "Conforming")) { free(j); resp_error(s, 409, "Card Pull is already working."); return; }
+        if (start_job(j, "Conforming")) { job_free(j); resp_error(s, 409, "Card Pull is already working."); return; }
         buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
     }
     if (!strcmp(path, "stop")) { mutex_lock(g_lock); g_job.cancel = 1; mutex_unlock(g_lock); buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return; }
