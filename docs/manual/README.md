@@ -30,7 +30,7 @@ Install Card Pull, choose where its files go, and you can convert your first car
 Then:
 
 1. Insert the recorder card and any transmitter cards, and click **Find Cards**.
-2. Under **Save To** at the bottom of the right-hand panel, click **Choose…** and pick an output folder.
+2. Under **Save To** at the bottom of the right-hand panel, click **Choose…** and pick an output folder. It's your master folder: Card Pull puts converts in a **Converted** folder inside it and conforms in **Conformed**.
 3. Pick a day in the sidebar and tick the takes you want.
 4. Click **Convert**. A progress window shows how it's going.
 
@@ -115,6 +115,22 @@ To widen or narrow a column, drag the right edge of its heading; double-click th
 
 To get a removed card back, use **Find Cards** or **Add Cards** again.
 
+### Edit Info
+
+When a take's info is wrong on the card (a scene typed wrong, a missing take number, user bits set day-first so the date reads 12 Nov instead of 11 Dec), fix it in Card Pull before converting or conforming. Tick the takes, then click **Edit Info…** above the list, right-click one of them and choose **Edit Info…**, or press Ctrl+I (⌘I on the Mac, also **Edit ▸ Edit Info…**).
+
+- **Scene**, **Take**, **Note** and **Circled**, a **Date** (MM/DD/YY, from the user bits) and a name for each track. Fields you leave alone stay as they are. With several takes ticked, a field whose takes differ shows **Mixed**; type in it to give all of them the same value. Clearing a field on purpose clears it.
+- **Swap Month and Day** fixes user bits set day-first: each take's month and day are swapped, so takes from different days each keep their own date. It's greyed out (hover it to see why) if a take's swapped user bits wouldn't be a date.
+- A new date changes just the date part of the user bits; the rest of each take's user bits stays.
+- Edited values have a dot after them in the list (hover for what the card says), circled takes have ◉, and the **Date** view, the **UBits** column and Conform's date matching all use the edited dates.
+- **Revert to Card** (in Edit Info and the right-click menu) drops the selected takes' edits.
+
+Edits stay in Card Pull, saved by card and take, so they're still there after you quit or put the card back in. Nothing on a card is changed. Imported files' edits follow the file (by name, size and timecode), even if it's imported again from another folder. Everything Card Pull writes uses the edited info: converted files and their names (with **Name Files by Scene & Take**), sound reports (with a **Circled** column), conformed files and the post report.
+
+![Edit Info for two takes](images/21-edit-info.png)
+
+*Edit Info with two takes of scene 101 ticked. Their take numbers differ, so Take shows Mixed.*
+
 **Ejecting.** When you're done with a card, eject it from Card Pull: hover over the card in the sidebar (Card & Folder view) and click **⏏**, or choose **Eject All Cards** (in **Remove ▾**, and on the Mac in the File menu, ⌘E). Card Pull first takes everything it has from that card out of the list (stopping the dropout check and playback if they're reading from it), then ejects it, and says when it's safe to remove. An imported folder or mirror card on a removable drive has ⏏ too: ejecting it ejects that drive. If something else is still using the card (a Finder or Explorer window, another app), Card Pull says so; close it and eject again. Card Pull only ejects removable cards and drives, never the computer's own disk. On the Mac, right-clicking a card also offers **Eject**.
 
 ![Imported files in the take list, two of them ticked](images/17-list-imported.png)
@@ -197,7 +213,9 @@ Conform takes the audio a transmitter recorded onto its own card and lines it up
 
 **Measure Latency and Drift** (on by default) places each transmitter take by timecode, then measures the exact delay against the recorder tracks and removes it. It measures two ways, plain cross-correlation and GCC-PHAT (which treats every frequency equally), and uses whichever gives the more consistent result across the take; the report says which. Under **More Options**, an offset in milliseconds is used when a file can't be measured (or always, with measuring off). **Merge Transmitters** places takes by timecode only. With a day selected in the sidebar it merges just that day; otherwise every day.
 
-Results go in `‹output›/‹recorder folder›_Conformed` (always in your output folder, never next to a sound report or on a card), or `Merged_‹date›` for Merge. If Conform can't start (nothing to conform, no transmitter card or other recorder), a window says why. Each run writes a `ConformReport.csv`; Transmitters Only and Merge also write a sound report. It also writes one **post report** for the whole run (see [Post report](#post-report)). After a run, **Measured** in the panel lists each file's matched track and latency.
+**File Type** is **Poly** (one WAV with every track) or **Mono** (one WAV per track, `NAME_1.WAV`, `NAME_2.WAV`… each named for its track and marked as one set, for editors that want a file per track). The Sync view and its Apply work the same either way.
+
+Results go in `‹output›/Conformed/‹recorder folder›` (always in your output folder, never next to a sound report or on a card), or `Conformed/Merged_‹date›` for Merge. If Conform can't start (nothing to conform, no transmitter card or other recorder), a window says why. Each run writes a `ConformReport.csv`; Transmitters Only and Merge also write a sound report. It also writes one **post report** for the whole run (see [Post report](#post-report)). After a run, **Measured** in the panel lists each file's matched track and latency.
 
 ## Checking sync
 
@@ -273,22 +291,23 @@ Click a time in the report to hear the dropout in Playback.
 
 ## Output files and reports
 
-Converted files go into a folder per recorder folder inside your output folder, named after the card's folder and take number, with a sound report beside them.
+Your output folder (**Save To**) is a master folder: converts go in **Converted**, a folder per recorder folder, named after the card's folder and take number with a sound report beside them; conforms and their reports go in **Conformed**. Card Pull leaves a small `.cardpull-output` file in the master folder so **Find Cards** never mistakes it for a mirror card. Folders written before version 0.1.20 (`‹folder›_Conformed`) stay where they are.
 
 | Case | Example |
 | --- | --- |
-| Converted take | `‹output›/083126/083126002.WAV` (folder `083126`, take 2) |
+| Converted take | `‹output›/Converted/083126/083126002.WAV` (folder `083126`, take 2) |
 | Name Files by Scene & Take | `ROOMTONE_T1_083126002.WAV` |
 | Mono files | `083126002_1.WAV`, `083126002_2.WAV`, … one per track |
 | Split by Max File Size | `083126002_p2.WAV` for the second part |
 | MP3 / AAC | `.mp3` / `.m4a` instead of `.WAV` |
-| Sound report | `‹output›/083126/SoundReport_083126.csv` |
-| Conformed file (Add, Replace) | `‹output›/111226_RELIANT_Conformed/101_T1_111226_RELIANT003.WAV` |
-| Transmitters Only | `…_Conformed/101_T1_111226_RELIANT003_TX.WAV` |
-| Merge Transmitters | `‹output›/Merged_111226/…` |
-| Post report | `‹output›/PostReport_111226_RELIANT.pdf` (and `.csv`), `TransmitterWorkflow_111226_RELIANT.pdf` |
+| Sound report | `‹output›/Converted/083126/SoundReport_083126.csv` |
+| Conformed file (Add, Replace) | `‹output›/Conformed/111226_RELIANT/101_T1_111226_RELIANT003.WAV` |
+| Conform, Mono | `…/Conformed/111226_RELIANT/101_T1_111226_RELIANT003_1.WAV`, `_2.WAV`, … one per track |
+| Transmitters Only | `…/Conformed/111226_RELIANT/101_T1_111226_RELIANT003_TX.WAV` |
+| Merge Transmitters | `‹output›/Conformed/Merged_111226/…` |
+| Post report | `‹output›/Conformed/PostReport_111226_RELIANT.pdf` (and `.csv`), `TransmitterWorkflow_111226_RELIANT.pdf` |
 
-**Sound report.** One row per file with file ID, file name, tracks, frame rate, start timecode, user bits, duration, sample rate, scene, take, note and the track names. It is laid out like ZaxConvert's.
+**Sound report.** One row per file with file ID, file name, tracks, frame rate, start timecode, user bits, duration, sample rate, scene, take, note and the track names, then **Circled** (Y for takes circled in Edit Info). Otherwise it is laid out like ZaxConvert's.
 
 **ConformReport.csv.** One row per recorder file and transmitter take, showing:
 
@@ -297,6 +316,7 @@ Converted files go into a folder per recorder folder inside your output folder, 
 - how it was measured: **GCC-PHAT**, **cross-correlation**, or **set by hand** (Apply in the Sync view)
 - the transmitter's clock drift in ppm, and the gain applied
 - any notes, and the recorder file's full path
+- for a Mono conform, the file holding that row's track in OutputFile and the whole set in OutputFiles
 
 The Sync view reads this file.
 
