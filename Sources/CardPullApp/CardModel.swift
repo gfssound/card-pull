@@ -1464,6 +1464,7 @@ final class CardModel: ObservableObject {
     /// Apply an Edit Info change to takes. Returns an error message (nothing changed) or nil.
     @discardableResult
     func editInfo(_ ids: [TakeRow.ID], _ change: TakeChange) -> String? {
+        guard !isBusy else { return "Wait for the current job to finish before editing take info." }
         let rows = takes.filter { ids.contains($0.id) && !$0.editKey.isEmpty }
         guard !rows.isEmpty else { return nil }
         if change.swapMonthDay && change.date == nil {
@@ -1496,6 +1497,7 @@ final class CardModel: ObservableObject {
 
     /// Back to what the cards (files) say.
     func revertInfo(_ ids: [TakeRow.ID]) {
+        guard !isBusy else { append("Wait for the current job to finish before editing take info."); return }
         let rows = takes.filter { ids.contains($0.id) && !$0.edited.isEmpty }
         guard !rows.isEmpty else { return }
         editStore.remove(rows.map(\.editKey))

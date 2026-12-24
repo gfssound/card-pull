@@ -1597,6 +1597,7 @@ static void handler(request *r, response *s) {
            fields given (an empty value clears one): scene take note circled(0/1) ub(8 hex digits)
            date(MM/DD/YY: each take's user bits get that date) swap=1 (each take's month and day
            swapped) trk<N> (track N's name: the track number on a card, the Nth track of a file). */
+        if (busy) { resp_error(s, 409, "Wait for the current job to finish before editing take info."); return; }
         const char *ids[4096]; int n = req_params(r, "id", ids, 4096);
         int revert = !strcmp(path, "edits/revert");
         cp_take_edit add; memset(&add, 0, sizeof add);
