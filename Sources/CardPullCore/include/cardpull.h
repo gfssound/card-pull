@@ -221,6 +221,12 @@ void cp_conform_options_default(cp_conform_options *o);
 int  cp_conform_redo(cp_card *const *tx_cards, int ncards, const char *report_csv, const char *recorder_path,
                      const char *unit, double latency_ms, cp_progress_fn progress, void *ctx,
                      char *err, size_t errlen);
+/* The same, with what the conform had besides transmitters, from `extra` (may be NULL):
+   other_dirs/other_labels/nother and wav_edits/nwav_edits. A mono conform is found from the
+   report (OutputFiles) and conformed again as mono. */
+int  cp_conform_redo_ex(cp_card *const *tx_cards, int ncards, const char *report_csv, const char *recorder_path,
+                        const char *unit, double latency_ms, const cp_conform_options *extra,
+                        cp_progress_fn progress, void *ctx, char *err, size_t errlen);
 int  cp_conform(cp_card *const *tx_cards, int ncards, const cp_conform_options *o,
                 cp_progress_fn progress, void *ctx, char *err, size_t errlen);
 int  cp_card_is_transmitter(const cp_card *c);

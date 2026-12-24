@@ -132,12 +132,25 @@ static int postreport_main(int argc, char **argv) {
     return 0;
 }
 
+typedef struct cli_edit cli_edit;
+static int load_edits(const char *path, cli_edit **out);
+static int wav_edits_of(const cli_edit *ed, int ne, cp_wav_edit **out);
+static void apply_card_edits(cp_card *c, const cli_edit *ed, int ne);
+
 static int resync_main(int argc, char **argv) {
     const char *cards[16]; int ncards = 0; const char *report = NULL, *file = NULL, *unit = NULL; double ms = 0; int have = 0;
+    const char *odirs[16], *olabels[16]; int nother = 0; static char obuf[16][1200]; const char *edits_path = NULL;
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i];
         #define NEXT() (i + 1 < argc ? argv[++i] : "")
-        if (!strcmp(a, "--report")) report = NEXT();
+        if (!strcmp(a, "--other") && nother < 16) {
+            snprintf(obuf[nother], sizeof obuf[0], "%s", NEXT());
+            char *eq = strrchr(obuf[nother], '='); olabels[nother] = NULL;
+            if (eq) { *eq = 0; olabels[nother] = eq + 1; }
+            odirs[nother] = obuf[nother]; nother++;
+        }
+        else if (!strcmp(a, "--edits")) edits_path = NEXT();
+        else if (!strcmp(a, "--report")) report = NEXT();
         else if (!strcmp(a, "--file")) file = NEXT();
         else if (!strcmp(a, "--unit")) unit = NEXT();
         else if (!strcmp(a, "--latency")) { ms = atof(NEXT()); have = 1; }
@@ -151,9 +164,18 @@ static int resync_main(int argc, char **argv) {
         tx[c] = cp_card_open(cards[c], err, sizeof err);
         if (!tx[c]) { fprintf(stderr, "error: %s\n", err); return 1; }
     }
+    cp_conform_options extra; cp_conform_options_default(&extra);
+    extra.other_dirs = odirs; extra.other_labels = olabels; extra.nother = nother;
+    cli_edit *ed = NULL; int ne = 0; cp_wav_edit *wed = NULL;
+    if (edits_path) {
+        if ((ne = load_edits(edits_path, &ed)) < 0) return 2;
+        extra.nwav_edits = wav_edits_of(ed, ne, &wed); extra.wav_edits = wed;
+        for (int c = 0; c < ncards; c++) apply_card_edits(tx[c], ed, ne);
+    }
     int last = -1;
-    int r = cp_conform_redo(tx, ncards, report, file, unit, ms, isatty(2) ? show_progress : NULL, &last, err, sizeof err);
+    int r = cp_conform_redo_ex(tx, ncards, report, file, unit, ms, &extra, isatty(2) ? show_progress : NULL, &last, err, sizeof err);
     for (int c = 0; c < ncards; c++) cp_card_close(tx[c]);
+    free(ed); free(wed);
     if (r < 0) { fprintf(stderr, "\nerror: %s\n", err); return 1; }
     fprintf(stderr, "%s conformed again with %s at %.3f ms; %s updated\n", file, unit, ms, report);
     return 0;
@@ -164,7 +186,7 @@ static int resync_main(int argc, char **argv) {
      take <label> <folder> <slot> <tc samples> <samples> field=value...
      wav  <file name> <size> <time reference> field=value...
    Fields: scene take note circled(0/1) ub(8 hex digits) trk<N>(track number N). */
-typedef struct { int wav; char label[64], folder[33]; int slot; uint64_t tc, samples; char name[512]; uint64_t size, tref; cp_take_edit e; } cli_edit;
+struct cli_edit { int wav; char label[64], folder[33]; int slot; uint64_t tc, samples; char name[512]; uint64_t size, tref; cp_take_edit e; };
 
 static int parse_edit_field(cp_take_edit *e, const char *kv) {
     const char *eq = strchr(kv, '='); if (!eq) return -1;
@@ -202,6 +224,15 @@ static int load_edits(const char *path, cli_edit **out) {
         (*out)[n++] = ce;
     }
     fclose(f);
+    return n;
+}
+
+/* The wav lines, as conform takes them (names point into ed). */
+static int wav_edits_of(const cli_edit *ed, int ne, cp_wav_edit **out) {
+    int n = 0; *out = calloc((size_t)ne + 1, sizeof **out);
+    for (int k = 0; k < ne && *out; k++) if (ed[k].wav) {
+        (*out)[n].name = ed[k].name; (*out)[n].size = ed[k].size; (*out)[n].tref = ed[k].tref; (*out)[n].e = ed[k].e; n++;
+    }
     return n;
 }
 
@@ -265,14 +296,10 @@ static int conform_main(int argc, char **argv) {
     if ((!ncards && !nother) || !co.out_dir) { usage(); return 2; }
     co.other_dirs = odirs; co.other_labels = olabels; co.nother = nother;
     cli_edit *ed = NULL; int ne = 0;
-    cp_wav_edit *wed = NULL; int nwed = 0;
+    cp_wav_edit *wed = NULL;
     if (edits_path) {
         if ((ne = load_edits(edits_path, &ed)) < 0) return 2;
-        wed = calloc((size_t)ne + 1, sizeof *wed);
-        for (int k = 0; k < ne && wed; k++) if (ed[k].wav) {
-            wed[nwed].name = ed[k].name; wed[nwed].size = ed[k].size; wed[nwed].tref = ed[k].tref; wed[nwed].e = ed[k].e; nwed++;
-        }
-        co.wav_edits = wed; co.nwav_edits = nwed;
+        co.nwav_edits = wav_edits_of(ed, ne, &wed); co.wav_edits = wed;
     }
     cp_card *tx[16]; char err[512] = "";
     for (int c = 0; c < ncards; c++) {

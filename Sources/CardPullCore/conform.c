@@ -2247,18 +2247,27 @@ static const char *base_of(const char *path) {
 int cp_conform_redo(cp_card *const *tx_cards, int ncards, const char *report_csv, const char *recorder_path,
                     const char *unit, double latency_ms, cp_progress_fn progress, void *ctx,
                     char *err, size_t errlen) {
+    return cp_conform_redo_ex(tx_cards, ncards, report_csv, recorder_path, unit, latency_ms, NULL, progress, ctx, err, errlen);
+}
+
+int cp_conform_redo_ex(cp_card *const *tx_cards, int ncards, const char *report_csv, const char *recorder_path,
+                       const char *unit, double latency_ms, const cp_conform_options *extra,
+                       cp_progress_fn progress, void *ctx, char *err, size_t errlen) {
     if (err && errlen) err[0] = 0;
-    static char f[12][1100];
+    static char f[16][1100];
+    static char sets[4096];
     char outdir[1100], outfile[1100] = "", track[1100] = "", line[8192];
     int level = 1, found = 0;
+    sets[0] = 0;
     dir_of(report_csv, outdir, sizeof outdir);
     FILE *in = fopen(report_csv, "r");
     if (!in) { seterr(err, errlen, "can't open %s", report_csv); return -1; }
     while (fgets(line, sizeof line, in)) {
         if (!strncmp(line, "RecorderFile", 12)) continue;
-        int nf = csv_fields(line, f, 12);
+        int nf = csv_fields(line, f, 16);
         if (nf < 12 || strcmp(f[11], recorder_path)) continue;
         if (f[1][0] && !outfile[0]) snprintf(outfile, sizeof outfile, "%s", f[1]);
+        if (nf >= 14 && strchr(f[13], ';') && !sets[0]) snprintf(sets, sizeof sets, "%s", f[13]);
         if (!strcmp(f[2], unit)) { found = 1; snprintf(track, sizeof track, "%s", f[4]); level = atof(f[9]) != 0; }
     }
     fclose(in);
@@ -2267,19 +2276,40 @@ int cp_conform_redo(cp_card *const *tx_cards, int ncards, const char *report_csv
         seterr(err, errlen, "%s", m); return -1;
     }
 
+    /* A mono conform: its files, and the name its poly file would have (NAME_1.WAV -> NAME.WAV). */
+    static char setf[MAX_CH][620]; int nset = 0;
+    char polyname[1100]; snprintf(polyname, sizeof polyname, "%s", outfile);
+    for (char *p = sets; sets[0] && p && *p && nset < MAX_CH; ) {
+        char *sc = strchr(p, ';'); size_t l = sc ? (size_t)(sc - p) : strlen(p);
+        snprintf(setf[nset++], sizeof setf[0], "%.*s", (int)l, p);
+        p = sc ? sc + 1 : NULL;
+    }
+    if (nset) {
+        snprintf(polyname, sizeof polyname, "%s", setf[0]);
+        char *u = strrchr(polyname, '_'), *d = strrchr(polyname, '.');
+        if (u && d && d > u) memmove(u, d, strlen(d) + 1);
+    }
     /* The mode it was conformed in: _TX file = transmitters only; a "TX <unit>" track = added; else replaced. */
     cp_conform_options o; cp_conform_options_default(&o);
+    if (extra) {   /* what the caller still has: other recorders, edits */
+        o.other_dirs = extra->other_dirs; o.other_labels = extra->other_labels; o.nother = extra->nother;
+        o.wav_edits = extra->wav_edits; o.nwav_edits = extra->nwav_edits;
+    }
+    o.layout = nset ? CP_MONO : CP_POLY;
     char outpath[1700], rdir[1100], tmp[1200], want[300];
     snprintf(outpath, sizeof outpath, "%s/%s", outdir, outfile);
-    size_t ol = strlen(outfile);
-    if (ol > 7 && !strcasecmp(outfile + ol - 7, "_TX.WAV")) o.mode = CP_CONFORM_TX_ONLY;
+    size_t ol = strlen(polyname);
+    if (ol > 7 && !strcasecmp(polyname + ol - 7, "_TX.WAV")) o.mode = CP_CONFORM_TX_ONLY;
     else {
-        wavin w; memset(&w, 0, sizeof w);
-        if (wav_open(&w, outpath, err, errlen)) return -1;
         snprintf(want, sizeof want, "TX %s", unit);
         o.mode = CP_CONFORM_REPLACE_TRACK;
-        for (int c = 0; c < w.ch; c++) if (!strcmp(w.names[c], want)) o.mode = CP_CONFORM_ADD_TRACKS;
-        wav_close(&w);
+        for (int k = 0; k < (nset ? nset : 1); k++) {
+            char p[1800]; snprintf(p, sizeof p, "%.1000s/%.600s", outdir, nset ? setf[k] : outfile);
+            wavin w; memset(&w, 0, sizeof w);
+            if (wav_open(&w, p, err, errlen)) return -1;
+            for (int c = 0; c < w.ch; c++) if (!strcmp(w.names[c], want)) o.mode = CP_CONFORM_ADD_TRACKS;
+            wav_close(&w);
+        }
     }
     dir_of(recorder_path, rdir, sizeof rdir);
     snprintf(tmp, sizeof tmp, "%s/.cardpull-redo", outdir);
@@ -2291,16 +2321,31 @@ int cp_conform_redo(cp_card *const *tx_cards, int ncards, const char *report_csv
 
     char tmprep[1300], newout[1800];
     snprintf(tmprep, sizeof tmprep, "%s/ConformReport.csv", tmp);
-    snprintf(newout, sizeof newout, "%s/%s", tmp, outfile);
+    snprintf(newout, sizeof newout, "%.1100s/%.600s", tmp, nset ? setf[0] : outfile);
     if (r >= 1) {
         FILE *nf = fopen(newout, "rb");
-        if (!nf) { seterr(err, errlen, "the new %s wasn't written", outfile); r = -1; }
+        if (!nf) { seterr(err, errlen, "the new %s wasn't written", nset ? setf[0] : outfile); r = -1; }
         else fclose(nf);
     } else if (r == 0) { if (!err[0]) seterr(err, errlen, "nothing was written for %s", base_of(recorder_path)); r = -1; }
-    if (r >= 1) {
+    if (r >= 1 && !nset) {
         /* Replace the conformed file, then that file's rows in the report. */
         remove(outpath);
         if (rename(newout, outpath)) { seterr(err, errlen, "can't replace %s", outpath); r = -1; }
+    } else if (r >= 1) {
+        /* A mono set: the old files out, every new one in (the set can have changed size). */
+        for (int k = 0; k < nset; k++) { char p[1800]; snprintf(p, sizeof p, "%.1000s/%.600s", outdir, setf[k]); remove(p); }
+        char stem_[1100]; snprintf(stem_, sizeof stem_, "%s", polyname); { char *d = strrchr(stem_, '.'); if (d) *d = 0; }
+        size_t sl = strlen(stem_);
+        DIR *d = opendir(tmp);
+        if (d) {
+            struct dirent *e;
+            while ((e = readdir(d))) {
+                if (strncmp(e->d_name, stem_, sl) || e->d_name[sl] != '_' || !isdigit((unsigned char)e->d_name[sl + 1])) continue;
+                char a[1800], b[1800]; snprintf(a, sizeof a, "%s/%s", tmp, e->d_name); snprintf(b, sizeof b, "%s/%s", outdir, e->d_name);
+                if (rename(a, b)) { seterr(err, errlen, "can't replace %s", b); r = -1; }
+            }
+            closedir(d);
+        }
     }
     if (r >= 1) {
         char repl[1300]; snprintf(repl, sizeof repl, "%s.new", report_csv);
@@ -2310,7 +2355,7 @@ int cp_conform_redo(cp_card *const *tx_cards, int ncards, const char *report_csv
             int done = 0;
             while (fgets(line, sizeof line, a)) {
                 int mine = 0;
-                if (strncmp(line, "RecorderFile", 12)) { int nf = csv_fields(line, f, 12); mine = nf >= 12 && !strcmp(f[11], recorder_path); }
+                if (strncmp(line, "RecorderFile", 12)) { int nf = csv_fields(line, f, 16); mine = nf >= 12 && !strcmp(f[11], recorder_path); }
                 if (!mine) { fputs(line, c); continue; }
                 if (done) continue;
                 char l2[8192];
