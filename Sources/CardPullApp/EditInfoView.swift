@@ -10,7 +10,10 @@ struct EditInfoView: View {
     @Environment(\.theme) private var t
 
     let ids: [TakeRow.ID]
-    @State private var scene = "", take = "", note = "", date = ""
+    @State private var scene = ""
+    @State private var take = ""
+    @State private var note = ""
+    @State private var date = ""
     @State private var circled = false
     @State private var trackNames: [Int: String] = [:]
     @State private var dirty = Set<String>()
