@@ -285,6 +285,8 @@ typedef struct {
     char     names[CP_MAX_TRACKS][48];
     int      circled;           /* iXML <CIRCLED>TRUE</CIRCLED> */
 } cp_wav_info;
+/* The info with an edit (see cp_take_edit) applied; track names: trk N = the Nth track. */
+void cp_wav_info_apply_edit(cp_wav_info *w, const cp_take_edit *e);
 
 /* 0 on success; fails for files that aren't PCM/float WAV, BWF or RF64. */
 int cp_wav_info_read(const char *path, cp_wav_info *info, char *err, size_t errlen);

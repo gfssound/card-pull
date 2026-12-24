@@ -2013,6 +2013,15 @@ int cp_sync_load(const char *rec_path, const char *rec_track, const char *conf_p
 
 /* ======================================================= WAV metadata */
 
+void cp_wav_info_apply_edit(cp_wav_info *w, const cp_take_edit *e) {
+    if (e->set & CP_EDIT_SCENE) snprintf(w->scene, sizeof w->scene, "%s", e->scene);
+    if (e->set & CP_EDIT_TAKE) snprintf(w->take, sizeof w->take, "%s", e->take);
+    if (e->set & CP_EDIT_NOTE) snprintf(w->note, sizeof w->note, "%s", e->note);
+    if (e->set & CP_EDIT_CIRCLED) w->circled = e->circled;
+    if (e->set & CP_EDIT_UB) { w->userbits = e->userbits; w->has_ub = 1; }
+    for (int i = 0; i < CP_MAX_TRACKS && i < w->channels; i++) if ((e->names_set >> i) & 1) snprintf(w->names[i], sizeof w->names[i], "%s", e->track_names[i]);
+}
+
 int cp_wav_info_read(const char *path, cp_wav_info *info, char *err, size_t errlen) {
     if (err && errlen) err[0] = 0;
     memset(info, 0, sizeof *info);

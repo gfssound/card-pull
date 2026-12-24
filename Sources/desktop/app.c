@@ -320,20 +320,12 @@ static void edits_load(void) {
     free(d);
 }
 
-static void wav_info_apply(cp_wav_info *w, const cp_take_edit *e) {
-    if (e->set & CP_EDIT_SCENE) snprintf(w->scene, sizeof w->scene, "%s", e->scene);
-    if (e->set & CP_EDIT_TAKE) snprintf(w->take, sizeof w->take, "%s", e->take);
-    if (e->set & CP_EDIT_NOTE) snprintf(w->note, sizeof w->note, "%s", e->note);
-    if (e->set & CP_EDIT_CIRCLED) w->circled = e->circled;
-    if (e->set & CP_EDIT_UB) { w->userbits = e->userbits; w->has_ub = 1; }
-    for (int i = 0; i < CP_MAX_TRACKS && i < w->channels; i++) if ((e->names_set >> i) & 1) snprintf(w->names[i], sizeof w->names[i], "%s", e->track_names[i]);
-}
 /* An imported file's info: as read, with its edit. */
 static void edits_apply_imp(imported_t *m) {
     m->w = m->orig;
     char k[1300]; wav_key(k, sizeof k, m);
     const edit_t *e = edit_find(k);
-    if (e) wav_info_apply(&m->w, &e->e);
+    if (e) cp_wav_info_apply_edit(&m->w, &e->e);
 }
 /* A card's takes: as read, with their edits. */
 static void edits_apply_card(card_t *k) {
