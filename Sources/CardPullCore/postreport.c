@@ -166,6 +166,10 @@ static int load_dir(pdata *d, const char *dir) {
         field(line, 6, l0, sizeof l0);     field(line, 7, l1, sizeof l1);   field(line, 8, dr, sizeof dr);
         field(line, 9, gain, sizeof gain); field(line, 10, notes, sizeof notes); field(line, 11, rpath, sizeof rpath);
         field(line, 12, meth, sizeof meth);
+        {   /* a mono conform: the row's own file in OutputFile, the set in OutputFiles; name the set by its first file */
+            char outs[4096]; field(line, 13, outs, sizeof outs);
+            if (out[0] && outs[0]) { char *sc = strchr(outs, ';'); if (sc) *sc = 0; snprintf(out, sizeof out, "%.255s", outs); }
+        }
         if (!rec[0] && !out[0]) continue;
         if (!strcmp(dr, "-0.00")) snprintf(dr, sizeof dr, "0.00");         /* a zero that rounded from below */
         char key[1300];

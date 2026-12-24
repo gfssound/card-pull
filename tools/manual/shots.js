@@ -115,6 +115,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await ev(() => { document.querySelectorAll('#panel details').forEach((d) => { d.open = false; }); });
   await page.setViewportSize({ width: W, height: H });
 
+  // 21: Edit Info for two takes (their take numbers differ: Take shows Mixed)
+  await pickTakes([['101', 'R1', false], ['101', '1', false]]);
+  await page.keyboard.press('Control+i'); await sleep(300);
+  const ei = await box('#editinfo');
+  if (ei) await shot('21-edit-info.png', { x: ei.x - 12, y: ei.y - 12, width: ei.width + 24, height: ei.height + 24 });
+  await page.keyboard.press('Escape'); await sleep(150);
+
   // 17: imported files, two ticked, the Remove menu open
   await pickTakes([['101', 'R1', true], ['101', '1', true]]);
   await page.click('[data-act=removemenu]'); await sleep(250);

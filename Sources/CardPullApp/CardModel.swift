@@ -69,6 +69,22 @@ struct TakeRow: Identifiable, Hashable {
     var importRoot = ""
     /// The take's user bits as pairs, like timecode ("11:12:26:00"); "" if it has none.
     var userBits = ""
+    /// Edit Info: circled, the key its edits are kept under, the fields edited, and what the card says.
+    var circled = false
+    var editKey = ""
+    var edited: Set<String> = []
+    var origScene = "", origTake = "", origNote = "", origUserBits = ""
+    /// Track names by track number (on a card) or position (in a file).
+    var trackNameByNumber: [Int: String] {
+        var m: [Int: String] = [:]
+        for part in trackNames.split(separator: " ") where !part.isEmpty {
+            let kv = part.split(separator: ":", maxSplits: 1)
+            if let n = Int(kv[0]) { m[n] = kv.count > 1 ? String(kv[1]) : "" }
+        }
+        return m
+    }
+    /// User bits as 8 hex digits ("11122600"), "" if none.
+    var userBitsHex: String { userBits.replacingOccurrences(of: ":", with: "") }
 
     static func userBitsText(_ ub: UInt32) -> String {
         let h = String(format: "%08X", ub)
@@ -313,6 +329,15 @@ final class CardModel: ObservableObject {
     /// Other recorders' poly WAV folders (or their cards), jammed to the same timecode: every
     /// track of a file that overlaps a recorder file is added to it, placed by timecode.
     @Published var conformOtherFolders: [URL] = []
+    /// Conform writes one file per track (NAME_1.WAV, NAME_2.WAV...).
+    @Published var conformMono = false {
+        didSet { UserDefaults.standard.set(conformMono, forKey: "conformMono") }
+    }
+    /// Edit Info: the user's corrections to take info (never written to cards).
+    let editStore = EditStore()
+    @Published var showEditInfo = false
+    /// The originals of imported files' info, by row id (rows show them with their edits).
+    private var importedInfo: [String: cp_wav_info] = [:]
     /// Conformed files listed in the Sync tab, from this session's conform runs or opened reports.
     @Published var syncRows: [SyncRow] = []
     @Published var conformResults: [String] = []
@@ -347,6 +372,7 @@ final class CardModel: ObservableObject {
         if let f = OutputFormat(rawValue: d.integer(forKey: "outputFormat")) { outputFormat = f }
         if d.object(forKey: "bitrate") != nil { bitrate = d.integer(forKey: "bitrate") }
         if d.object(forKey: "conformMode") != nil, let m = ConformMode(rawValue: d.integer(forKey: "conformMode")) { conformMode = m }
+        conformMono = d.bool(forKey: "conformMono")
         if d.object(forKey: "conformAlign") != nil { conformAlign = d.bool(forKey: "conformAlign") }
         conformOffsetMs = d.double(forKey: "conformOffsetMs")
         conformReplaceTrack = d.string(forKey: "conformReplaceTrack") ?? ""
@@ -363,6 +389,7 @@ final class CardModel: ObservableObject {
             return
         }
         let card = LoadedCard(url: url, handle: h)
+        editStore.apply(to: card)
         cards.append(card)
         let n = cp_card_take_count(h)
         append("Loaded \(card.displayName): \(n) takes")
@@ -419,6 +446,7 @@ final class CardModel: ObservableObject {
             var info = cp_wav_info()
             var err = [CChar](repeating: 0, count: 256)
             guard cp_wav_info_read(u.path, &info, &err, 256) == 0 else { failed += 1; continue }
+            importedInfo[id] = info
             var row = Self.importedRow(u, info, index: rows.count)
             row.importRoot = root
             rows.append(row)
@@ -939,11 +967,25 @@ final class CardModel: ObservableObject {
         if found == 0 { append("No Zaxcom cards found in /Volumes") }
     }
 
+    /// Card Pull's master output folder (Save To) holds Converted/ and Conformed/ and a marker
+    /// file that tells Find Cards it isn't a card.
+    nonisolated static let masterMark = ".cardpull-output"
+    nonisolated static func isMasterFolder(_ u: URL) -> Bool {
+        FileManager.default.fileExists(atPath: u.appendingPathComponent(masterMark).path)
+    }
+    nonisolated static func prepareMaster(_ out: URL) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: out, withIntermediateDirectories: true)
+        let m = out.appendingPathComponent(masterMark)
+        if !fm.fileExists(atPath: m.path) { try? Data("Card Pull output folder (Converted, Conformed)\n".utf8).write(to: m) }
+    }
+
     /// True if the folder holds Broadcast WAV files written by a Zaxcom recorder (its mirror
     /// card), a couple of folders deep. Looks at no more than 20 WAV headers.
     nonisolated static func isMirrorCard(_ root: URL) -> Bool {
         let fm = FileManager.default
         var checked = 0
+        if isMasterFolder(root) { return false }
         func looksZaxcom(_ u: URL) -> Bool {
             guard let h = try? FileHandle(forReadingFrom: u) else { return false }
             defer { try? h.close() }
@@ -958,7 +1000,7 @@ final class CardModel: ObservableObject {
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: u.path, isDirectory: &isDir) else { continue }
                 if isDir.boolValue {
-                    if depth < 2 && !n.hasSuffix("_Conformed") && scan(u, depth: depth + 1) { return true }
+                    if depth < 2 && !n.hasSuffix("_Conformed") && !isMasterFolder(u) && scan(u, depth: depth + 1) { return true }
                 } else if n.lowercased().hasSuffix(".wav") {
                     checked += 1
                     if looksZaxcom(u) { return true }
@@ -1020,10 +1062,20 @@ final class CardModel: ObservableObject {
                     dayCode: day?.1 ?? "",
                     startSec: p.sample_rate > 0 ? Double(p.tc_samples) / Double(p.sample_rate) * pull : 0,
                     userBits: TakeRow.userBitsText(p.userbits)))
+                rows[rows.count - 1].circled = p.circled != 0
+                let key = EditStore.takeKey(card, i)
+                rows[rows.count - 1].editKey = key
+                if let e = editStore.edit(key), let o = cp_card_take_original(card.handle, i) {
+                    rows[rows.count - 1].edited = e.fields
+                    rows[rows.count - 1].origScene = String(cString: cp_take_scene(o))
+                    rows[rows.count - 1].origTake = String(cString: cp_take_take(o))
+                    rows[rows.count - 1].origNote = String(cString: cp_take_note(o))
+                    rows[rows.count - 1].origUserBits = TakeRow.userBitsText(o.pointee.userbits)
+                }
             }
         }
         if !hiddenTakes.isEmpty { rows.removeAll { hiddenTakes.contains($0.id) } }
-        rows.append(contentsOf: importedRows)
+        rows.append(contentsOf: importedRows.map { editedImportedRow($0) })
         // Which transmitters were recording during each recorder take (and imported file).
         let tx = rows.filter { $0.isTX && $0.dayKey > 0 }
         for i in rows.indices where !rows[i].isTX && rows[i].dayKey > 0 {
@@ -1095,7 +1147,8 @@ final class CardModel: ObservableObject {
             .sorted { ($0.card, $0.folder, $0.slot) < ($1.card, $1.folder, $1.slot) }
         guard !rows.isEmpty else { refuseJob("Convert", "Select at least one take to convert."); return }
         guard validRanges("Convert") else { return }
-        let opts = currentOptions(outDir: out.path)
+        Self.prepareMaster(out)
+        let opts = currentOptions(outDir: out.appendingPathComponent("Converted").path)
         let cardsByID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
         let flag = CancelFlag(); cancelFlag = flag
         isConverting = true; progress = 0; beginPhase("Converting", base: 0, share: 1)
@@ -1203,13 +1256,15 @@ final class CardModel: ObservableObject {
                 }
             }
         }
-        let convOpts = currentOptions(outDir: out.path, forcePolyReport: true)
+        Self.prepareMaster(out)
+        let convOpts = currentOptions(outDir: out.appendingPathComponent("Converted").path, forcePolyReport: true)
         let cardsByID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
         let txHandles: [OpaquePointer?] = tx.map { $0.handle }
         let settings = ConformSnapshot(mode: mode, align: conformAlign, offsetMs: conformOffsetMs,
                                        replaceTrack: conformReplaceTrack.trimmingCharacters(in: .whitespaces),
                                        matchLevel: conformMatchLevel, outRate: outputRate == .keep ? 48000 : UInt32(outputRate.rawValue),
-                                       bits: bitDepth.rawValue, dayCode: mode == .merge ? (dayCode ?? "") : "", others: others)
+                                       bits: bitDepth.rawValue, dayCode: mode == .merge ? (dayCode ?? "") : "", others: others,
+                                       wavEdits: wavEditRecords, mono: conformMono)
         let flag = CancelFlag(); cancelFlag = flag
         let givenReports = reportPaths, recTakes = recRows, wavJobs = importedJobs
         let post = postReport, postApp = "Card Pull \(Updater.version)"
@@ -1251,18 +1306,19 @@ final class CardModel: ObservableObject {
             }
             var written = 0, failedRuns = 0
             var doneDirs: [String] = []
-            let mergeDir = out.appendingPathComponent(settings.dayCode.isEmpty ? "Merged" : "Merged_" + settings.dayCode).path
+            let conformed = out.appendingPathComponent("Conformed")
+            let mergeDir = conformed.appendingPathComponent(settings.dayCode.isEmpty ? "Merged" : "Merged_" + settings.dayCode).path
             let jobs: [(csv: String, rec: String, out: String)]
             if mode == .merge {
                 jobs = [(csv: "", rec: "", out: mergeDir)]
             } else if let f = recFolder {
                 // Written to the output folder, never onto the mirror card.
-                jobs = [(csv: "", rec: f.path, out: out.appendingPathComponent(f.lastPathComponent + "_Conformed").path)]
+                jobs = [(csv: "", rec: f.path, out: conformed.appendingPathComponent(f.lastPathComponent).path)]
             } else {
                 // Into the output folder (as Save To says), never next to a report on a card.
                 jobs = reports.map { r in
                     let folder = URL(fileURLWithPath: r).deletingLastPathComponent().lastPathComponent
-                    return (csv: r, rec: "", out: out.appendingPathComponent(folder + "_Conformed").path)
+                    return (csv: r, rec: "", out: conformed.appendingPathComponent(folder).path)
                 } + wavJobs
             }
             if !recTakes.isEmpty && !jobs.isEmpty {
@@ -1304,7 +1360,7 @@ final class CardModel: ObservableObject {
             let cancelled = flag.cancelled
             var postNote = ""
             if post.enabled && !cancelled && !doneDirs.isEmpty && (post.csv || post.pdf || post.workflowFile) {
-                switch Self.writePostReport(post, out: out.path, dirs: doneDirs, mode: mode, align: settings.align, offsetMs: settings.offsetMs,
+                switch Self.writePostReport(post, out: out.appendingPathComponent("Conformed").path, dirs: doneDirs, mode: mode, align: settings.align, offsetMs: settings.offsetMs,
                                             replaceTrack: settings.replaceTrack, matchLevel: settings.matchLevel,
                                             recorderSource: postSource, txCards: postCards, app: postApp) {
                 case .success(let files):
@@ -1332,7 +1388,7 @@ final class CardModel: ObservableObject {
 
     /// Selected imported WAVs as conform jobs, one per folder they were imported from: a list of
     /// the files (in sound report form, so only those are conformed), read from that folder,
-    /// written to <output>/<folder>_Conformed.
+    /// written to <output>/Conformed/<folder>.
     static func importedConformJobs(_ rows: [TakeRow], out: URL) -> [(csv: String, rec: String, out: String)] {
         var jobs: [(csv: String, rec: String, out: String)] = []
         var roots: [String] = []
@@ -1349,7 +1405,7 @@ final class CardModel: ObservableObject {
             let list = dir.appendingPathComponent(UUID().uuidString + ".csv")
             guard (try? csv.write(to: list, atomically: true, encoding: .utf8)) != nil else { continue }
             let name = (root as NSString).lastPathComponent
-            jobs.append((csv: list.path, rec: root, out: out.appendingPathComponent((name.isEmpty ? "Recorder" : name) + "_Conformed").path))
+            jobs.append((csv: list.path, rec: root, out: out.appendingPathComponent("Conformed").appendingPathComponent(name.isEmpty ? "Recorder" : name).path))
         }
         return jobs
     }
@@ -1383,6 +1439,83 @@ final class CardModel: ObservableObject {
         return "\(s) s"
     }
 
+    // MARK: Edit Info
+
+    /// An imported file's row with its edit applied (rows keep the file's own info).
+    private func editedImportedRow(_ r: TakeRow) -> TakeRow {
+        guard let orig = importedInfo[r.id] else { return r }
+        let key = EditStore.wavKey(path: r.filePath, size: r.sizeBytes, tref: orig.tref)
+        var info = orig
+        let e = editStore.edit(key)
+        if let e { var c = e.cEdit; cp_wav_info_apply_edit(&info, &c) }
+        var n = Self.importedRow(URL(fileURLWithPath: r.filePath), info, index: Int(r.index))
+        n.importRoot = r.importRoot; n.coverage = r.coverage
+        n.editKey = key; n.circled = info.circled != 0
+        if let e {
+            n.edited = e.fields
+            var o = orig
+            func str<T>(_ v: inout T) -> String { withUnsafeBytes(of: &v) { String(cString: $0.baseAddress!.assumingMemoryBound(to: CChar.self)) } }
+            n.origScene = str(&o.scene); n.origTake = str(&o.take); n.origNote = str(&o.note)
+            n.origUserBits = o.has_ub != 0 ? TakeRow.userBitsText(o.userbits) : ""
+        }
+        return n
+    }
+
+    /// Apply an Edit Info change to takes. Returns an error message (nothing changed) or nil.
+    @discardableResult
+    func editInfo(_ ids: [TakeRow.ID], _ change: TakeChange) -> String? {
+        guard !isBusy else { return "Wait for the current job to finish before editing take info." }
+        let rows = takes.filter { ids.contains($0.id) && !$0.editKey.isEmpty }
+        guard !rows.isEmpty else { return nil }
+        if change.swapMonthDay && change.date == nil {
+            for r in rows {
+                var out: UInt32 = 0
+                guard let ub = UInt32(r.userBitsHex, radix: 16), cp_ub_swap_month_day(ub, &out) == 0 else {
+                    return "Month and day can't be swapped for \(r.takeLabel): user bits \(r.userBits) wouldn't be a date."
+                }
+            }
+        }
+        for r in rows {
+            var e = TakeEdit()
+            if !r.isTX {
+                if let v = change.scene { e.scene = v }
+                if let v = change.take { e.take = v }
+                if let v = change.note { e.note = v }
+            }
+            if let v = change.circled { e.circled = v }
+            let ub = UInt32(r.userBitsHex, radix: 16) ?? 0
+            if let d = change.date { e.ub = String(format: "%08X", cp_ub_with_date(ub, Int32(d.month), Int32(d.day), Int32(d.year % 100))) }
+            else if change.swapMonthDay { var out: UInt32 = 0; if cp_ub_swap_month_day(ub, &out) == 0 { e.ub = String(format: "%08X", out) } }
+            if !change.trackNames.isEmpty { e.trk = Dictionary(uniqueKeysWithValues: change.trackNames.map { (String($0.key), $0.value) }) }
+            editStore.set(r.editKey, e)
+        }
+        for c in cards where rows.contains(where: { $0.cardID == c.id }) { editStore.apply(to: c) }
+        append("Edited the info of \(rows.count) take\(rows.count == 1 ? "" : "s") (the card\(rows.count == 1 ? " is" : "s are") unchanged)")
+        rebuildTakes()
+        return nil
+    }
+
+    /// Back to what the cards (files) say.
+    func revertInfo(_ ids: [TakeRow.ID]) {
+        guard !isBusy else { append("Wait for the current job to finish before editing take info."); return }
+        let rows = takes.filter { ids.contains($0.id) && !$0.edited.isEmpty }
+        guard !rows.isEmpty else { return }
+        editStore.remove(rows.map(\.editKey))
+        for c in cards where rows.contains(where: { $0.cardID == c.id }) { editStore.apply(to: c) }
+        append("Back to the card's info for \(rows.count) take\(rows.count == 1 ? "" : "s")")
+        rebuildTakes()
+    }
+
+    /// Edits of WAV files, for Conform (records the snapshot can carry across threads).
+    var wavEditRecords: [WavEditRecord] {
+        editStore.edits.compactMap { k, e in
+            guard k.hasPrefix("w:") else { return nil }
+            let parts = k.dropFirst(2).split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count >= 3, let size = UInt64(parts[parts.count - 2]), let tref = UInt64(parts[parts.count - 1]) else { return nil }
+            return WavEditRecord(name: parts.dropLast(2).joined(separator: "|"), size: size, tref: tref, edit: e)
+        }
+    }
+
     /// Sync tab: conform one recorder file again with a transmitter's latency set by hand,
     /// replacing the conformed file and its rows in the report.
     func applySyncShift(row: SyncRow, latencyMs: Double) {
@@ -1392,6 +1525,9 @@ final class CardModel: ObservableObject {
             append("Load the \(row.unit) card to conform \(row.fileName) again"); return
         }
         let txHandles: [OpaquePointer?] = tx.map { $0.handle }
+        let extra = ConformSnapshot(mode: .add, align: true, offsetMs: 0, replaceTrack: "", matchLevel: true, outRate: 48000, bits: 24,
+                                    dayCode: "", others: conformOtherFolders.map(\.path), wavEdits: wavEditRecords)
+        let logBox = LogBox { msg in Task { @MainActor in self.append(msg) } }
         let flag = CancelFlag(); cancelFlag = flag
         isConforming = true; isConverting = true; progress = 0
         beginPhase("Conforming", base: 0, share: 1)
@@ -1404,10 +1540,12 @@ final class CardModel: ObservableObject {
                 Task { @MainActor in self.progress = f; self.progressText = "" }
             }
             var err = [CChar](repeating: 0, count: 512)
-            let r: Int32 = withExtendedLifetime((box, tx)) {
-                txHandles.withUnsafeBufferPointer { buf in
-                    cp_conform_redo(buf.baseAddress, Int32(buf.count), row.report, row.recorderPath, row.unit, latencyMs,
-                                    progressTrampoline, Unmanaged.passUnretained(box).toOpaque(), &err, 512)
+            let r: Int32 = withExtendedLifetime((box, tx, logBox)) {
+                extra.withCOptions(report: "", recorderDir: "", outDir: "", log: logBox) { eo in
+                    txHandles.withUnsafeBufferPointer { buf in
+                        cp_conform_redo_ex(buf.baseAddress, Int32(buf.count), row.report, row.recorderPath, row.unit, latencyMs, eo,
+                                           progressTrampoline, Unmanaged.passUnretained(box).toOpaque(), &err, 512)
+                    }
                 }
             }
             let cancelled = flag.cancelled
@@ -1542,6 +1680,8 @@ struct ConformSnapshot: Sendable {
     let bits: Int
     let dayCode: String
     var others: [String] = []
+    var wavEdits: [WavEditRecord] = []
+    var mono = false
 
     func withCOptions<R>(report: String, recorderDir: String, outDir: String, log: LogBox, _ body: (UnsafePointer<cp_conform_options>) -> R) -> R {
         var o = cp_conform_options()
@@ -1577,13 +1717,38 @@ struct ConformSnapshot: Sendable {
                                 o.other_dirs = ob.isEmpty ? nil : ob.baseAddress
                                 o.other_labels = nil
                                 o.nother = Int32(ob.count)
-                                return withUnsafePointer(to: &o) { body($0) }
+                                o.layout = Int32(mono ? CP_MONO.rawValue : CP_POLY.rawValue)
+                                return WavEditRecord.withC(wavEdits) { we, n in
+                                    o.wav_edits = we; o.nwav_edits = n
+                                    return withUnsafePointer(to: &o) { body($0) }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// An edit of a WAV file, as Conform matches it (file name, size, time reference).
+struct WavEditRecord: Sendable {
+    let name: String
+    let size: UInt64
+    let tref: UInt64
+    let edit: TakeEdit
+
+    /// The records as a C array for the length of the call (n = count).
+    static func withC<R>(_ recs: [WavEditRecord], _ body: (UnsafePointer<cp_wav_edit>?, Int32) -> R) -> R {
+        if recs.isEmpty { return body(nil, 0) }
+        let names = recs.map { strdup($0.name) }
+        defer { names.forEach { free($0) } }
+        var arr: [cp_wav_edit] = recs.enumerated().map { i, r in
+            var w = cp_wav_edit()
+            w.name = UnsafePointer(names[i]); w.size = r.size; w.tref = r.tref; w.e = r.edit.cEdit
+            return w
+        }
+        return arr.withUnsafeMutableBufferPointer { b in body(UnsafePointer(b.baseAddress), Int32(b.count)) }
     }
 }
 

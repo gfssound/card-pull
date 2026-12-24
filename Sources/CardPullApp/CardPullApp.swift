@@ -37,6 +37,9 @@ struct CardPullApp: App {
                 Divider()
                 Button("Select Files with Dropouts") { model.selectDropoutFiles() }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
+                Button("Edit Info…") { model.showEditInfo = true }
+                    .keyboardShortcut("i", modifiers: [.command])
+                    .disabled(model.selection.isEmpty)
                     .disabled(model.dropRows.isEmpty)
             }
             // Menu items Card Pull has no use for: printing, and a toolbar it doesn't have.

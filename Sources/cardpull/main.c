@@ -17,6 +17,8 @@ static void usage(void) {
     fprintf(stderr,
         "usage:\n"
         "  cardpull list <card>\n"
+        "  cardpull keys <card>       the key of each take, for --edits\n"
+        "  cardpull ub-swap <user bits>   month and day swapped\n"
         "  cardpull convert <card> -o <outdir> [options]\n"
         "\n<card> is the card root, its ZFILES folder, or ZDIR.ZZZ.\n\n"
         "options:\n"
@@ -52,6 +54,8 @@ static void usage(void) {
         "  --rate HZ --bits N  merge mode output format (default 48000, 24)\n"
         "  --file NAME         only this recorder file\n"
         "  --date MMDDYY       only transmitter takes from this date (user bits)\n"
+        "  --edits FILE        take info edits (see cardpull keys); also for convert\n"
+        "  --mono              one file per track (NAME_1.WAV, NAME_2.WAV...)\n"
         "  --other DIR[=NAME]  another recorder's poly WAVs (folder or file), jammed to the same timecode:\n"
         "                      their tracks are added to the recorder files they overlap (repeatable;\n"
         "                      with --other, transmitter cards are optional)\n"
@@ -128,12 +132,25 @@ static int postreport_main(int argc, char **argv) {
     return 0;
 }
 
+typedef struct cli_edit cli_edit;
+static int load_edits(const char *path, cli_edit **out);
+static int wav_edits_of(const cli_edit *ed, int ne, cp_wav_edit **out);
+static void apply_card_edits(cp_card *c, const cli_edit *ed, int ne);
+
 static int resync_main(int argc, char **argv) {
     const char *cards[16]; int ncards = 0; const char *report = NULL, *file = NULL, *unit = NULL; double ms = 0; int have = 0;
+    const char *odirs[16], *olabels[16]; int nother = 0; static char obuf[16][1200]; const char *edits_path = NULL;
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i];
         #define NEXT() (i + 1 < argc ? argv[++i] : "")
-        if (!strcmp(a, "--report")) report = NEXT();
+        if (!strcmp(a, "--other") && nother < 16) {
+            snprintf(obuf[nother], sizeof obuf[0], "%s", NEXT());
+            char *eq = strrchr(obuf[nother], '='); olabels[nother] = NULL;
+            if (eq) { *eq = 0; olabels[nother] = eq + 1; }
+            odirs[nother] = obuf[nother]; nother++;
+        }
+        else if (!strcmp(a, "--edits")) edits_path = NEXT();
+        else if (!strcmp(a, "--report")) report = NEXT();
         else if (!strcmp(a, "--file")) file = NEXT();
         else if (!strcmp(a, "--unit")) unit = NEXT();
         else if (!strcmp(a, "--latency")) { ms = atof(NEXT()); have = 1; }
@@ -147,18 +164,96 @@ static int resync_main(int argc, char **argv) {
         tx[c] = cp_card_open(cards[c], err, sizeof err);
         if (!tx[c]) { fprintf(stderr, "error: %s\n", err); return 1; }
     }
+    cp_conform_options extra; cp_conform_options_default(&extra);
+    extra.other_dirs = odirs; extra.other_labels = olabels; extra.nother = nother;
+    cli_edit *ed = NULL; int ne = 0; cp_wav_edit *wed = NULL;
+    if (edits_path) {
+        if ((ne = load_edits(edits_path, &ed)) < 0) return 2;
+        extra.nwav_edits = wav_edits_of(ed, ne, &wed); extra.wav_edits = wed;
+        for (int c = 0; c < ncards; c++) apply_card_edits(tx[c], ed, ne);
+    }
     int last = -1;
-    int r = cp_conform_redo(tx, ncards, report, file, unit, ms, isatty(2) ? show_progress : NULL, &last, err, sizeof err);
+    int r = cp_conform_redo_ex(tx, ncards, report, file, unit, ms, &extra, isatty(2) ? show_progress : NULL, &last, err, sizeof err);
     for (int c = 0; c < ncards; c++) cp_card_close(tx[c]);
+    free(ed); free(wed);
     if (r < 0) { fprintf(stderr, "\nerror: %s\n", err); return 1; }
     fprintf(stderr, "%s conformed again with %s at %.3f ms; %s updated\n", file, unit, ms, report);
     return 0;
+}
+
+/* ---------------------------------------------------------- edits file (--edits)
+   Tab-separated lines (the apps keep the same edits as JSON):
+     take <label> <folder> <slot> <tc samples> <samples> field=value...
+     wav  <file name> <size> <time reference> field=value...
+   Fields: scene take note circled(0/1) ub(8 hex digits) trk<N>(track number N). */
+struct cli_edit { int wav; char label[64], folder[33]; int slot; uint64_t tc, samples; char name[512]; uint64_t size, tref; cp_take_edit e; };
+
+static int parse_edit_field(cp_take_edit *e, const char *kv) {
+    const char *eq = strchr(kv, '='); if (!eq) return -1;
+    size_t kl = (size_t)(eq - kv); const char *v = eq + 1;
+    if (kl == 5 && !strncmp(kv, "scene", 5)) { e->set |= CP_EDIT_SCENE; snprintf(e->scene, sizeof e->scene, "%s", v); }
+    else if (kl == 4 && !strncmp(kv, "take", 4)) { e->set |= CP_EDIT_TAKE; snprintf(e->take, sizeof e->take, "%s", v); }
+    else if (kl == 4 && !strncmp(kv, "note", 4)) { e->set |= CP_EDIT_NOTE; snprintf(e->note, sizeof e->note, "%s", v); }
+    else if (kl == 7 && !strncmp(kv, "circled", 7)) { e->set |= CP_EDIT_CIRCLED; e->circled = atoi(v) != 0; }
+    else if (kl == 2 && !strncmp(kv, "ub", 2)) { e->set |= CP_EDIT_UB; e->userbits = (uint32_t)strtoul(v, NULL, 16); }
+    else if (kl > 3 && !strncmp(kv, "trk", 3)) {
+        int k = atoi(kv + 3); if (k < 1 || k > CP_MAX_TRACKS) return -1;
+        e->names_set |= 1u << (k - 1); snprintf(e->track_names[k - 1], sizeof e->track_names[0], "%s", v);
+    } else return -1;
+    return 0;
+}
+
+static int load_edits(const char *path, cli_edit **out) {
+    FILE *f = fopen(path, "r"); if (!f) { fprintf(stderr, "error: can't read %s\n", path); return -1; }
+    int n = 0, cap = 0; char line[4096];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *fld[64]; int nf = 0;
+        for (char *p = line; nf < 64; ) { fld[nf++] = p; char *t = strchr(p, '\t'); if (!t) break; *t = 0; p = t + 1; }
+        if (nf < 1 || !fld[0][0] || fld[0][0] == '#') continue;
+        cli_edit ce; memset(&ce, 0, sizeof ce);
+        int first;
+        if (!strcmp(fld[0], "take") && nf >= 6) {
+            snprintf(ce.label, sizeof ce.label, "%s", fld[1]); snprintf(ce.folder, sizeof ce.folder, "%s", fld[2]);
+            ce.slot = atoi(fld[3]); ce.tc = strtoull(fld[4], NULL, 10); ce.samples = strtoull(fld[5], NULL, 10); first = 6;
+        } else if (!strcmp(fld[0], "wav") && nf >= 4) {
+            ce.wav = 1; snprintf(ce.name, sizeof ce.name, "%s", fld[1]); ce.size = strtoull(fld[2], NULL, 10); ce.tref = strtoull(fld[3], NULL, 10); first = 4;
+        } else { fprintf(stderr, "error: %s: bad line: %s\n", path, fld[0]); fclose(f); return -1; }
+        for (int i = first; i < nf; i++) if (fld[i][0] && parse_edit_field(&ce.e, fld[i])) { fprintf(stderr, "error: %s: bad field %s\n", path, fld[i]); fclose(f); return -1; }
+        if (n == cap) { cap = cap ? cap * 2 : 16; cli_edit *q = realloc(*out, sizeof *q * (size_t)cap); if (!q) { fclose(f); return -1; } *out = q; }
+        (*out)[n++] = ce;
+    }
+    fclose(f);
+    return n;
+}
+
+/* The wav lines, as conform takes them (names point into ed). */
+static int wav_edits_of(const cli_edit *ed, int ne, cp_wav_edit **out) {
+    int n = 0; *out = calloc((size_t)ne + 1, sizeof **out);
+    for (int k = 0; k < ne && *out; k++) if (ed[k].wav) {
+        (*out)[n].name = ed[k].name; (*out)[n].size = ed[k].size; (*out)[n].tref = ed[k].tref; (*out)[n].e = ed[k].e; n++;
+    }
+    return n;
+}
+
+/* Apply the take lines that match this card's takes. */
+static void apply_card_edits(cp_card *c, const cli_edit *ed, int ne) {
+    for (int i = 0; i < cp_card_take_count(c); i++) {
+        const cp_take *t = cp_card_take_original(c, i);
+        for (int k = 0; k < ne; k++) {
+            const cli_edit *x = &ed[k];
+            if (x->wav || strcmp(x->label, cp_card_label(c)) || strcmp(x->folder, t->folder_name) || x->slot != t->slot ||
+                x->tc != t->tc_samples || x->samples != t->samples) continue;
+            cp_card_edit_take(c, i, &x->e);
+        }
+    }
 }
 
 static int conform_main(int argc, char **argv) {
     cp_conform_options co; cp_conform_options_default(&co);
     const char *cards[16]; int ncards = 0;
     const char *odirs[16], *olabels[16]; int nother = 0; char obuf[16][1200];
+    const char *edits_path = NULL;
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i];
         #define NEXT() (i + 1 < argc ? argv[++i] : "")
@@ -182,6 +277,8 @@ static int conform_main(int argc, char **argv) {
         else if (!strcmp(a, "--bits")) co.bits = atoi(NEXT());
         else if (!strcmp(a, "--file")) co.only_file = NEXT();
         else if (!strcmp(a, "--date")) co.only_date = NEXT();
+        else if (!strcmp(a, "--edits") && i + 1 < argc) edits_path = argv[++i];
+        else if (!strcmp(a, "--mono")) co.layout = CP_MONO;
         else if (!strcmp(a, "--other")) {
             const char *v = NEXT();
             if (nother < 16) {
@@ -198,22 +295,35 @@ static int conform_main(int argc, char **argv) {
     }
     if ((!ncards && !nother) || !co.out_dir) { usage(); return 2; }
     co.other_dirs = odirs; co.other_labels = olabels; co.nother = nother;
+    cli_edit *ed = NULL; int ne = 0;
+    cp_wav_edit *wed = NULL;
+    if (edits_path) {
+        if ((ne = load_edits(edits_path, &ed)) < 0) return 2;
+        co.nwav_edits = wav_edits_of(ed, ne, &wed); co.wav_edits = wed;
+    }
     cp_card *tx[16]; char err[512] = "";
     for (int c = 0; c < ncards; c++) {
         tx[c] = cp_card_open(cards[c], err, sizeof err);
         if (!tx[c]) { fprintf(stderr, "error: %s\n", err); return 1; }
         if (!cp_card_is_transmitter(tx[c])) { fprintf(stderr, "error: %s is not a transmitter card\n", cards[c]); return 1; }
+        apply_card_edits(tx[c], ed, ne);
     }
     co.log = print_line;
     int last = -1;
     int n = cp_conform(tx, ncards, &co, isatty(2) ? show_progress : NULL, &last, err, sizeof err);
     for (int c = 0; c < ncards; c++) cp_card_close(tx[c]);
+    free(ed); free(wed);
     if (n < 0) { fprintf(stderr, "\nerror: %s\n", err); return 1; }
     fprintf(stderr, "%d file(s) written to %s (see ConformReport.csv)\n", n, co.out_dir);
     return 0;
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 3 && !strcmp(argv[1], "ub-swap")) {      /* user bits with month and day swapped */
+        uint32_t out;
+        if (cp_ub_swap_month_day((uint32_t)strtoul(argv[2], NULL, 16), &out)) { fprintf(stderr, "error: %s: month and day can't be swapped\n", argv[2]); return 1; }
+        printf("%08X\n", out); return 0;
+    }
     if (argc < 3) { usage(); return 2; }
     if (!strcmp(argv[1], "conform")) return conform_main(argc, argv);
     if (!strcmp(argv[1], "resync")) return resync_main(argc, argv);
@@ -224,6 +334,14 @@ int main(int argc, char **argv) {
     if (!c) { fprintf(stderr, "error: %s\n", err); return 1; }
     int n = cp_card_take_count(c);
 
+    if (!strcmp(cmd, "keys")) {      /* the key of each take, as --edits files and the apps' edits use it */
+        for (int i = 0; i < n; i++) {
+            const cp_take *t = cp_card_take(c, i);
+            printf("%s\t%s\t%d\t%llu\t%llu\n", cp_card_label(c), t->folder_name, t->slot, (unsigned long long)t->tc_samples, (unsigned long long)t->samples);
+        }
+        cp_card_close(c);
+        return 0;
+    }
     if (!strcmp(cmd, "list")) {
         printf("Card %s, %.1f GB, %d takes\n", cp_card_label(c), cp_card_capacity_bytes(c) / 1e9, n);
         printf("%-8s %4s  %-16s %-6s %-8s %-11s %5s %6s %8s  %s\n", "Folder", "Take", "Scene", "Take", "Rate", "Timecode", "Trks", "FPS", "Length", "Tracks");
@@ -249,6 +367,11 @@ int main(int argc, char **argv) {
     for (int i = 3; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "-o") && i + 1 < argc) o.out_dir = argv[++i];
+        else if (!strcmp(a, "--edits") && i + 1 < argc) {
+            cli_edit *ed = NULL; int ne = load_edits(argv[++i], &ed);
+            if (ne < 0) { cp_card_close(c); return 2; }
+            apply_card_edits(c, ed, ne); free(ed);
+        }
         else if (!strcmp(a, "--mono")) o.layout = CP_MONO;
         else if (!strcmp(a, "--bits") && i + 1 < argc) o.bits = atoi(argv[++i]);
         else if (!strcmp(a, "--tracks") && i + 1 < argc) {

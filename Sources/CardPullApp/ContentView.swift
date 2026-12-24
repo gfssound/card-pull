@@ -350,6 +350,7 @@ struct ContentView: View {
         .onChange(of: groupBy) { _ in selectedGroup = nil; fixSelectionGroup() }
         .onAppear { fixSelectionGroup() }
         .sheet(isPresented: $showTracks) { TrackSelectView().environmentObject(model) }
+        .sheet(isPresented: $model.showEditInfo) { EditInfoView(ids: Array(model.selection)).environmentObject(model) }
         .alert(item: $model.ejectResult) { r in Alert(title: Text(r.title), message: Text(r.message)) }
         .sheet(isPresented: $showDrops) {
             DropReportView(play: { id, sec in
@@ -759,6 +760,10 @@ struct ContentView: View {
                         .buttonStyle(ThemedButtonStyle(height: 28, small: true))
                         .help("Select every file the dropout check found dropouts in")
                 }
+                Button("Edit Info…") { model.showEditInfo = true }
+                    .buttonStyle(ThemedButtonStyle(height: 28, small: true))
+                    .disabled(model.selection.isEmpty)
+                    .help("Correct scene, take, note, circled, date and track names of the selected takes (⌘I)")
                 Button("Select All") { model.select(visibleTakes.map(\.id)) }
                     .buttonStyle(ThemedButtonStyle(height: 28, small: true))
                     .disabled(visibleTakes.isEmpty)
@@ -873,11 +878,14 @@ struct ContentView: View {
             Text(r.timecode).font(.system(size: 12, design: .monospaced)).lineLimit(1).frame(width: c.start, alignment: .leading)
             Text(r.endTimecode).font(.system(size: 12, design: .monospaced)).foregroundColor(t.sub).lineLimit(1)
                 .frame(width: c.end, alignment: .leading)
-            Text(r.userBits).font(.system(size: 12, design: .monospaced)).foregroundColor(t.sub).lineLimit(1)
+            (Text(r.userBits).font(.system(size: 12, design: .monospaced)).foregroundColor(t.sub) + editDot(r, "ub"))
+                .lineLimit(1).help(r.edited.contains("ub") ? "Edited in Card Pull · the card says \(r.origUserBits)" : "")
                 .frame(width: c.ub, alignment: .leading)
-            Text(r.sceneColumn).fontWeight(.semibold).foregroundColor(t.text).lineLimit(1)
+            (Text(r.sceneColumn).fontWeight(.semibold).foregroundColor(t.text) + editDot(r, "scene") + Text(r.circled ? " ◉" : ""))
+                .lineLimit(1).help(r.edited.contains("scene") ? "Edited in Card Pull · the card says \(r.origScene.isEmpty ? "(empty)" : r.origScene)" : "")
                 .frame(minWidth: c.scene, maxWidth: .infinity, alignment: .leading)
-            Text(r.takeColumn).fontWeight(.semibold).foregroundColor(t.text).lineLimit(1)
+            (Text(r.takeColumn).fontWeight(.semibold).foregroundColor(t.text) + editDot(r, "take"))
+                .lineLimit(1).help(r.edited.contains("take") ? "Edited in Card Pull · the card says \(r.origTake.isEmpty ? "(empty)" : r.origTake)" : "")
                 .frame(width: c.take, alignment: .leading)
             Text("\(r.tracks) track\(r.tracks == 1 ? "" : "s")").foregroundColor(t.sub).lineLimit(1).frame(width: c.tracks, alignment: .leading)
             HStack(spacing: 4) {
@@ -896,8 +904,23 @@ struct ContentView: View {
         .overlay(alignment: .top) { Rectangle().fill(t.rowLine).frame(height: 1) }
         .contentShape(Rectangle())
         .onTapGesture { click(r, rows: rows) }
+        .contextMenu {
+            Button("Edit Info…") {
+                if !model.selection.contains(r.id) { model.clearSelection(); model.select([r.id]) }
+                model.showEditInfo = true
+            }
+            Button("Revert to Card") {
+                model.revertInfo(model.selection.contains(r.id) ? Array(model.selection) : [r.id])
+            }
+            .disabled(!(model.selection.contains(r.id) ? model.takes.contains { model.selection.contains($0.id) && !$0.edited.isEmpty } : !r.edited.isEmpty))
+        }
         .help(r.isImported ? "Imported: \(r.filePath)" + (r.trackNames.isEmpty ? "" : " · \(r.trackNames)")
                            : (r.trackNames.isEmpty ? r.folder : "\(r.folder) · \(r.trackNames)"))
+    }
+
+    /// A dot after a value changed in Edit Info.
+    private func editDot(_ r: TakeRow, _ f: String) -> Text {
+        r.edited.contains(f) && !(r.isTX && f != "ub") ? Text(" •").fontWeight(.bold).foregroundColor(.accentColor) : Text("")
     }
 
     /// Click toggles a take; shift-click selects the range from the last click.
@@ -1008,7 +1031,7 @@ struct InspectorView: View {
             }
             if tab == "conform" {
                 Rectangle().fill(t.line).frame(height: 1)
-                saveTo(suffix: model.conformMode == .merge ? "Merged_<date>" : "<folder>_Conformed")
+                saveTo(suffix: model.conformMode == .merge ? "Conformed/Merged_<date>" : "Conformed/<folder>")
                 Button(model.isConverting ? "Show Progress" : conformButtonTitle) {
                     if model.isConverting { model.jobPanelShown = true; model.jobHidden = false }      // the progress window can be hidden
                     else if model.outputFolder == nil { model.chooseOutput() } else { model.conform(dayCode: selectedDayCode) }
@@ -1021,7 +1044,7 @@ struct InspectorView: View {
                 }
             } else {
                 Rectangle().fill(t.line).frame(height: 1)
-                saveTo(suffix: nil)
+                saveTo(suffix: "Converted/<folder>")
                 Button(model.isConverting ? "Show Progress" : convertButtonTitle) {
                     if model.isConverting { model.jobPanelShown = true; model.jobHidden = false } else { model.convertSelected() }
                 }
@@ -1171,6 +1194,12 @@ struct ConformPanel: View {
             }
             if model.conformMode != .merge { recorderSource(t); otherRecorder(t) }
             if model.conformMode == .replace { replaceTrackPicker(t) }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("File Type").font(.system(size: 12)).foregroundColor(t.sub)
+                SegControl(items: [(false, "Poly"), (true, "Mono")], selection: $model.conformMono, height: 30)
+                Text(model.conformMono ? "One WAV per track (NAME_1.WAV, NAME_2.WAV…), marked as one set." : "One WAV with every track.")
+                    .font(.system(size: 11)).foregroundColor(t.sub)
+            }
             CheckRow(title: "Measure Latency and Drift", isOn: $model.conformAlign)
             DisclosureGroup(isExpanded: $more) {
                 VStack(alignment: .leading, spacing: 10) {

@@ -46,6 +46,7 @@ static int      g_nreports;
 /* audio imported from outside a card (listed only) */
 typedef struct {
     char path[1024]; cp_wav_info w; uint64_t bytes;
+    cp_wav_info orig;               /* as read from the file (w has the user's edits) */
     char root[1024];                /* the folder imported (or mirror card): its row in the sidebar */
     char rootName[256];             /* what that row is called (a Windows drive's volume label) */
     int drop_state;                 /* RF dropout check: 0 queued, 1 checking, 2 done, -1 couldn't */
@@ -96,6 +97,8 @@ static int file_exists(const char *p) { struct stat st; return stat(p, &st) == 0
 static int dir_exists(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
 
 /* Opens a card if it isn't open yet. Returns 1 added, 0 already open, -1 error. */
+static void edits_apply_card(card_t *k);
+static void edits_apply_imp(imported_t *m);
 static int add_card(const char *path_in, int quiet) {
     char path[1024]; snprintf(path, sizeof path, "%s", path_in); path_normalize(path);
     for (int i = 0; i < g_ncards; i++) if (!strcmp(g_cards[i].path, path)) return 0;
@@ -109,6 +112,7 @@ static int add_card(const char *path_in, int quiet) {
     k->id = g_next_id++; k->c = c; snprintf(k->path, sizeof k->path, "%s", path);
     snprintf(k->label, sizeof k->label, "%s", cp_card_label(c));
     k->tx = cp_card_is_transmitter(c);
+    edits_apply_card(k);
     g_cards_version++;
     mutex_unlock(g_lock);
     app_log("Opened %s card %s (%d takes): %s", k->tx ? "transmitter" : "recorder", k->label, cp_card_take_count(c), path);
@@ -134,7 +138,17 @@ static int looks_zaxcom(const char *path) {
         if ((b[i] == 'd' && !memcmp(b + i, "dUBITS=", 7)) || (b[i] == 'Z' && i + 6 <= n && !memcmp(b + i, "Zaxcom", 6))) return 1;
     return 0;
 }
+/* Card Pull's master output folder: Save To, holding Converted/ and Conformed/. A marker file
+   in it tells Find Cards it's not a card. */
+#define MASTER_MARK ".cardpull-output"
+static void master_prepare(const char *master) {
+    if (!master[0]) return;
+    mkdirs(master);
+    char p[1200]; snprintf(p, sizeof p, "%s/" MASTER_MARK, master);
+    if (!file_exists(p)) { FILE *f = fopen(p, "w"); if (f) { fputs("Card Pull output folder (Converted, Conformed)\n", f); fclose(f); } }
+}
 static int mirror_scan(const char *dir, int depth, int *checked) {
+    { char mk[1200]; snprintf(mk, sizeof mk, "%s/" MASTER_MARK, dir); if (file_exists(mk)) return 0; }
     DIR *d = opendir(dir); if (!d) return 0;
     struct dirent *e; int found = 0;
     while (!found && (e = readdir(d)) && *checked < 20) {
@@ -152,6 +166,191 @@ static int mirror_scan(const char *dir, int depth, int *checked) {
     return found;
 }
 
+/* ========================================================== take edits
+   The user's corrections to take info (Edit Info). Kept in <config>/edits.json, never written
+   to cards; applied to the open cards' takes and to imported files' info, so the list, Convert,
+   sound reports and Conform all use them. Keys (the same in the Mac app):
+     take on a card  t:<card label>|<folder>|<slot>|<start tc samples>|<samples>
+     WAV file        w:<file name>|<size>|<BWF time reference>                       */
+typedef struct { char key[1200]; cp_take_edit e; } edit_t;
+static edit_t *g_ed; static int g_ned, g_caped;
+
+static void take_key(char *dst, size_t n, const card_t *k, int j) {
+    const cp_take *t = cp_card_take_original(k->c, j);
+    snprintf(dst, n, "t:%s|%s|%d|%llu|%llu", k->label, t ? t->folder_name : "", t ? t->slot : 0,
+             t ? (unsigned long long)t->tc_samples : 0ull, t ? (unsigned long long)t->samples : 0ull);
+}
+static const char *base_of(const char *p) { const char *b = strrchr(p, '/'); return b ? b + 1 : p; }
+static void wav_key(char *dst, size_t n, const imported_t *m) {
+    snprintf(dst, n, "w:%s|%llu|%llu", base_of(m->path), (unsigned long long)m->bytes, (unsigned long long)m->orig.tref);
+}
+static edit_t *edit_find(const char *key) { for (int i = 0; i < g_ned; i++) if (!strcmp(g_ed[i].key, key)) return &g_ed[i]; return NULL; }
+static edit_t *edit_get(const char *key) {
+    edit_t *e = edit_find(key); if (e) return e;
+    if (g_ned == g_caped) { int c = g_caped ? g_caped * 2 : 64; edit_t *q = realloc(g_ed, sizeof *q * (size_t)c); if (!q) return NULL; g_ed = q; g_caped = c; }
+    e = &g_ed[g_ned++]; memset(e, 0, sizeof *e); snprintf(e->key, sizeof e->key, "%s", key);
+    return e;
+}
+static void edit_drop(const char *key) {
+    edit_t *e = edit_find(key); if (!e) return;
+    int i = (int)(e - g_ed); memmove(&g_ed[i], &g_ed[i + 1], sizeof *g_ed * (size_t)(g_ned - i - 1)); g_ned--;
+}
+/* Fold `add` into `into`: the fields add sets replace into's. */
+static void edit_merge(cp_take_edit *into, const cp_take_edit *add) {
+    if (add->set & CP_EDIT_SCENE) snprintf(into->scene, sizeof into->scene, "%s", add->scene);
+    if (add->set & CP_EDIT_TAKE) snprintf(into->take, sizeof into->take, "%s", add->take);
+    if (add->set & CP_EDIT_NOTE) snprintf(into->note, sizeof into->note, "%s", add->note);
+    if (add->set & CP_EDIT_CIRCLED) into->circled = add->circled;
+    if (add->set & CP_EDIT_UB) into->userbits = add->userbits;
+    into->set |= add->set;
+    for (int i = 0; i < CP_MAX_TRACKS; i++) if ((add->names_set >> i) & 1) snprintf(into->track_names[i], sizeof into->track_names[i], "%s", add->track_names[i]);
+    into->names_set |= add->names_set;
+}
+
+static void edits_path(char *dst, size_t n) { snprintf(dst, n, "%s/edits.json", g_cfg); }
+
+static void edits_save(void) {
+    buf b = {0};
+    js_open(&b, '{'); js_kint(&b, "version", 1); js_key(&b, "takes"); js_open(&b, '{');
+    for (int i = 0; i < g_ned; i++) {
+        const cp_take_edit *e = &g_ed[i].e;
+        js_comma(&b); js_str(&b, g_ed[i].key); buf_str(&b, ":"); js_open(&b, '{');
+        if (e->set & CP_EDIT_SCENE) js_kstr(&b, "scene", e->scene);
+        if (e->set & CP_EDIT_TAKE) js_kstr(&b, "take", e->take);
+        if (e->set & CP_EDIT_NOTE) js_kstr(&b, "note", e->note);
+        if (e->set & CP_EDIT_CIRCLED) js_kbool(&b, "circled", e->circled);
+        if (e->set & CP_EDIT_UB) { char u[16]; snprintf(u, sizeof u, "%08X", e->userbits); js_kstr(&b, "ub", u); }
+        if (e->names_set) {
+            js_key(&b, "trk"); js_open(&b, '{');
+            for (int k = 0; k < CP_MAX_TRACKS; k++) if ((e->names_set >> k) & 1) { char n[8]; snprintf(n, sizeof n, "%d", k + 1); js_kstr(&b, n, e->track_names[k]); }
+            js_close(&b, '}');
+        }
+        js_close(&b, '}');
+    }
+    js_close(&b, '}'); js_close(&b, '}');
+    char p[1100], tmp[1110]; edits_path(p, sizeof p); snprintf(tmp, sizeof tmp, "%s.new", p);
+    FILE *f = fopen(tmp, "wb");
+    if (f) {
+        int ok = fwrite(b.p ? b.p : "", 1, b.n, f) == b.n; if (fclose(f)) ok = 0;
+        if (ok) { remove(p); if (rename(tmp, p)) app_log("Couldn't save the take edits (%s)", p); }
+        else { remove(tmp); app_log("Couldn't save the take edits (%s)", p); }
+    }
+    free(b.p);
+}
+
+/* -- reading edits.json: just the shape edits_save writes */
+static const char *jw(const char *p) { while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++; return p; }
+static const char *jstr(const char *p, char *out, size_t n) {          /* p at '"'; returns after the closing quote */
+    size_t o = 0; if (*p != '"') return NULL; p++;
+    while (*p && *p != '"') {
+        char c = *p++;
+        if (c == '\\') {
+            c = *p++;
+            if (c == 'n') c = '\n'; else if (c == 't') c = '\t'; else if (c == 'r') c = '\r';
+            else if (c == 'u') {
+                unsigned v = 0; for (int k = 0; k < 4 && isxdigit((unsigned char)*p); k++, p++) v = v * 16 + (unsigned)(isdigit((unsigned char)*p) ? *p - '0' : (tolower((unsigned char)*p) - 'a' + 10));
+                if (v < 0x80) c = (char)v;
+                else if (v < 0x800) { if (o + 2 < n) { out[o++] = (char)(0xC0 | (v >> 6)); out[o++] = (char)(0x80 | (v & 63)); } continue; }
+                else { if (o + 3 < n) { out[o++] = (char)(0xE0 | (v >> 12)); out[o++] = (char)(0x80 | ((v >> 6) & 63)); out[o++] = (char)(0x80 | (v & 63)); } continue; }
+            } else if (!c) return NULL;
+        }
+        if (o + 1 < n) out[o++] = c;
+    }
+    if (*p != '"') return NULL;
+    out[o] = 0;
+    return p + 1;
+}
+static const char *jskip(const char *p) {                               /* any value */
+    p = jw(p);
+    if (*p == '"') { static char t[4096]; return jstr(p, t, sizeof t); }
+    if (*p == '{' || *p == '[') {
+        char close = *p == '{' ? '}' : ']'; p = jw(p + 1);
+        while (p && *p && *p != close) {
+            if (close == '}') { static char t[4096]; p = jstr(jw(p), t, sizeof t); if (!p) return NULL; p = jw(p); if (*p != ':') return NULL; p++; }
+            p = jskip(p); if (!p) return NULL; p = jw(p); if (*p == ',') p = jw(p + 1);
+        }
+        return p && *p == close ? p + 1 : NULL;
+    }
+    while (*p && *p != ',' && *p != '}' && *p != ']') p++;
+    return p;
+}
+static void edits_load(void) {
+    char path[1100]; edits_path(path, sizeof path);
+    FILE *f = fopen(path, "rb"); if (!f) return;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    char *d = malloc((size_t)n + 1); if (!d) { fclose(f); return; }
+    size_t got = fread(d, 1, (size_t)n, f); d[got] = 0; fclose(f);
+    const char *p = strstr(d, "\"takes\"");
+    if (p) p = jw(p + 7);
+    if (p && *p == ':') p = jw(p + 1);
+    if (!p || *p != '{') { app_log("Take edits: %s isn't readable, so it's not used", path); free(d); return; }
+    p = jw(p + 1);
+    while (p && *p == '"') {
+        char key[1200]; p = jstr(p, key, sizeof key); if (!p) break;
+        p = jw(p); if (*p != ':') break; p = jw(p + 1); if (*p != '{') break; p = jw(p + 1);
+        cp_take_edit e; memset(&e, 0, sizeof e);
+        while (p && *p == '"') {
+            char k[64]; p = jstr(p, k, sizeof k); if (!p) break; p = jw(p); if (*p != ':') { p = NULL; break; } p = jw(p + 1);
+            if (!strcmp(k, "trk") && *p == '{') {
+                p = jw(p + 1);
+                while (p && *p == '"') {
+                    char nk[16], nv[64]; p = jstr(p, nk, sizeof nk); if (!p) break; p = jw(p); if (*p != ':') { p = NULL; break; }
+                    p = jstr(jw(p + 1), nv, sizeof nv); if (!p) break;
+                    int t = atoi(nk); if (t >= 1 && t <= CP_MAX_TRACKS) { e.names_set |= 1u << (t - 1); snprintf(e.track_names[t - 1], sizeof e.track_names[0], "%s", nv); }
+                    p = jw(p); if (*p == ',') p = jw(p + 1);
+                }
+                if (p && *p == '}') p++;
+            } else if (*p == '"') {
+                char v[128]; p = jstr(p, v, sizeof v); if (!p) break;
+                if (!strcmp(k, "scene")) { e.set |= CP_EDIT_SCENE; snprintf(e.scene, sizeof e.scene, "%s", v); }
+                else if (!strcmp(k, "take")) { e.set |= CP_EDIT_TAKE; snprintf(e.take, sizeof e.take, "%s", v); }
+                else if (!strcmp(k, "note")) { e.set |= CP_EDIT_NOTE; snprintf(e.note, sizeof e.note, "%s", v); }
+                else if (!strcmp(k, "ub")) { e.set |= CP_EDIT_UB; e.userbits = (uint32_t)strtoul(v, NULL, 16); }
+            } else if (!strncmp(p, "true", 4) || !strncmp(p, "false", 5)) {
+                if (!strcmp(k, "circled")) { e.set |= CP_EDIT_CIRCLED; e.circled = *p == 't'; }
+                p += *p == 't' ? 4 : 5;
+            } else p = jskip(p);
+            if (!p) break;
+            p = jw(p); if (*p == ',') p = jw(p + 1);
+        }
+        if (!p || *p != '}') break;
+        p = jw(p + 1); if (*p == ',') p = jw(p + 1);
+        if (e.set || e.names_set) { edit_t *x = edit_get(key); if (x) x->e = e; }
+    }
+    free(d);
+}
+
+/* An imported file's info: as read, with its edit. */
+static void edits_apply_imp(imported_t *m) {
+    m->w = m->orig;
+    char k[1300]; wav_key(k, sizeof k, m);
+    const edit_t *e = edit_find(k);
+    if (e) cp_wav_info_apply_edit(&m->w, &e->e);
+}
+/* A card's takes: as read, with their edits. */
+static void edits_apply_card(card_t *k) {
+    int n = cp_card_take_count(k->c);
+    for (int j = 0; j < n; j++) {
+        char key[1300]; take_key(key, sizeof key, k, j);
+        cp_card_revert_take(k->c, j);
+        const edit_t *e = edit_find(key);
+        if (e) cp_card_edit_take(k->c, j, &e->e);
+    }
+}
+/* The fields an edit sets, as the takes JSON's "edited" list. */
+static void edited_json(buf *b, const cp_take_edit *e) {
+    js_key(b, "edited"); js_open(b, '[');
+    if (e) {
+        if (e->set & CP_EDIT_SCENE) { js_comma(b); js_str(b, "scene"); }
+        if (e->set & CP_EDIT_TAKE) { js_comma(b); js_str(b, "take"); }
+        if (e->set & CP_EDIT_NOTE) { js_comma(b); js_str(b, "note"); }
+        if (e->set & CP_EDIT_CIRCLED) { js_comma(b); js_str(b, "circled"); }
+        if (e->set & CP_EDIT_UB) { js_comma(b); js_str(b, "ub"); }
+        if (e->names_set) { js_comma(b); js_str(b, "names"); }
+    }
+    js_close(b, ']');
+}
+
 static int import_one(const char *path, const char *root) {
     for (int i = 0; i < g_nimp; i++) if (!strcmp(g_imp[i].path, path)) return 0;
     cp_wav_info w; char err[256];
@@ -163,10 +362,11 @@ static int import_one(const char *path, const char *root) {
     }
     imported_t *m = &g_imp[g_nimp++];
     memset(m, 0, sizeof *m);
-    snprintf(m->path, sizeof m->path, "%s", path); m->w = w;
+    snprintf(m->path, sizeof m->path, "%s", path); m->w = w; m->orig = w;
     snprintf(m->root, sizeof m->root, "%s", root);
     volume_name(root, m->rootName, sizeof m->rootName);
     struct stat st; m->bytes = stat(path, &st) == 0 ? (uint64_t)st.st_size : 0;
+    edits_apply_imp(m);
     return 1;
 }
 static void import_scan(const char *path, const char *root, int depth, int *added, int *failed) {
@@ -289,6 +489,25 @@ static void takes_json(buf *b) {
             char ub[16]; snprintf(ub, sizeof ub, "%08X", t->userbits); js_kstr(b, "ub", ub);
             js_knum(b, "startSec", t->sample_rate ? (double)t->tc_samples / t->sample_rate * pull : 0);
             js_kbool(b, "recovered", t->trx_recovered);
+            js_kbool(b, "circled", t->circled);
+            {   /* the user's edits: which fields, and what the card says */
+                char key[1300]; take_key(key, sizeof key, k, j);
+                const edit_t *e = edit_find(key);
+                edited_json(b, e ? &e->e : NULL);
+                if (e) {
+                    const cp_take *o = cp_card_take_original(k->c, j);
+                    js_key(b, "orig"); js_open(b, '{');
+                    js_kstr(b, "scene", o->scene); js_kstr(b, "take", o->take); js_kstr(b, "note", o->note); js_kbool(b, "circled", o->circled);
+                    char u[16]; snprintf(u, sizeof u, "%08X", o->userbits); js_kstr(b, "ub", u);
+                    js_key(b, "names"); js_open(b, '[');
+                    for (int s2 = 0; s2 < CP_MAX_TRACKS; s2++) if ((o->track_mask >> s2) & 1) {
+                        char nm[48]; if (o->track_names[s2][0]) snprintf(nm, sizeof nm, "%d:%s", s2 + 1, o->track_names[s2]); else snprintf(nm, sizeof nm, "%d", s2 + 1);
+                        js_comma(b); js_str(b, nm);
+                    }
+                    js_close(b, ']');
+                    js_close(b, '}');
+                }
+            }
             js_close(b, '}');
         }
     }
@@ -320,6 +539,25 @@ static void takes_json(buf *b) {
         js_knum(b, "startSec", w->rate ? (double)w->tref / w->rate : 0);
         js_kbool(b, "imported", 1); js_kstr(b, "file", g_imp[i].path); js_kstr(b, "root", g_imp[i].root); js_kstr(b, "rootName", g_imp[i].rootName); js_kstr(b, "date", w->date);
         const imported_t *m = &g_imp[i];
+        js_kbool(b, "circled", w->circled);
+        {
+            char key[1300]; wav_key(key, sizeof key, m);
+            const edit_t *e = edit_find(key);
+            edited_json(b, e ? &e->e : NULL);
+            if (e) {
+                const cp_wav_info *o = &m->orig;
+                js_key(b, "orig"); js_open(b, '{');
+                js_kstr(b, "scene", o->scene); js_kstr(b, "take", o->take); js_kstr(b, "note", o->note); js_kbool(b, "circled", o->circled);
+                char u[16] = ""; if (o->has_ub) snprintf(u, sizeof u, "%08X", o->userbits); js_kstr(b, "ub", u);
+                js_key(b, "names"); js_open(b, '[');
+                for (int c = 0; c < o->channels && c < CP_MAX_TRACKS; c++) {
+                    char nm[64]; if (o->names[c][0]) snprintf(nm, sizeof nm, "%d:%s", c + 1, o->names[c]); else snprintf(nm, sizeof nm, "%d", c + 1);
+                    js_comma(b); js_str(b, nm);
+                }
+                js_close(b, ']');
+                js_close(b, '}');
+            }
+        }
         js_kstr(b, "dropState", m->drop_state == 2 ? "done" : m->drop_state < 0 ? "failed" : "checking");
         js_key(b, "drops"); js_open(b, '[');
         int unchecked = 0;
@@ -674,6 +912,7 @@ typedef struct { int card, index; } take_ref;
 typedef struct {
     cp_options o;
     char out[1024], from[32], to[32];
+    char conv[1100];          /* <out>/Converted: where Convert writes */
     int report;
 } conv_opts;
 
@@ -695,7 +934,8 @@ static void read_conv_opts(request *r, conv_opts *c, int for_conform) {
     const char *s;
     snprintf(c->out, sizeof c->out, "%s", (s = req_param(r, "out")) ? s : "");
     path_normalize(c->out);
-    c->o.out_dir = c->out;
+    snprintf(c->conv, sizeof c->conv, "%s/Converted", c->out);
+    c->o.out_dir = c->conv;
     s = req_param(r, "layout");
     c->o.layout = s && !strcmp(s, "mono") && !for_conform ? CP_MONO : CP_POLY;
     c->o.rf64 = s && !strcmp(s, "rf64") ? 1 : 0;
@@ -774,7 +1014,7 @@ static int convert_refs(take_ref *refs, int n, conv_opts *co, double base, doubl
             for (int j = i; j < n && m < 4096; j++)
                 if (ok[j] && refs[j].card == refs[i].card && cp_card_take(k->c, refs[j].index)->folder == folder) idx[m++] = refs[j].index;
             if (cp_write_sound_report(k->c, folder, idx, m, &co->o, "Card Pull V" CARD_PULL_VERSION) == 0 && reports && nreports && *nreports < 256)
-                snprintf(reports[(*nreports)++], 1024, "%s/%s/SoundReport_%s.csv", co->out, t->folder_name, t->folder_name);
+                snprintf(reports[(*nreports)++], 1024, "%s/%s/SoundReport_%s.csv", co->o.out_dir, t->folder_name, t->folder_name);
         }
     }
     free(ok);
@@ -796,24 +1036,57 @@ typedef struct {
     char (*wavs)[1024]; int nwav;
     /* conform: other recorders' poly WAV folders, placed by timecode */
     char others[16][1024], olabels[16][256]; const char *optr[16], *olab[16]; int nother;
+    /* conform: the user's edits of WAV files (by file name, size, time reference) */
+    cp_wav_edit *wed; char (*wedname)[512]; int nwed;
     /* conform: the post report (see cp_write_post_report) */
     int  post_on, post_csv, post_pdf, post_wfin, post_wffile, post_keepcr, post_keepsr;
     char post_cols[1024], post_prod[256], post_mixer[256], post_phone[128], post_email[256], post_notes[2048], post_source[600];
 } job_t;
 
-static void job_free(job_t *j) { if (j) { free(j->refs); free(j->wavs); free(j); } }
+/* The user's edits of WAV files (by file name, size, time reference), for a conform job. */
+static void job_wav_edits(job_t *j) {
+    mutex_lock(g_lock);
+    j->wed = calloc((size_t)g_ned + 1, sizeof *j->wed); j->wedname = calloc((size_t)g_ned + 1, sizeof *j->wedname);
+    for (int i = 0; i < g_ned && j->wed && j->wedname; i++) {
+        if (strncmp(g_ed[i].key, "w:", 2)) continue;
+        unsigned long long sz, tr;
+        const char *a = g_ed[i].key + 2, *b1 = strrchr(a, '|'); if (!b1) continue;
+        const char *b0 = b1 - 1; while (b0 > a && *b0 != '|') b0--;
+        if (b0 <= a || sscanf(b0 + 1, "%llu|%llu", &sz, &tr) != 2) continue;
+        snprintf(j->wedname[j->nwed], sizeof j->wedname[0], "%.*s", (int)(b0 - a), a);
+        j->wed[j->nwed].name = j->wedname[j->nwed]; j->wed[j->nwed].size = sz; j->wed[j->nwed].tref = tr; j->wed[j->nwed].e = g_ed[i].e;
+        j->nwed++;
+    }
+    mutex_unlock(g_lock);
+    j->cf.wav_edits = j->wed; j->cf.nwav_edits = j->nwed;
+}
+/* Other recorders' folders, from the "other" params. */
+static void job_others(job_t *j, request *r) {
+    const char *ov[16]; int no = req_params(r, "other", ov, 16);
+    for (int i = 0; i < no && j->cf.mode != CP_CONFORM_MERGE_TX && j->nother < 16; i++) {
+        if (!ov[i][0]) continue;
+        snprintf(j->others[j->nother], sizeof j->others[0], "%s", ov[i]); path_normalize(j->others[j->nother]);
+        volume_name(j->others[j->nother], j->olabels[j->nother], sizeof j->olabels[0]);
+        j->optr[j->nother] = j->others[j->nother]; j->olab[j->nother] = j->olabels[j->nother];
+        j->nother++;
+    }
+    j->cf.other_dirs = j->optr; j->cf.other_labels = j->olab; j->cf.nother = j->nother;
+}
+
+static void job_free(job_t *j) { if (j) { free(j->refs); free(j->wavs); free(j->wed); free(j->wedname); free(j); } }
 
 static void conform_log(void *ctx, const char *line) { (void)ctx; app_log("%s", line); }
 
 static void *job_main(void *arg) {
     job_t *j = arg;
+    if (j->kind != 2) master_prepare(j->co.out);
     if (j->kind == 2) {
         cp_card *tx[16]; int ntx = 0;
         for (int i = 0; i < g_ncards && ntx < 16; i++) if (g_cards[i].tx) tx[ntx++] = g_cards[i].c;
         const char *name = strrchr(j->rec, '/'); name = name ? name + 1 : j->rec;
         prog_ctx p; p.base = 0; p.span = 1; p.label[0] = 0;
         char err[512] = "";
-        int r = cp_conform_redo(tx, ntx, j->report, j->rec, j->unit, j->latency_ms, on_progress, &p, err, sizeof err);
+        int r = cp_conform_redo_ex(tx, ntx, j->report, j->rec, j->unit, j->latency_ms, &j->cf, on_progress, &p, err, sizeof err);
         mutex_lock(g_lock); int cancel = g_job.cancel; mutex_unlock(g_lock);
         if (cancel) app_log("Stopped. %s is unchanged.", name);
         else if (r < 0) app_log("Conform failed: %s", err);
@@ -838,14 +1111,14 @@ static void *job_main(void *arg) {
         typedef struct { char csv[1024], rec[1024], out[1100]; } cjob;
         cjob *jobs = calloc(256, sizeof *jobs); int nj = 0;
         if (merge) {
-            snprintf(jobs[0].out, sizeof jobs[0].out, "%s/%s%s", j->co.out, j->day[0] ? "Merged_" : "Merged", j->day);
+            snprintf(jobs[0].out, sizeof jobs[0].out, "%s/Conformed/%s%s", j->co.out, j->day[0] ? "Merged_" : "Merged", j->day);
             nj = 1;
         } else if (j->recdir[0]) {
             const char *base = strrchr(j->recdir, '/'); base = base && base[1] ? base + 1 : j->recdir;
             char clean[256]; snprintf(clean, sizeof clean, "%s", base);
             for (char *c = clean; *c; c++) if (*c == ':') *c = '_';          /* "E:" on Windows */
             snprintf(jobs[0].rec, sizeof jobs[0].rec, "%s", j->recdir);
-            snprintf(jobs[0].out, sizeof jobs[0].out, "%s/%s_Conformed", j->co.out, clean);
+            snprintf(jobs[0].out, sizeof jobs[0].out, "%s/Conformed/%s", j->co.out, clean);
             nj = 1;
         } else {
             if (j->report[0]) { snprintf(reports[0], 1024, "%s", j->report); nrep = 1; }
@@ -855,7 +1128,7 @@ static void *job_main(void *arg) {
                 char d[1024]; snprintf(d, sizeof d, "%s", reports[i]);
                 char *sl = strrchr(d, '/'); if (sl) *sl = 0;
                 const char *folder = strrchr(d, '/'); folder = folder ? folder + 1 : d;
-                snprintf(jobs[nj].out, sizeof jobs[nj].out, "%s/%s_Conformed", j->co.out, folder);
+                snprintf(jobs[nj].out, sizeof jobs[nj].out, "%s/Conformed/%s", j->co.out, folder);
                 nj++;
             }
             /* Selected imported WAVs: one job per folder they were imported from, with a list of
@@ -874,7 +1147,7 @@ static void *job_main(void *arg) {
                     snprintf(jobs[nj].csv, sizeof jobs[nj].csv, "%s/conform-list-%d.csv", g_cfg, nj);
                     char nm[256]; volume_name(root, nm, sizeof nm);
                     for (char *c = nm; *c; c++) if (*c == ':') *c = '_';
-                    snprintf(jobs[nj].out, sizeof jobs[nj].out, "%s/%s_Conformed", j->co.out, nm);
+                    snprintf(jobs[nj].out, sizeof jobs[nj].out, "%s/Conformed/%s", j->co.out, nm);
                     FILE *f = fopen(jobs[nj].csv, "w");
                     if (!f) { app_log("Couldn't write the list of files to conform (%s)", jobs[nj].csv); continue; }
                     fputs("FileID,File\n", f); fclose(f);
@@ -933,7 +1206,8 @@ static void *job_main(void *arg) {
             mutex_unlock(g_lock);
             po.tx_cards = cards; po.ntx = nc;
             char wrote[4096] = "", perr[256] = "";
-            int pn = cp_write_post_report(j->co.out, (const char *const *)done_dirs, ndone, &po, wrote, sizeof wrote, perr, sizeof perr);
+            char postdir[1100]; snprintf(postdir, sizeof postdir, "%s/Conformed", j->co.out);
+            int pn = cp_write_post_report(postdir, (const char *const *)done_dirs, ndone, &po, wrote, sizeof wrote, perr, sizeof perr);
             if (pn < 0) { app_log("Post report not written: %s", perr); snprintf(post_note, sizeof post_note, " The post report wasn't written: %s.", perr); }
             else {
                 size_t l = 0; char *line = wrote;
@@ -1318,6 +1592,74 @@ static void handler(request *r, response *s) {
         if (n) { app_log("Checking all %d imported file%s for RF dropouts again…", n, n == 1 ? "" : "s"); drop_check_start(); }
         buf b = {0}; js_open(&b, '{'); js_kint(&b, "files", n); js_close(&b, '}'); resp_json(s, &b); return;
     }
+    if (!strcmp(path, "edits/set") || !strcmp(path, "edits/revert")) {
+        /* Edit Info. id: takes as "<card>:<index>" (card -1: an imported file). edits/set changes the
+           fields given (an empty value clears one): scene take note circled(0/1) ub(8 hex digits)
+           date(MM/DD/YY: each take's user bits get that date) swap=1 (each take's month and day
+           swapped) trk<N> (track N's name: the track number on a card, the Nth track of a file). */
+        if (busy) { resp_error(s, 409, "Wait for the current job to finish before editing take info."); return; }
+        const char *ids[4096]; int n = req_params(r, "id", ids, 4096);
+        int revert = !strcmp(path, "edits/revert");
+        cp_take_edit add; memset(&add, 0, sizeof add);
+        const char *v;
+        if ((v = req_param(r, "scene"))) { add.set |= CP_EDIT_SCENE; snprintf(add.scene, sizeof add.scene, "%s", v); }
+        if ((v = req_param(r, "take"))) { add.set |= CP_EDIT_TAKE; snprintf(add.take, sizeof add.take, "%s", v); }
+        if ((v = req_param(r, "note"))) { add.set |= CP_EDIT_NOTE; snprintf(add.note, sizeof add.note, "%s", v); }
+        if ((v = req_param(r, "circled"))) { add.set |= CP_EDIT_CIRCLED; add.circled = atoi(v) != 0; }
+        if ((v = req_param(r, "ub")) && v[0]) { add.set |= CP_EDIT_UB; add.userbits = (uint32_t)strtoul(v, NULL, 16); }
+        for (int t = 1; t <= CP_MAX_TRACKS; t++) {
+            char k[16]; snprintf(k, sizeof k, "trk%d", t);
+            if ((v = req_param(r, k))) { add.names_set |= 1u << (t - 1); snprintf(add.track_names[t - 1], sizeof add.track_names[0], "%s", v); }
+        }
+        const char *date = req_param(r, "date"); int swap = req_int(r, "swap", 0);
+        int dm = 0, dd = 0, dy = 0;
+        if (date && date[0] && (sscanf(date, "%d/%d/%d", &dm, &dd, &dy) != 3 || dm < 1 || dm > 12 || dd < 1 || dd > 31 || dy < 0)) {
+            resp_error(s, 400, "Dates are MM/DD/YY."); return;
+        }
+        mutex_lock(g_lock);
+        /* each take's key and current user bits */
+        typedef struct { char key[1300]; card_t *k; int j; imported_t *m; uint32_t ub; } tgt;
+        tgt *ts = calloc((size_t)n + 1, sizeof *ts); int nt = 0;
+        for (int i = 0; i < n && ts; i++) {
+            int c, x; if (sscanf(ids[i], "%d:%d", &c, &x) != 2) continue;
+            tgt *g = &ts[nt];
+            if (c == -1) { if (x < 0 || x >= g_nimp) continue; g->m = &g_imp[x]; wav_key(g->key, sizeof g->key, g->m); g->ub = g->m->w.has_ub ? g->m->w.userbits : 0; }
+            else { card_t *k = card_by_id(c); if (!k || x < 0 || x >= cp_card_take_count(k->c)) continue; g->k = k; g->j = x; take_key(g->key, sizeof g->key, k, x); g->ub = cp_card_take(k->c, x)->userbits; }
+            nt++;
+        }
+        if (swap && !revert) {          /* all or nothing */
+            for (int i = 0; i < nt; i++) {
+                uint32_t o;
+                if (cp_ub_swap_month_day(ts[i].ub, &o)) {
+                    mutex_unlock(g_lock);
+                    buf b = {0}; js_open(&b, '{');
+                    char msg[200]; snprintf(msg, sizeof msg, "Month and day can't be swapped: user bits %08X wouldn't be a date.", ts[i].ub);
+                    js_kstr(&b, "error", msg); js_kstr(&b, "take", ids[i]); js_close(&b, '}');
+                    free(ts); resp_json(s, &b); s->status = 400; return;
+                }
+            }
+        }
+        for (int i = 0; i < nt; i++) {
+            tgt *g = &ts[i];
+            if (revert) edit_drop(g->key);
+            else {
+                cp_take_edit e = add;
+                if (swap) { uint32_t o; cp_ub_swap_month_day(g->ub, &o); e.set |= CP_EDIT_UB; e.userbits = o; }
+                if (date && date[0]) { e.set |= CP_EDIT_UB; e.userbits = cp_ub_with_date((add.set & CP_EDIT_UB) ? add.userbits : g->ub, dm, dd, dy % 100); }
+                edit_t *x = edit_get(g->key); if (x) edit_merge(&x->e, &e);
+            }
+            if (g->m) edits_apply_imp(g->m);
+            else {
+                cp_card_revert_take(g->k->c, g->j);
+                const edit_t *x = edit_find(g->key);
+                if (x) cp_card_edit_take(g->k->c, g->j, &x->e);
+            }
+        }
+        if (nt) { edits_save(); g_cards_version++; }
+        mutex_unlock(g_lock);
+        free(ts);
+        buf b = {0}; js_open(&b, '{'); js_kint(&b, "changed", nt); js_close(&b, '}'); resp_json(s, &b); return;
+    }
     if (!strcmp(path, "import/remove")) {            /* take some imported files out of the list (files untouched) */
         const char *vals[1024]; int n = req_params(r, "path", vals, 1024), removed = 0;
         mutex_lock(g_lock);
@@ -1369,6 +1711,7 @@ static void handler(request *r, response *s) {
             j->cf.out_rate = (uint32_t)req_int(r, "outRate", 48000);
             if (!j->cf.out_rate) j->cf.out_rate = 48000;
             j->cf.bits = req_int(r, "bits", 24);
+            { const char *cl = req_param(r, "conformLayout"); j->cf.layout = cl && !strcmp(cl, "mono") ? CP_MONO : CP_POLY; }
             const char *v;
             snprintf(j->replace, sizeof j->replace, "%s", (v = req_param(r, "replace")) ? v : "");
             j->cf.replace_track = j->replace[0] ? j->replace : NULL;
@@ -1377,17 +1720,8 @@ static void handler(request *r, response *s) {
             /* "soundReport", not "report": that's the Convert setting (write a sound report), sent too */
             snprintf(j->report, sizeof j->report, "%s", (v = req_param(r, "soundReport")) ? v : ""); path_normalize(j->report);
             snprintf(j->recdir, sizeof j->recdir, "%s", (v = req_param(r, "recdir")) ? v : ""); path_normalize(j->recdir);
-            {
-                const char *ov[16]; int no = req_params(r, "other", ov, 16);
-                for (int i = 0; i < no && j->cf.mode != CP_CONFORM_MERGE_TX; i++) {
-                    if (!ov[i][0]) continue;
-                    snprintf(j->others[j->nother], sizeof j->others[0], "%s", ov[i]); path_normalize(j->others[j->nother]);
-                    volume_name(j->others[j->nother], j->olabels[j->nother], sizeof j->olabels[0]);
-                    j->optr[j->nother] = j->others[j->nother]; j->olab[j->nother] = j->olabels[j->nother];
-                    j->nother++;
-                }
-                j->cf.other_dirs = j->optr; j->cf.other_labels = j->olab; j->cf.nother = j->nother;
-            }
+            job_others(j, r);
+            job_wav_edits(j);
             j->post_on = req_int(r, "postOn", 0);
             j->post_csv = req_int(r, "postCsv", 1); j->post_pdf = req_int(r, "postPdf", 1);
             j->post_wfin = req_int(r, "postWfIn", 1); j->post_wffile = req_int(r, "postWfFile", 1);
@@ -1424,8 +1758,10 @@ static void handler(request *r, response *s) {
         snprintf(j->report, sizeof j->report, "%s", rep); path_normalize(j->report);
         snprintf(j->rec, sizeof j->rec, "%s", rec);
         snprintf(j->unit, sizeof j->unit, "%s", unit);
+        cp_conform_options_default(&j->cf);
+        job_others(j, r); job_wav_edits(j);
         app_log("Conforming %s again with %s at %+.2f ms", strrchr(rec, '/') ? strrchr(rec, '/') + 1 : rec, unit, j->latency_ms);
-        if (start_job(j, "Conforming")) { free(j); resp_error(s, 409, "Card Pull is already working."); return; }
+        if (start_job(j, "Conforming")) { job_free(j); resp_error(s, 409, "Card Pull is already working."); return; }
         buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return;
     }
     if (!strcmp(path, "stop")) { mutex_lock(g_lock); g_job.cancel = 1; mutex_unlock(g_lock); buf b = {0}; buf_str(&b, "{}"); resp_json(s, &b); return; }
@@ -1516,6 +1852,7 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--write-update-script")) return self_update_write_script(argv[2]) ? 1 : 0;
     g_lock = mutex_new();
     config_dir(g_cfg, sizeof g_cfg);
+    edits_load();
     {   /* did the last run crash? keep its report as crash-previous.log, then watch this one */
         char cur[1100]; snprintf(cur, sizeof cur, "%s/crash.log", g_cfg);
         FILE *f = fopen(cur, "rb");

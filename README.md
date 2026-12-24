@@ -192,8 +192,17 @@ track, the latency at start and end, the drift, any gain applied and the measuri
 cardpull conform /Volumes/ZAXCOMSD -o ~/Desktop/Conformed --mode add --report ~/Desktop/111226_RELIANT/SoundReport_111226_RELIANT.csv
 cardpull conform /Volumes/ZAXCOMSD -o ~/Desktop/Conformed --mode add --recorder-dir /Volumes/MIRROR   # BWF files as they are
 cardpull conform /Volumes/TX1 /Volumes/TX2 -o ~/Desktop/Merged --mode merge --date 111226
-cardpull postreport -o ~/Desktop/Conformed --production "Oticon" --mixer "Ferris Shaheen" ~/Desktop/Conformed/111226_RELIANT_Conformed
+cardpull postreport -o ~/Desktop/Conformed --production "Oticon" --mixer "Ferris Shaheen" ~/Desktop/Conformed/111226_RELIANT
 ```
+
+More options: `--mono` writes one file per track (`NAME_1.WAV`, `NAME_2.WAV`…, marked as one set);
+`--other DIR[=NAME]` adds another recorder's poly WAVs (jammed to the same timecode), placed by timecode;
+`--edits FILE` applies take-info corrections (the same edits the apps' Edit Info keeps), one per line, tab-separated:
+`take <label> <folder> <slot> <tc samples> <samples> field=value…` (`cardpull keys <card>` prints those keys) or
+`wav <file name> <size> <time reference> field=value…`, with fields `scene`, `take`, `note`, `circled=0|1`,
+`ub=<8 hex digits>` and `trk<N>=<name>`. `cardpull convert` takes `--edits` too, and `cardpull resync` takes
+`--other` and `--edits` so a file conformed again keeps them. `cardpull ub-swap 11122600` prints user bits with month
+and day swapped.
 
 `cardpull postreport` writes the post report from one or more conform folders; `--columns fileid,file,tc,scene,take,tx,latency`
 picks the columns (run it with no folder to list them), `--no-csv`, `--no-pdf` and `--no-workflow` leave files out.

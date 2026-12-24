@@ -22,6 +22,7 @@ struct cp_card {
     int      nfiles;
     int      ntakes, cap;
     cp_take *takes;
+    cp_take *orig;                /* the takes as read, kept from the first edit on (NULL before) */
     /* open audio file cache */
     FILE    *af;
     int      af_num;
